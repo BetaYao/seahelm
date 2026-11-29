@@ -67,7 +67,18 @@ pub const GUIDANCE: &str = "You are running in a seahelm pane. When you finish a
 user's likely next steps, end your reply with one final plain-text line formatted exactly as:\n\n    \
 ::seahelm-suggest:: first option | second option\n\nGive 2-5 short imperative phrases separated by ` | `. \
 seahelm turns that line into buttons the user can tap. Make it the LAST line of your message; do not run a \
-tool or shell command to produce it.";
+tool or shell command to produce it.\n\n\
+Only when the user must compare, fill in or look at something that buttons cannot carry (options side by \
+side, a form of several fields, screenshots to review, items to sort), you may show a page card instead: \
+write one self-contained HTML file (inline CSS/JS, pictures as data URIs; it has no network) and run \
+`seahelm card show <id> --file page.html [--title T] [--state JSON] [--option LABEL]`. In the page, \
+`seahelm.state` / `seahelm.onState(fn)` give the state and `seahelm.act(name, data)` sends what the user did; \
+it comes back to you as a `[seahelm card <id> #n] <name> <data>` line, or from `seahelm card wait <id>`. \
+It sits on seahelm's dark surface and plain elements are already styled: set no background or colours, \
+use the variables --sh-fg, --sh-muted, --sh-accent, --sh-panel, --sh-border if you need them, class `card` for a \
+panel and `button.primary` for the main action. \
+Update it with `seahelm card update <id> --state JSON`, end it with `seahelm card close <id>`. An action \
+on a page is not approval to delete, send, merge or pay: ask in the conversation for those.";
 
 /// What a SessionStart hook prints so `source`'s agent reads [`GUIDANCE`]:
 /// each agent's own shape for added context. None for agents that take no

@@ -14,6 +14,7 @@
 pub mod cards;
 pub mod events;
 pub mod notify;
+pub mod page_actions;
 pub mod pane;
 pub mod registry;
 pub mod rollup;

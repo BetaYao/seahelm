@@ -34,6 +34,10 @@ pub enum CardKind {
     Approval,
     /// First Mate's recommendation with options.
     Proposal,
+    /// A page the pane's agent drew (`seahelm card show`): HTML a client
+    /// shows in a sandboxed frame, whose actions go back to that agent. Its
+    /// options are the fallback for clients that cannot draw it.
+    Page,
 }
 
 impl CardKind {
@@ -45,6 +49,7 @@ impl CardKind {
             CardKind::Report => "report",
             CardKind::Approval => "approval",
             CardKind::Proposal => "proposal",
+            CardKind::Page => "page",
         }
     }
 
@@ -56,6 +61,7 @@ impl CardKind {
             "report" => CardKind::Report,
             "approval" => CardKind::Approval,
             "proposal" => CardKind::Proposal,
+            "page" => CardKind::Page,
             _ => return None,
         })
     }
@@ -119,6 +125,8 @@ pub struct Card {
     /// First Mate pane cannot remove its cards.
     pub first_mate: bool,
     pub created_at: Timestamp,
+    /// A page card's page; `None` on every other kind.
+    pub page: Option<PageSpec>,
     /// When the card last became worth showing again: new, or what it asks
     /// changed. A renderer pops for a card whose `fresh_at` is past the one
     /// it last showed (the app's `SuggestionSeenSet`).
@@ -191,6 +199,11 @@ impl Card {
         if let Some(p) = &self.payload {
             v["payload"] = json!(p);
         }
+        // The page itself is fetched on its own (`cards.page`): every client
+        // gets this list on every change, Telegram included.
+        if let Some(page) = &self.page {
+            v["page"] = json!({"page_id": page.page_id, "title": page.title, "state_rev": page.state_rev, "rev": page.rev});
+        }
         v
     }
 
@@ -211,6 +224,35 @@ pub struct Raise {
     pub options: Vec<String>,
     pub payload: Option<String>,
     pub first_mate: bool,
+}
+
+/// What a page card shows: the agent's HTML (one document, everything
+/// inline) and the state it pushes to it. `rev` moves when the HTML does,
+/// `state_rev` when the state does, so a client reloads only what changed.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PageSpec {
+    /// The agent's own name for the page, unique within its pane.
+    pub page_id: String,
+    pub title: String,
+    pub html: String,
+    pub state: Value,
+    pub rev: u64,
+    pub state_rev: u64,
+}
+
+/// A page card as its agent shows it (`cards.page.show`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ShowPage {
+    pub pane: String,
+    pub alias: Option<String>,
+    pub worktree_path: String,
+    pub branch: String,
+    pub project: String,
+    pub page_id: String,
+    pub title: String,
+    pub html: String,
+    pub state: Option<Value>,
+    pub options: Vec<String>,
 }
 
 /// One input to a pane, in order.
@@ -234,6 +276,8 @@ pub enum Answer {
     /// Not the core's to perform (approval, proposal, report): hand the
     /// picked option to whoever raised the card.
     Raised { card: Box<Card>, option: String },
+    /// An action on a page card, for its agent. The card stays up.
+    Action { card: Box<Card>, action: String, data: Value },
 }
 
 /// How long a resolved card's freshness may influence a later card with the
@@ -356,6 +400,7 @@ impl Cards {
             first_mate: false,
             created_at: now,
             fresh_at: now,
+            page: None,
         };
         match &o.event.kind {
             EventKind::Question { prompt, options, followups, flags } if !options.is_empty() => {
@@ -433,10 +478,103 @@ impl Cards {
             first_mate: r.first_mate,
             created_at: now,
             fresh_at: now,
+            page: None,
         };
         let key = card.key();
         self.upsert(card, now);
         self.cards.iter().find(|c| c.key() == key).map(|c| c.id.clone())
+    }
+
+    /// Show or replace the page an agent drew. Same pane and page id is the
+    /// same card: new HTML or state keep its id (unless its fallback options
+    /// change), and move `rev` / `state_rev` so clients reload what changed.
+    /// Returns the card id.
+    pub fn show_page(&mut self, s: ShowPage, now: Timestamp) -> Option<String> {
+        if s.pane.is_empty() || s.page_id.is_empty() {
+            return None;
+        }
+        let payload = page_payload(&s.page_id);
+        let old = self.cards.iter().find(|c| c.kind == CardKind::Page && c.pane == s.pane && c.payload.as_deref() == Some(payload.as_str()));
+        let old_page = old.and_then(|c| c.page.clone());
+        let state = s.state.unwrap_or_else(|| old_page.as_ref().map(|p| p.state.clone()).unwrap_or(Value::Null));
+        let (rev, state_rev) = match &old_page {
+            Some(p) => (p.rev + u64::from(p.html != s.html), p.state_rev + u64::from(p.state != state)),
+            None => (1, 1),
+        };
+        let title = if s.title.trim().is_empty() { s.page_id.clone() } else { s.title.trim().to_string() };
+        let card = Card {
+            id: String::new(),
+            kind: CardKind::Page,
+            pane: s.pane,
+            alias: s.alias,
+            worktree_path: s.worktree_path,
+            branch: s.branch,
+            project: s.project,
+            message: title.clone(),
+            options: s.options,
+            followups: Vec::new(),
+            flags: QuestionFlags::default(),
+            payload: Some(payload),
+            first_mate: false,
+            created_at: now,
+            fresh_at: now,
+            page: Some(PageSpec { page_id: s.page_id, title, html: s.html, state, rev, state_rev }),
+        };
+        let key = card.key();
+        self.upsert(card, now);
+        self.cards.iter().find(|c| c.key() == key).map(|c| c.id.clone())
+    }
+
+    /// A pane's page card by the agent's page id.
+    pub fn page_card(&self, pane: &str, page_id: &str) -> Option<&Card> {
+        let payload = page_payload(page_id);
+        self.cards.iter().find(|c| c.kind == CardKind::Page && c.pane == pane && c.payload.as_deref() == Some(payload.as_str()))
+    }
+
+    /// Push new state to a page (and optionally new HTML or title). Returns
+    /// the card id, or `None` when the pane shows no such page.
+    pub fn update_page(&mut self, pane: &str, page_id: &str, state: Option<Value>, html: Option<String>, title: Option<String>) -> Option<String> {
+        let payload = page_payload(page_id);
+        let card = self.cards.iter_mut().find(|c| c.kind == CardKind::Page && c.pane == pane && c.payload.as_deref() == Some(payload.as_str()))?;
+        let page = card.page.as_mut()?;
+        if let Some(state) = state {
+            if state != page.state {
+                page.state = state;
+                page.state_rev += 1;
+            }
+        }
+        if let Some(html) = html {
+            if html != page.html {
+                page.html = html;
+                page.rev += 1;
+            }
+        }
+        if let Some(title) = title.map(|t| t.trim().to_string()).filter(|t| !t.is_empty()) {
+            page.title = title.clone();
+            card.message = title;
+        }
+        Some(card.id.clone())
+    }
+
+    /// The agent is done with its page.
+    pub fn close_page(&mut self, pane: &str, page_id: &str, now: Timestamp) -> Option<String> {
+        let id = self.page_card(pane, page_id)?.id.clone();
+        self.resolve(&id, CardState::Gone, None, None, now);
+        Some(id)
+    }
+
+    /// An action the user took on a page (`seahelm.act(name, data)` in the
+    /// page). The card stays up: a page may take many.
+    pub fn act(&self, id: &str, action: &str, data: Value) -> Result<Answer, String> {
+        let card = self.get(id).ok_or_else(|| "no such card".to_string())?;
+        if card.kind != CardKind::Page {
+            return Err("not a page card".into());
+        }
+        let action = action.trim();
+        if action.is_empty() || action.len() > 64 || action.chars().any(char::is_control) {
+            return Err("action must be a short name".into());
+        }
+        Ok(Answer::Action { card: Box::new(card.clone()), action: action.to_string(), data })
     }
 
     pub fn remove(&mut self, id: &str, now: Timestamp) -> bool {
@@ -496,6 +634,9 @@ impl Cards {
         let tapped = labels.iter().position(|l| l == label).ok_or_else(|| format!("not an option: {label}"))?;
         let selected = || screen.and_then(selected_row);
         match card.kind {
+            // A fallback button on a client that cannot draw the page: an
+            // action like any other, and the page stays.
+            CardKind::Page => Ok(Answer::Action { card: Box::new(card), action: "option".into(), data: json!({"label": label}) }),
             CardKind::Approval | CardKind::Proposal | CardKind::Report => {
                 self.resolve(id, CardState::Answered, Some(label.to_string()), via, now);
                 Ok(Answer::Raised { card: Box::new(card), option: label.to_string() })
@@ -694,6 +835,11 @@ impl Cards {
             fresh_at: card.fresh_at,
         });
     }
+}
+
+/// The payload that keys a page card within its pane.
+fn page_payload(page_id: &str) -> String {
+    format!("page:{page_id}")
 }
 
 fn same_identity(card: &Card, old: &Card) -> bool {
@@ -1280,5 +1426,72 @@ mod tests {
         assert!(is_junk_summary("  docker "));
         assert!(is_junk_summary("ran seahelm-suggest a | b"));
         assert!(!is_junk_summary("All tests pass."));
+    }
+
+    fn show(pane: &str, page: &str, html: &str, state: Option<Value>, options: &[&str]) -> ShowPage {
+        ShowPage {
+            pane: pane.into(),
+            worktree_path: "/w/a".into(),
+            page_id: page.into(),
+            title: "Two plans".into(),
+            html: html.into(),
+            state,
+            options: options.iter().map(|o| o.to_string()).collect(),
+            ..ShowPage::default()
+        }
+    }
+
+    #[test]
+    fn a_page_keeps_its_id_while_its_html_and_state_move() {
+        let mut cards = Cards::new();
+        let id = cards.show_page(show("p1", "plans", "<p>a</p>", Some(json!({"n": 1})), &["A", "B"]), 1.0).unwrap();
+        let page = cards.get(&id).unwrap().page.clone().unwrap();
+        assert_eq!((page.rev, page.state_rev), (1, 1));
+        assert_eq!(cards.get(&id).unwrap().to_json()["page"]["page_id"], "plans");
+        assert!(cards.get(&id).unwrap().to_json()["page"].get("html").is_none(), "the list carries no html");
+        // Same id again: new html, state kept when not given.
+        let again = cards.show_page(show("p1", "plans", "<p>b</p>", None, &["A", "B"]), 2.0).unwrap();
+        assert_eq!(again, id);
+        let page = cards.get(&id).unwrap().page.clone().unwrap();
+        assert_eq!((page.rev, page.state_rev, page.state.clone()), (2, 1, json!({"n": 1})));
+        assert_eq!(cards.update_page("p1", "plans", Some(json!({"n": 2})), None, None), Some(id.clone()));
+        assert_eq!(cards.get(&id).unwrap().page.as_ref().unwrap().state_rev, 2);
+        // Another pane's page of the same name is its own card; an unknown page is none.
+        let other = cards.show_page(show("p2", "plans", "<p>c</p>", None, &[]), 3.0).unwrap();
+        assert_ne!(other, id);
+        assert_eq!(cards.update_page("p1", "nope", None, None, None), None);
+    }
+
+    #[test]
+    fn page_actions_leave_the_card_up_and_close_takes_it() {
+        let mut cards = Cards::new();
+        let id = cards.show_page(show("p1", "plans", "<p>a</p>", None, &["A", "B"]), 1.0).unwrap();
+        match cards.act(&id, "pick", json!({"plan": "B"})).unwrap() {
+            Answer::Action { card, action, data } => assert_eq!((card.id, action, data), (id.clone(), "pick".into(), json!({"plan": "B"}))),
+            other => panic!("{other:?}"),
+        }
+        // A fallback button is an action too.
+        match cards.answer(&id, "B", None, 2.0).unwrap() {
+            Answer::Action { action, data, .. } => assert_eq!((action, data), ("option".into(), json!({"label": "B"}))),
+            other => panic!("{other:?}"),
+        }
+        assert!(cards.get(&id).is_some());
+        assert!(cards.act(&id, "", Value::Null).is_err());
+        assert!(cards.act(&id, "x\ny", Value::Null).is_err());
+        // Only page cards take actions.
+        let raised = cards.raise(Raise { kind: Some(CardKind::Report), options: vec!["ok".into()], ..Raise::default() }, 1.0).unwrap();
+        assert!(cards.act(&raised, "pick", Value::Null).is_err());
+        // A prompt the user types does not clear a page; closing it does.
+        assert_eq!(cards.close_page("p1", "plans", 3.0), Some(id.clone()));
+        assert!(cards.get(&id).is_none());
+        assert_eq!(cards.close_page("p1", "plans", 3.0), None);
+    }
+
+    #[test]
+    fn a_closed_pane_takes_its_pages() {
+        let mut cards = Cards::new();
+        let id = cards.show_page(show("p1", "plans", "<p>a</p>", None, &[]), 1.0).unwrap();
+        assert!(cards.drop_pane("p1", 2.0));
+        assert!(cards.get(&id).is_none());
     }
 }

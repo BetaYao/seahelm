@@ -61,6 +61,7 @@
   function decisionLabel(kind) {
     if (kind === 'question') return 'Needs you';
     if (kind === 'suggest') return 'Suggestion';
+    if (kind === 'page') return 'Page';
     return null;
   }
 

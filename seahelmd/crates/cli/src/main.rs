@@ -39,7 +39,7 @@ fn main() {
         args.drain(..2);
     }
     let Some((group, rest)) = args.split_first() else {
-        die("usage: seahelm <ping|memory|session|pane|wait|events|layout|worktree|habit|schedule|telegram|update> ...", 2)
+        die("usage: seahelm <ping|memory|session|pane|card|wait|events|layout|worktree|habit|schedule|telegram|update> ...", 2)
     };
     let cli = Cli { note };
     cli.run(group, rest);
@@ -88,6 +88,7 @@ impl Cli {
                 pretty(&self.call(method, params, 180.0, &[]));
             }
             "pane" => self.pane(a),
+            "card" => self.card(a),
             "telegram" => self.telegram(a),
             "update" => self.update(a),
             other => die(&format!("unknown command: {other}"), 2),
@@ -130,6 +131,56 @@ impl Cli {
         let r = self.call("telegram.send", params, 330.0, &[]);
         let n = r["message_ids"].as_array().map_or(0, Vec::len);
         eprintln!("sent {n} message(s) to {}", r["chat"].as_str().unwrap_or("?"));
+    }
+
+    /// `card show|update|close|wait`: a page card, drawn by the agent in
+    /// this pane and shown to the user on seahelm's screens; what the user
+    /// does on it comes back to this pane's agent (or to `card wait`).
+    fn card(&self, a: &[String]) {
+        const USAGE: &str = "usage: seahelm card show <id> --file PAGE.html [--title T] [--state JSON | --state-file F] [--option LABEL]...\n       seahelm card update <id> [--state JSON | --state-file F] [--file PAGE.html] [--title T]\n       seahelm card close <id>\n       seahelm card wait <id> [--timeout SECS]";
+        let Some((verb, rest)) = a.split_first() else { die(USAGE, 2) };
+        let Some(id) = rest.first().filter(|s| !s.starts_with("--")) else { die(USAGE, 2) };
+        let rest = &rest[1..];
+        let mut params = json!({"page_id": id});
+        let state = card_state(rest).unwrap_or_else(|e| die(&e, 2));
+        let html = opt(rest, "--file").map(|f| std::fs::read_to_string(&f).unwrap_or_else(|e| die(&format!("{f}: {e}"), 2)));
+        if let Some(t) = opt(rest, "--title") {
+            params["title"] = json!(t);
+        }
+        match verb.as_str() {
+            "show" => {
+                let Some(html) = html else { die(&format!("show needs --file\n{USAGE}"), 2) };
+                params["html"] = json!(html);
+                if let Some(s) = state {
+                    params["state"] = s;
+                }
+                params["options"] = json!(all_opts(rest, "--option"));
+                let r = self.call("cards.page.show", params, 40.0, &[]);
+                eprintln!("page card {} is up ({}); the user's actions come back to this pane as `[seahelm card {id} #n] <action> <data>` lines", r["id"].as_str().unwrap_or("?"), id);
+            }
+            "update" => {
+                if let Some(h) = html {
+                    params["html"] = json!(h);
+                }
+                if let Some(s) = state {
+                    params["state"] = s;
+                }
+                self.call("cards.page.update", params, 40.0, &[]);
+            }
+            "close" => {
+                self.call("cards.page.close", params, 40.0, &[]);
+            }
+            "wait" => {
+                let secs = opt(rest, "--timeout").map(|t| int(&t)).unwrap_or(600);
+                params["timeout_ms"] = json!(secs * 1000);
+                let r = self.call("cards.page.wait", params, secs as f64 + 30.0, &[]);
+                compact(&r);
+                if r["timed_out"].as_bool() == Some(true) {
+                    exit(124);
+                }
+            }
+            _ => die(USAGE, 2),
+        }
     }
 
     /// `update [--check]`: the macOS app's updater (Sparkle). `--check` only
@@ -550,6 +601,8 @@ fn route(method: &str) -> &'static [Side] {
         "task-source.add" | "task-source.list" | "task-source.remove" | "task-source.test" | "schedule.add" | "schedule.list" | "schedule.remove" | "schedule.run_now" | "habits.list" | "habits.inventory" | "habits.propose" => &[Side::Core],
         "memory.note" | "memory.show" | "memory.undo" | "memory.confirm" => &[Side::Core],
         "pane.rename" => &[Side::Core],
+        // Page cards are the core's cards.
+        "cards.page.show" | "cards.page.update" | "cards.page.close" | "cards.page.wait" => &[Side::Core],
         "telegram.send" => &[Side::Gateway],
         // Sparkle runs in the macOS app only.
         "app.update" => &[Side::App],
@@ -756,6 +809,22 @@ fn has(a: &[String], name: &str) -> bool {
 fn opt(a: &[String], name: &str) -> Option<String> {
     let i = a.iter().position(|x| x == name)?;
     a.get(i + 1).cloned()
+}
+
+/// Every value given after `name`, in order.
+fn all_opts(a: &[String], name: &str) -> Vec<String> {
+    a.windows(2).filter(|w| w[0] == name).map(|w| w[1].clone()).collect()
+}
+
+/// A page card's state: `--state JSON` or `--state-file PATH`.
+fn card_state(a: &[String]) -> Result<Option<Value>, String> {
+    let raw = match (opt(a, "--state"), opt(a, "--state-file")) {
+        (Some(_), Some(_)) => return Err("give --state or --state-file, not both".into()),
+        (Some(s), None) => s,
+        (None, Some(f)) => std::fs::read_to_string(&f).map_err(|e| format!("{f}: {e}"))?,
+        (None, None) => return Ok(None),
+    };
+    serde_json::from_str(&raw).map(Some).map_err(|e| format!("state is not JSON: {e}"))
 }
 
 fn int(s: &str) -> u64 {

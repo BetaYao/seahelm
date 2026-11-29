@@ -5,7 +5,7 @@ import Foundation
 /// multiplexer via the `seahelm` CLI. The first rule is the SEAHELM_ENV guard:
 /// an agent must not touch the CLI unless it is actually inside a seahelm pane.
 enum SeahelmSkillInstaller {
-    private static let versionMarker = "<!-- seahelm-skill v13 -->"
+    private static let versionMarker = "<!-- seahelm-skill v14 -->"
 
     static func skillContents() -> String {
         return """
@@ -90,6 +90,13 @@ enum SeahelmSkillInstaller {
                                                  # (text from stdin when none is given; a short text
                                                  # rides as the file's caption; only to the default
                                                  # chat or an allowed user, files up to 50 MB)
+        seahelm card show <id> --file page.html [--title T] [--state JSON] [--option LABEL]...
+                                                 # a page card: your self-contained HTML (no network) shown to the
+                                                 # user above this pane's composer; `seahelm.act(name, data)` in it
+                                                 # comes back to you as `[seahelm card <id> #n] <name> <data>`
+        seahelm card update <id> [--state JSON] [--file page.html]   # push new state (or HTML) to it
+        seahelm card wait <id> [--timeout SECS]  # block for the user's next actions on it (JSON; 124 = timed out)
+        seahelm card close <id>                  # take it down
         seahelm update [--check]                 # --check: is a newer Seahelm out? Without it: download,
                                                  # install and relaunch the app, then wait for the new
                                                  # version (panes keep running). Only when the user asks.

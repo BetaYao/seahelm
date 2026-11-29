@@ -21,6 +21,19 @@ struct Card: Equatable, Identifiable {
         case approval
         /// First Mate's recommendation with options.
         case proposal
+        /// A page the pane's agent drew (`seahelm card show`), shown in the
+        /// island as a sandboxed web view; its options are the fallback.
+        case page
+    }
+
+    /// A page card's page as the card list carries it; the HTML and state
+    /// are fetched on their own (`cards.page`). `rev` moves with the HTML,
+    /// `stateRev` with the state.
+    struct PageRef: Equatable {
+        let pageID: String
+        let title: String
+        let rev: Int
+        let stateRev: Int
     }
 
     let id: String
@@ -44,6 +57,8 @@ struct Card: Equatable, Identifiable {
     /// The line under each option in the agent's dialog, index for index with
     /// `options` ("" where one has none); empty when there are none.
     let details: [String]
+    /// A page card's page; nil on every other kind.
+    let page: PageRef?
 
     /// The description to draw under `labels[index]`: the matching option's,
     /// nothing for Done or when the details do not line up.
@@ -77,17 +92,23 @@ struct Card: Equatable, Identifiable {
         createdAt = Date(timeIntervalSince1970: d["created_at"] as? Double ?? 0)
         header = (d["header"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         details = (d["details"] as? [String] ?? []).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+        if kind == .page, let p = d["page"] as? [String: Any] {
+            page = PageRef(pageID: p["page_id"] as? String ?? "", title: p["title"] as? String ?? message,
+                           rev: p["rev"] as? Int ?? 0, stateRev: p["state_rev"] as? Int ?? 0)
+        } else {
+            page = nil
+        }
     }
 
     #if DEBUG
     init(id: String, kind: Kind, terminalID: String = "", worktreePath: String = "", message: String = "",
          options: [String] = [], multiSelect: Bool = false, payload: String? = nil,
-         header: String = "", details: [String] = []) {
+         header: String = "", details: [String] = [], page: PageRef? = nil) {
         self.id = id; self.kind = kind; paneSessionKey = ""; self.terminalID = terminalID
         self.worktreePath = worktreePath; branch = ""; project = ""; self.message = message
         self.options = options; labels = multiSelect ? options.map { "☐ " + $0 } + [Self.doneLabel] : options
         self.multiSelect = multiSelect; checked = []; self.payload = payload; createdAt = Date()
-        self.header = header; self.details = details
+        self.header = header; self.details = details; self.page = page
     }
     #endif
 }

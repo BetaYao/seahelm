@@ -246,6 +246,16 @@ pub fn identify(peer: &crate::rpc::Peer) -> Verdict {
     classify(&gather(pid))
 }
 
+/// The seahelmd session a peer runs under, from its ancestry alone (an
+/// environment variable is the caller's to set): the pane a page card it
+/// shows belongs to.
+pub fn owning_pane(peer: &crate::rpc::Peer) -> Option<String> {
+    if peer.foreign_user {
+        return None;
+    }
+    pane_of(&gather(peer.pid?)).filter(|s| s != "?")
+}
+
 /// A process of Codex's shared app-server daemon: `codex app-server …`, the
 /// server itself (`--listen unix:// --managed-daemon`) or its updater. A
 /// Codex TUI run with `--no-daemon` has none of these over its hooks.

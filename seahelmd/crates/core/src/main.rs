@@ -115,6 +115,7 @@ fn serve() -> Result<()> {
     };
     core.spawn_event_log(event_log);
     core.spawn_titles();
+    core.spawn_page_flusher();
     pr::spawn(Arc::clone(&core));
     discovery::spawn(Arc::clone(&core));
     usage::spawn();
