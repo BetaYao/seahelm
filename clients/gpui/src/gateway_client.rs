@@ -349,3 +349,58 @@ mod tests {
         assert_eq!(s.config.web.port, s.status.web.port);
     }
 }
+
+/// Where this machine's browser reaches seahelm-web: the gateway's public
+/// URL when it has one, else its local port. None while the web server is
+/// not listening.
+pub fn web_url_of(web: &WebStatus) -> Option<String> {
+    if !web.listening {
+        return None;
+    }
+    match web.public_url.as_deref().map(str::trim).filter(|u| u.starts_with("http://") || u.starts_with("https://")) {
+        Some(u) => Some(if u.ends_with('/') { u.to_string() } else { format!("{u}/") }),
+        None => (web.port != 0).then(|| format!("http://localhost:{}/", web.port)),
+    }
+}
+
+/// `web_url_of`, asked of the gateway now. None when it does not answer.
+pub fn web_url() -> Option<String> {
+    let status = parse::<Status>(call("gateway.status", json!({})).ok()?);
+    web_url_of(&status.web)
+}
+
+/// seahelm-web at `base`, told to open one card (`?card=<id>`): it lands on
+/// that card's pane, where a page card shows its page.
+pub fn card_url(base: &str, card: &str) -> String {
+    let (head, fragment) = base.split_once('#').map_or((base, None), |(h, f)| (h, Some(f)));
+    let sep = if head.contains('?') { '&' } else { '?' };
+    let id: String = card.chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_')).collect();
+    match fragment {
+        Some(f) => format!("{head}{sep}card={id}#{f}"),
+        None => format!("{head}{sep}card={id}"),
+    }
+}
+
+#[cfg(test)]
+mod web_url_tests {
+    use super::*;
+
+    #[test]
+    fn the_public_url_first_then_the_local_port() {
+        let mut w = WebStatus { listening: true, port: 2783, ..WebStatus::default() };
+        assert_eq!(web_url_of(&w).as_deref(), Some("http://localhost:2783/"));
+        w.public_url = Some("https://gw.example".into());
+        assert_eq!(web_url_of(&w).as_deref(), Some("https://gw.example/"));
+        w.public_url = Some("  ".into());
+        assert_eq!(web_url_of(&w).as_deref(), Some("http://localhost:2783/"));
+        w.listening = false;
+        assert_eq!(web_url_of(&w), None);
+    }
+
+    #[test]
+    fn a_card_url_names_the_card_and_nothing_else() {
+        assert_eq!(card_url("http://localhost:2783/", "c-7"), "http://localhost:2783/?card=c-7");
+        assert_eq!(card_url("https://gw.x/?v=2#top", "c-7"), "https://gw.x/?v=2&card=c-7#top");
+        assert_eq!(card_url("https://gw.x/", "c-7&x=1#y"), "https://gw.x/?card=c-7x1y");
+    }
+}

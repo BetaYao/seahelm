@@ -162,7 +162,7 @@ hook.
   comes first, opening `telegram.mini_app_url` with `?card=<id>` (Telegram-
   verified sign-in); groups refuse `web_app` buttons, so they get the
   options alone. seahelm-web opened with `?card=` selects that card's pane.
-- **GPUI**: fallback options and "Open in browser" (seahelm-web) for now.
+- **GPUI**: no web view: the card strip shows "Page", the fallback options and "Open page ↗", which opens seahelm-web on the card (`?card=<id>`) at the gateway's public URL, else `http://localhost:<port>/`.
 
 ## Interruption
 
@@ -184,7 +184,9 @@ hook.
    width (540 pt; widening it is left for later). **Telegram built**: page
    cards go out as their own message; a private chat gets "📄 Open page"
    (`web_app`, `?card=<id>`), which seahelm-web opens on the card's pane.
-4. GPUI browser fallback; First Mate pages; page bundles with files.
+4. **GPUI built**: "Open page ↗" opens seahelm-web on the card in the
+   browser (the gateway's public URL, else its local port). Still to do:
+   First Mate pages; page bundles with files; a wider island.
 
 ## Not doing
 
