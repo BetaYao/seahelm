@@ -511,3 +511,32 @@ fn a_box_frame_comes_off() {
     assert_eq!(choices::unbox_line(" └────┘"), "");
     assert_eq!(choices::unbox_line("plain │ text"), "plain │ text");
 }
+
+#[test]
+fn a_rule_under_the_permission_footer_keeps_the_list() {
+    // Claude Code 2.1 closes the dialog with a rule below "Esc to cancel".
+    let screen = lines(&[
+        "⏺ Removing the temporary clone",
+        "────────────────────────────────────────",
+        " Bash command",
+        " Remove the temporary clone",
+        " ╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌",
+        " rm -rf /tmp/k8s-scan",
+        " ╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌",
+        " │ Dangerous rm operation on working directory or its ancestor: /tmp/k8s-scan",
+        " ⚠ Claude Code will automatically block this request in 1:32, to avoid holding up an unattended session",
+        "",
+        "",
+        " Do you want to proceed?",
+        " ❯ 1. Yes",
+        "   2. No",
+        "",
+        " Esc to cancel · Tab to amend",
+        "────────────────────────────────────────",
+        "",
+    ]);
+    let opts = parse(&screen);
+    assert_eq!(indices(&opts), [1, 2]);
+    assert!(opts[0].selected);
+    assert_eq!(choices::dialog(&screen).expect("dialog").title, "Bash command");
+}

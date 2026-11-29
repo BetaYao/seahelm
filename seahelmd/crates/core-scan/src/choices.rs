@@ -538,8 +538,13 @@ pub fn is_question_review(screen: &str) -> bool {
 /// Chrome that may sit below a live choice list without making it stale.
 /// Agent TUIs pin a composer and a status line under the dialog (Codex draws
 /// `› <composer>` and `<model> · <cwd>`); reading those as new output is why
-/// Codex approvals never reached the island.
+/// Codex approvals never reached the island. The rule Claude Code draws under
+/// its permission dialog's footer is chrome too.
 fn is_trailing_chrome(text: &str) -> bool {
+    // Claude Code closes its permission dialog with a rule under the footer.
+    if is_rule(text) {
+        return true;
+    }
     let lower = text.to_lowercase();
     if lower.contains("press enter") && (lower.contains("confirm") || lower.contains("cancel")) {
         return true;
