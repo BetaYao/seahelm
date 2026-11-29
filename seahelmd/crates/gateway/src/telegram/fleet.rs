@@ -315,11 +315,13 @@ impl Adapter {
             }
             let attachable: Vec<Card> = cards
                 .iter()
-                .filter(|c| !c.options.is_empty() && (c.is_agent_question() || c.is_first_mates() || !sh.notice_book.recent(&c.pane, now).is_empty()))
+                .filter(|c| c.is_page() || (!c.options.is_empty() && (c.is_agent_question() || c.is_first_mates() || !sh.notice_book.recent(&c.pane, now).is_empty())))
                 .cloned()
                 .collect();
             for c in sh.seen_cards.absorb(&attachable, now) {
-                if c.is_agent_question() || c.is_first_mates() {
+                // A page card is its own message too: an agent waiting on it
+                // (`card wait`) never ends its turn, so no notice would carry it.
+                if c.is_agent_question() || c.is_first_mates() || c.is_page() {
                     sh.card_labels.insert(c.id.clone(), c.labels.clone());
                     to_send.push(c);
                 } else {
@@ -350,8 +352,14 @@ impl Adapter {
         }
         let handle = if c.pane.is_empty() { None } else { self.pane_meta(&c.pane).await.map(|m| m.handle) };
         let text = notices::card_text(handle, &c);
-        let buttons = self.option_buttons(&c, true);
+        let buttons = self.option_buttons(&c, !c.is_page());
+        let mini_app = if c.is_page() { self.gw.store().config.telegram.mini_app_url() } else { None };
         for chat in chats {
+            // A page opens in the Mini App, where a private chat can put it.
+            let buttons = match mini_app.as_deref().and_then(|base| notices::page_button(base, &chat, &c)) {
+                Some(open) => std::iter::once(open).chain(buttons.iter().cloned()).collect(),
+                None => buttons.clone(),
+            };
             let packet = format!("{chat}\u{1F}{}", c.packet_key());
             let now = crate::auth::now();
             if lock(&self.shared).packets.begin(&packet, now) != notices::Packet::Send {
@@ -376,9 +384,9 @@ impl Adapter {
     fn option_buttons(&self, c: &Card, dismissable: bool) -> Vec<Button> {
         let mut reg = lock(&self.callbacks);
         let mut out: Vec<Button> =
-            c.labels.iter().enumerate().map(|(index, label)| Button { label: label.clone(), token: reg.mint(Action::CardOption { card: c.id.clone(), index }) }).collect();
+            c.labels.iter().enumerate().map(|(index, label)| Button::callback(label.clone(), reg.mint(Action::CardOption { card: c.id.clone(), index }))).collect();
         if dismissable {
-            out.push(Button { label: "Leave it waiting".into(), token: reg.mint(Action::DismissCard { card: c.id.clone() }) });
+            out.push(Button::callback("Leave it waiting", reg.mint(Action::DismissCard { card: c.id.clone() })));
         }
         out
     }

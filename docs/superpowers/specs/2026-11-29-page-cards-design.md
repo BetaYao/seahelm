@@ -1,7 +1,7 @@
 # Page cards: a card the agent draws
 
 Status: phase 1 built 2026-11-29 (core, CLI, hook delivery, seahelm-web);
-phase 3's island built 2026-11-29 (Telegram's Mini App button not yet);
+phase 3 built 2026-11-29 (island, Telegram's Mini App button);
 phase 4 design only. Phase 2's hook delivery went into phase 1: it has no
 use without a page to deliver from (see "Return path").
 
@@ -156,9 +156,12 @@ hook.
   `loadHTMLString` (the page is one document, so no scheme handler is
   needed), behind the same CSP meta as the web; actions need a real click or
   key press in the view within the last second.
-- **Telegram**: only `--waiting` page cards go out, as today's rules; the
-  message carries the fallback options and a `web_app` button opening the
-  Mini App (`tg.seahelm.dev`, Telegram-verified sign-in) on the card.
+- **Telegram**: every page card goes out as its own message (an agent
+  waiting in `card wait` ends no turn, so no notice would carry it), with
+  its fallback options. In a private chat a `web_app` button "📄 Open page"
+  comes first, opening `telegram.mini_app_url` with `?card=<id>` (Telegram-
+  verified sign-in); groups refuse `web_app` buttons, so they get the
+  options alone. seahelm-web opened with `?card=` selects that card's pane.
 - **GPUI**: fallback options and "Open in browser" (seahelm-web) for now.
 
 ## Interruption
@@ -178,8 +181,9 @@ hook.
    Codex) and typing at idle.
 2. (Folded into 1.)
 3. **Island built**: the page in place of the timeline, at the island's
-   width (540 pt; widening it is left for later). Telegram Mini App button
-   still to do.
+   width (540 pt; widening it is left for later). **Telegram built**: page
+   cards go out as their own message; a private chat gets "📄 Open page"
+   (`web_app`, `?card=<id>`), which seahelm-web opens on the card's pane.
 4. GPUI browser fallback; First Mate pages; page bundles with files.
 
 ## Not doing

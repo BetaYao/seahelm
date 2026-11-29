@@ -123,7 +123,7 @@ impl Adapter {
                         .filter_map(|b| {
                             let label = b.get("label")?.as_str()?;
                             let line = b.get("line")?.as_str()?;
-                            Some(Button { label: label.to_string(), token: reg.mint(Action::Command(line.to_string())) })
+                            Some(Button::callback(label.to_string(), reg.mint(Action::Command(line.to_string()))))
                         })
                         .collect()
                 })

@@ -1006,6 +1006,23 @@ const DOCK = (() => {
   try { return !SHARE_PANE && new URLSearchParams(location.search).get('dock') === 'mate'; }
   catch (e) { return false; }
 })();
+// `?card=<id>`: opened from a card's button in a chat (Telegram's "Open page"):
+// land on the pane that card belongs to, where its reply bar shows it. Taken
+// once, as soon as both the pane and the card are known.
+let launchCard = (() => {
+  try { return !SHARE_PANE && !DOCK && new URLSearchParams(location.search).get('card') || null; }
+  catch (e) { return null; }
+})();
+function openLaunchCard(){
+  if (!launchCard || !S.cardsReady) return;
+  const card = S.cards.find(c => String(c && c.id) === launchCard);
+  if (!card) { launchCard = null; showActionToast('That card is no longer waiting', true); return; }
+  const key = card.pane_session_key || card.pane_id;
+  const row = key && buildFleet().find(r => r.panes.some(([k]) => k === key));
+  if (!row) return;   // the pane list is not in yet; try again when it is
+  launchCard = null;
+  selectWorktree(row, key);
+}
 const SHARE_TOKEN = (() => {
   try { return SHARE_PANE && new URLSearchParams(location.search).get('share') || null; }
   catch (e) { return null; }
@@ -1751,6 +1768,7 @@ function applyCards(cards){
   renderMateTodoToggle();
   refreshFleetSoon(false);   // the row and the pane's tab say so too
   if (S.selPane === FM_KEY && loadSurfaceMode() === 'text') scheduleTimeline();
+  openLaunchCard();
   if (hadCards) {
     for (const card of S.cards) {
       const id = String(card && card.id || '');
@@ -2983,6 +3001,7 @@ function applySessionSnapshot(result){
   openDockedMate();
   refreshGroups();
   renderSendButton();
+  openLaunchCard();
 }
 
 /** Land on the one pane this link names, and stay there. */

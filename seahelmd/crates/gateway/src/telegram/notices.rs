@@ -5,6 +5,8 @@ use std::collections::HashMap;
 
 use serde_json::Value;
 
+use super::api::Button;
+
 /// A status's glyph, as the app wrote it in notices.
 pub fn status_icon(status: &str) -> &'static str {
     match status.to_ascii_lowercase().as_str() {
@@ -148,11 +150,38 @@ impl Card {
         self.kind == "approval" || self.kind == "proposal"
     }
 
+    /// A page the pane's agent drew (`seahelm card show`).
+    pub fn is_page(&self) -> bool {
+        self.kind == "page"
+    }
+
     /// Same card, same words: one Telegram message, however often it is
     /// rediscovered.
     pub fn packet_key(&self) -> String {
         format!("{}\u{1F}{}\u{1F}{}\u{1F}{}", self.id, self.message, self.options.join("\u{1E}"), self.context)
     }
+}
+
+/// A page card's "Open page" button for `chat`: the Mini App at `base`, told
+/// which card to open (`?card=<id>`). None outside a private chat — Telegram
+/// takes `web_app` buttons there only, and refuses the whole message
+/// otherwise — and for any card but a page.
+pub fn page_button(base: &str, chat: &str, card: &Card) -> Option<Button> {
+    if !card.is_page() || chat.starts_with('-') || chat.is_empty() {
+        return None;
+    }
+    let (head, fragment) = match base.split_once('#') {
+        Some((h, f)) => (h, Some(f)),
+        None => (base, None),
+    };
+    let sep = if head.contains('?') { '&' } else { '?' };
+    let id: String = card.id.chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_')).collect();
+    let mut url = format!("{head}{sep}card={id}");
+    if let Some(f) = fragment {
+        url.push('#');
+        url.push_str(f);
+    }
+    Some(Button::web_app("📄 Open page", url))
 }
 
 /// The card as a chat message. The options are spelled out as well as drawn:
@@ -403,6 +432,21 @@ mod tests {
         assert!(b.recent("p", 5.0 + NOTICE_WINDOW + 1.0).is_empty());
         b.prune(1000.0);
         assert!(b.refs.is_empty());
+    }
+
+    #[test]
+    fn a_page_opens_in_the_mini_app_from_a_private_chat_only() {
+        let page = card("c-7", "page", "Two plans");
+        assert!(page.is_page());
+        let b = page_button("https://tg.x/", "12345", &page).unwrap();
+        assert_eq!(b.web_app.as_deref(), Some("https://tg.x/?card=c-7"));
+        assert_eq!(page_button("https://tg.x/app?v=2#top", "12345", &page).unwrap().web_app.as_deref(), Some("https://tg.x/app?v=2&card=c-7#top"));
+        // A group refuses web_app buttons, and other cards have no page.
+        assert!(page_button("https://tg.x/", "-100123", &page).is_none());
+        assert!(page_button("https://tg.x/", "12345", &card("c-8", "suggestion", "next")).is_none());
+        // A card id cannot reshape the URL.
+        let odd = card("c-9&x=1#y", "page", "odd");
+        assert_eq!(page_button("https://tg.x/", "1", &odd).unwrap().web_app.as_deref(), Some("https://tg.x/?card=c-9x1y"));
     }
 
     fn card(id: &str, kind: &str, msg: &str) -> Card {
