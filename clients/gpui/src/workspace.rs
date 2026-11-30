@@ -664,6 +664,28 @@ impl Workspace {
     /// Hand a card's answer to the core and show it as in flight until the
     /// core says how it went: done, it leaves the list (`cards.changed`);
     /// failed, it stays with the reason and can be tried again.
+    /// A page card in the browser: seahelm-web, on the card. Says so on the
+    /// card when the gateway's web server is not there to open.
+    fn open_page(&mut self, id: String, cx: &mut Context<Self>) {
+        notify::log("card.open_page", serde_json::json!({"id": id}));
+        cx.spawn(async move |this, cx| {
+            let base = cx.background_executor().spawn(async { crate::gateway_client::web_url() }).await;
+            let _ = this.update(cx, |w, cx| {
+                match base {
+                    Some(base) => {
+                        w.card_submits.remove(&id);
+                        cx.open_url(&crate::gateway_client::card_url(&base, &id));
+                    }
+                    None => {
+                        w.card_submits.insert(id, Submit::Failed("seahelm-web is not on (Settings ▸ Pairing)".into()));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     fn submit_card(&mut self, id: String, cx: &mut Context<Self>, run: impl FnOnce() -> Result<(), String> + Send + 'static) {
         if matches!(self.card_submits.get(&id), Some(Submit::Sending)) {
             return;
@@ -722,7 +744,7 @@ impl Workspace {
     fn card_view(&self, card: &core_client::Card, place: bool, cx: &mut Context<Self>) -> gpui::AnyElement {
         let fg = theme::rgb(theme::fg());
         let tint = match card.kind.as_str() {
-            "suggestion" => tokens::accent(),
+            "suggestion" | "page" => tokens::accent(),
             "approval" | "proposal" => tokens::attention(),
             _ => tokens::waiting(),
         };
@@ -731,11 +753,35 @@ impl Workspace {
             "suggestion" => "Next",
             "approval" => "First Mate asks",
             "proposal" => "First Mate suggests",
+            "page" => "Page",
             _ => "Report",
         };
         let submit = self.card_submits.get(&card.id);
         let live = self.first_mate.is_some() && !matches!(submit, Some(Submit::Sending));
         let mut options = div().flex().flex_row().flex_wrap().gap(px(6.));
+        // A page the agent drew: this client draws no web pages, so it opens
+        // in seahelm-web, on the card. Its options stay as the fallback.
+        if card.kind == "page" {
+            let id = card.id.clone();
+            options = options.child(
+                div()
+                    .id(SharedString::from(format!("card-{}-open{}", card.id, if place { "-wb" } else { "" })))
+                    .px(px(9.))
+                    .py(px(3.))
+                    .rounded(px(5.))
+                    .bg(tokens::alpha(tint, 0.22))
+                    .border_1()
+                    .border_color(tokens::alpha(tint, 0.6))
+                    .text_size(px(11.5))
+                    .line_height(px(16.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(fg)
+                    .cursor_pointer()
+                    .hover(|s| s.bg(tokens::alpha(tint, 0.32)))
+                    .on_click(cx.listener(move |w, _: &ClickEvent, _, cx| w.open_page(id.clone(), cx)))
+                    .child("Open page ↗"),
+            );
+        }
         for (i, label) in card.labels.iter().enumerate() {
             let id = card.id.clone();
             let mut button = div()

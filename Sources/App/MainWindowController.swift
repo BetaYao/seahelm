@@ -2272,7 +2272,7 @@ extension MainWindowController {
             let targetVisible = fresh.allSatisfy {
                 tabCoordinator.isWorktreeVisible($0.worktreePath)
             }
-            if let target = fresh.first(where: { !$0.options.isEmpty }) {
+            if let target = fresh.first(where: IslandModel.isActionable) {
                 islandController.openForEvent(targetVisible: targetVisible, targetCardID: target.id)
             }
         }

@@ -91,7 +91,16 @@ final class IslandModel {
         didSet {
             if oldValue != orders { timelineRevision &+= 1 }
             if isFilteringTimeline, pendingCardCount == 0 { isFilteringTimeline = false }
+            // A page that went (closed by its agent, skipped elsewhere)
+            // hands the surface back to the timeline.
+            if let id = openPageCardID, !orders.contains(where: { $0.id == id }) { openPageCardID = nil }
         }
+    }
+    /// The page card shown in place of the timeline, if any.
+    private(set) var openPageCardID: String?
+    var openPageCard: Card? {
+        guard let id = openPageCardID else { return nil }
+        return orders.first { $0.id == id && $0.kind == .page }
     }
     /// Labels for live cards that have not reached First Mate's durable
     /// timeline yet, keyed by the core's card id.
@@ -148,7 +157,12 @@ final class IslandModel {
     /// Whether newly-arrived cards are worth opening the island for: one with
     /// nothing to decide is a notice and waits to be found.
     static func shouldOpen(for fresh: [Card]) -> Bool {
-        fresh.contains { !$0.options.isEmpty }
+        fresh.contains(where: isActionable)
+    }
+
+    /// A card with something to decide: options to tap, or a page to use.
+    static func isActionable(_ card: Card) -> Bool {
+        !card.options.isEmpty || card.kind == .page
     }
 
     /// Screen geometry, set by the panel controller.
@@ -239,13 +253,38 @@ final class IslandModel {
         isFilteringTimeline = false
         timelineHighlightCardID = reason == .event ? targetCardID : nil
         requestTimelineScroll(toCardID: reason == .event ? targetCardID : nil)
+        // A page card that pops the island opens on its page.
+        if reason == .event, let id = targetCardID, orders.contains(where: { $0.id == id && $0.kind == .page }) {
+            openPageCardID = id
+        }
         state = .opened
+    }
+
+    /// Show a page card in place of the timeline. It holds the island open
+    /// as a click would: a page is filled in, not glanced at.
+    func openPage(_ card: Card) {
+        guard card.kind == .page else { return }
+        openPageCardID = card.id
+        if isOpened { openReason = .click }
+    }
+
+    /// Back to the timeline.
+    func closePage() {
+        openPageCardID = nil
+    }
+
+    /// The user is at work in the page: keep the island open past the
+    /// pointer leaving it.
+    func engagePage() {
+        if isOpened, openPageCardID != nil { openReason = .click }
     }
 
     /// Esc first clears the filter; the next press closes the island.
     func escape() -> Bool {
         guard isOpened else { return false }
-        if isFilteringTimeline {
+        if openPageCardID != nil {
+            closePage()
+        } else if isFilteringTimeline {
             isFilteringTimeline = false
         } else {
             close()
@@ -258,6 +297,9 @@ final class IslandModel {
         popRevertWork = nil
         isFilteringTimeline = false
         openReason = nil
+        // The web view goes with the surface; the next open starts on the
+        // timeline, where the card's row offers its page again.
+        openPageCardID = nil
         state = .closed
     }
 

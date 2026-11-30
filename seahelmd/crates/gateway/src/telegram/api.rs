@@ -218,17 +218,38 @@ pub struct BotInfo {
     pub username: Option<String>,
 }
 
-/// A button: what it says, and the token it carries back when tapped.
+/// A button: what it says, and the token it carries back when tapped — or,
+/// for a `web_app` button, the Mini App URL it opens (private chats only:
+/// Telegram refuses the message in a group).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Button {
     pub label: String,
     pub token: String,
+    pub web_app: Option<String>,
+}
+
+impl Button {
+    pub fn callback(label: impl Into<String>, token: impl Into<String>) -> Self {
+        Button { label: label.into(), token: token.into(), web_app: None }
+    }
+
+    pub fn web_app(label: impl Into<String>, url: impl Into<String>) -> Self {
+        Button { label: label.into(), token: String::new(), web_app: Some(url.into()) }
+    }
 }
 
 /// One button per row: an option is a sentence, and Telegram truncates a row
 /// it cannot fit rather than wrapping it.
 pub fn keyboard(buttons: &[Button]) -> Value {
-    Value::Array(buttons.iter().map(|b| json!([{"text": format::trim_label(&b.label, 48), "callback_data": b.token}])).collect())
+    Value::Array(
+        buttons
+            .iter()
+            .map(|b| match &b.web_app {
+                Some(url) => json!([{"text": format::trim_label(&b.label, 48), "web_app": {"url": url}}]),
+                None => json!([{"text": format::trim_label(&b.label, 48), "callback_data": b.token}]),
+            })
+            .collect(),
+    )
 }
 
 // MARK: errors
@@ -610,8 +631,14 @@ mod tests {
 
     #[test]
     fn keyboard_is_one_button_per_row() {
-        let k = keyboard(&[Button { label: "Yes\nplease".into(), token: "a".into() }, Button { label: "No".into(), token: "b".into() }]);
+        let k = keyboard(&[Button::callback("Yes\nplease", "a"), Button::callback("No", "b")]);
         assert_eq!(k, json!([[{"text": "Yes please", "callback_data": "a"}], [{"text": "No", "callback_data": "b"}]]));
+    }
+
+    #[test]
+    fn a_web_app_button_opens_its_url() {
+        let k = keyboard(&[Button::web_app("Open page", "https://tg.x/?card=c-1"), Button::callback("A", "t")]);
+        assert_eq!(k, json!([[{"text": "Open page", "web_app": {"url": "https://tg.x/?card=c-1"}}], [{"text": "A", "callback_data": "t"}]]));
     }
 
     #[test]

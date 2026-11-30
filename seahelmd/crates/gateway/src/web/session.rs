@@ -313,6 +313,8 @@ fn screen_input(method: &str, p: &Value) -> Result<Value, RpcError> {
 const NOT_FOR_PAGES: &[&str] = &[
     "pane.register", "pane.unregister", "pane.sync", "worktrees.set", "layouts.set", "client.visible", "events.subscribe",
     "message.subscribe", "hook", "suggest", "cards.raise", "cards.clear", "autopilot.propose", "agent.forget",
+    // An agent's own verbs for the pages it shows.
+    "cards.page.show", "cards.page.update", "cards.page.close", "cards.page.wait",
 ];
 
 impl Session {
@@ -421,7 +423,7 @@ impl Session {
             // A guest may already type into the pane; a file it attaches only
             // lands on this machine for the message that names it.
             "file.upload" => None,
-            "cards.answer" | "cards.dismiss" => {
+            "cards.answer" | "cards.dismiss" | "cards.page" => {
                 let id = str_of(p, "id")?;
                 let cards = self.gw.core.cards().borrow().clone();
                 let mine = cards.iter().any(|c| c["id"].as_str() == Some(id) && c["pane_session_key"].as_str().is_some_and(|k| s.names(k)));

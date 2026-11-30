@@ -17,6 +17,7 @@ use serde_json::{json, Value};
 
 use seahelm_core_hooks as hooks;
 use seahelm_core_registry::cards::{Answer, CardKind, CardState, Cards, Input, Raise};
+use seahelm_core_registry::page_actions::PageActions;
 use seahelm_core_registry::notify::{
     self, CompletionInput, CompletionSignals, CompletionStep, Decision, Notice, NotificationPolicy, NotifyRequest,
 };
@@ -33,6 +34,8 @@ use crate::first_mate::lang::Text;
 use crate::first_mate::{self, policy as fm_policy};
 use crate::pr::{self, PrStore};
 use crate::rpc::{self, Dispatch, Reply, RpcError, RpcResult};
+
+mod page_cards;
 
 /// When this service started: `core.ping` reports it, so a comparison
 /// knows which history the core watched live rather than read back.
@@ -143,6 +146,8 @@ struct State {
     retries: Vec<Retry>,
     /// Everything waiting on the user (docs/first-mate-core.md).
     cards: Cards,
+    /// What the user did on page cards, on its way to their agents.
+    page_actions: PageActions,
     /// Where First Mate's pane outcomes and answered cards go.
     first_mate: Option<crate::first_mate::Handle>,
     /// Where agents' `git worktree add/remove` go, as evidence.
@@ -305,6 +310,7 @@ impl Core {
                 signals: CompletionSignals::new(),
                 retries: Vec::new(),
                 cards,
+                page_actions: PageActions::new(),
                 first_mate: None,
                 observer: None,
                 messages,
@@ -515,6 +521,18 @@ impl Core {
                         .map(|repo| self.memory_store().context(&repo)).unwrap_or_default();
                     hooks::suggest::append_context(&output, &memory)
                 });
+                // Page actions waiting for this agent ride its hook back. A
+                // Stop that carries them is blocked, so the turn goes on:
+                // it is not the end of a turn, and is not recorded as one.
+                let stdout = match stdout {
+                    Some(out) => Some(out),
+                    None => match self.page_hook_output(&p) {
+                        Some(out) if p.get("hook_event_name").and_then(Value::as_str) == Some("Stop") => {
+                            return Reply::Value(Ok(json!({"stdout": out})));
+                        }
+                        other => other,
+                    },
+                };
                 // The prose the agent wrote since its last hook, read from its
                 // transcript without the lock, and put on the timeline before
                 // this hook's own rows: above the tool call it introduces.
@@ -896,6 +914,7 @@ impl Core {
                 }
             }
             "cards.answer" => self.answer_card(&p, now),
+            "cards.page" | "cards.page.show" | "cards.page.update" | "cards.page.close" | "cards.page.wait" => self.page_call(method, &p, now),
             "cards.dismiss" => {
                 let Some(id) = str_param(&p, "id") else {
                     return Reply::Value(Err(RpcError::invalid_params("id required")));
@@ -1027,6 +1046,10 @@ impl Core {
     /// answer goes to its owner as `card.answered`.
     fn answer_card(&self, p: &Value, now: Timestamp) -> RpcResult {
         let id = str_param(p, "id").ok_or_else(|| RpcError::invalid_params("id required"))?;
+        // An action on a page card (`seahelm.act` in the page).
+        if let Some(action) = str_param(p, "action") {
+            return self.page_act(&id, &action, p.get("data").cloned().unwrap_or(Value::Null), now);
+        }
         let answer: Result<Answer, RpcError> = self.with_change(|st| {
             let card = st.cards.get(&id).cloned().ok_or_else(|| RpcError::invalid_params("no such card"))?;
             let label = match (str_param(p, "option"), p.get("index").and_then(Value::as_u64)) {
@@ -1048,6 +1071,8 @@ impl Core {
         });
         match answer? {
             Answer::Raised { .. } => Ok(json!({"ok": true, "raised": true})),
+            // A page card's fallback button.
+            Answer::Action { card, action, data } => self.page_act(&card.id, &action, data, now),
             Answer::Keys { pane, inputs, confirm_review } => {
                 let agent = crate::actions::runs_agent(self, &pane);
                 let sent = press(&pane, &inputs, agent);
@@ -1809,7 +1834,10 @@ impl Dispatch for Core {
             return Reply::Value(Err(first_mate::refused("research.summary requires First Mate's real session")));
         }
         let pid = peer.pid;
-        let params = if method == "hook" { crate::peer::hook_params(params, pid) } else { params };
+        let mut params = if method == "hook" { crate::peer::hook_params(params, pid) } else { params };
+        // A page belongs to the pane the caller runs in, as its ancestry
+        // says: whatever the caller put in its place is dropped.
+        page_cards::set_owner(method, &mut params, || crate::peer::owning_pane(peer));
         self.call_checked(method, params, pid, || crate::peer::identify(peer))
     }
 }

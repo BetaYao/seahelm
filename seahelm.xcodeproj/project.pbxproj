@@ -13,6 +13,7 @@
 		012F771BF314B1F6B99A1936 /* ProgramStatusTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B208C9B21DDBB1295501B307 /* ProgramStatusTests.swift */; };
 		0143F464496E2C474444F9AA /* QRCodeRendererTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 879C879A37859B0876866139 /* QRCodeRendererTests.swift */; };
 		01BC534B1823141012EAAAE3 /* SplitContainerRecoveryTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 27B42EEB25FF49236DBABA03 /* SplitContainerRecoveryTests.swift */; };
+		01FFCDA4E4BDBFA0BB61E6FA /* IslandPageCardTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7BC591A13E3B1BCFAD8D6AB0 /* IslandPageCardTests.swift */; };
 		02D9F0D1B7092AAE247A22A1 /* WorktreeDiscoveryTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 22DBAC51DE05D73135AD2889 /* WorktreeDiscoveryTests.swift */; };
 		0334F26D1F43B1A6530D2D6A /* GrowingTextView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7FB76BDD5A8BB0E59DA78D13 /* GrowingTextView.swift */; };
 		0658FAE09BDFAD7932B01617 /* TerminalCoordinator.swift in Sources */ = {isa = PBXBuildFile; fileRef = 35D82D53B83B8C48E71D9E57 /* TerminalCoordinator.swift */; };
@@ -359,6 +360,7 @@
 		CB59F8C8679406EDFAC5F203 /* SeahelmdChannel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4A66C9BD218DD45B791BE9D4 /* SeahelmdChannel.swift */; };
 		CBB8B4ECA774CBFE1EF1A070 /* Theme.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8E004E8B96865467209D3F2D /* Theme.swift */; };
 		CD68B1C3BDD05694F2E0F51A /* WindowResizeResyncTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D3692F5822CA65F9E7C420C1 /* WindowResizeResyncTests.swift */; };
+		CDDB01DCAD61413847080A21 /* IslandPageView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D2C4C1A5DCA5162A6ADB316E /* IslandPageView.swift */; };
 		CE2F476AAE8E4F1A63F506EC /* TelegramRulesView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 588A37DABECC74B634A5E45A /* TelegramRulesView.swift */; };
 		CECDE06AB48C038C87A37076 /* SplitNode.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5D7FF8E6F2D2E5EC4963C627 /* SplitNode.swift */; };
 		D001B4255A3A312583AF966C /* SessionTitleLookup.swift in Sources */ = {isa = PBXBuildFile; fileRef = FBFDE609B6678D11A208461F /* SessionTitleLookup.swift */; };
@@ -670,6 +672,7 @@
 		7A4DC3FC06EC4D5EFE6BFA7F /* TabCoordinator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TabCoordinator.swift; sourceTree = "<group>"; };
 		7B3EAA643D3A58E42AE2B7CD /* SeahelmSkillInstaller.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SeahelmSkillInstaller.swift; sourceTree = "<group>"; };
 		7BBA745D6F4101B1AA105B96 /* ScreenShareTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScreenShareTests.swift; sourceTree = "<group>"; };
+		7BC591A13E3B1BCFAD8D6AB0 /* IslandPageCardTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IslandPageCardTests.swift; sourceTree = "<group>"; };
 		7BE708AEC9451A9A8135976C /* ProcessProbeTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProcessProbeTests.swift; sourceTree = "<group>"; };
 		7C1D507BEBD483B978CC2DBC /* seahelm.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = seahelm.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		7C3D3984EB87D6ED65A3312A /* PaneInfo.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PaneInfo.swift; sourceTree = "<group>"; };
@@ -806,6 +809,7 @@
 		D0D0A2190D518447C76BAB37 /* GitDiffTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GitDiffTests.swift; sourceTree = "<group>"; };
 		D18A2E8441934257374C57B2 /* CoreTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CoreTests.swift; sourceTree = "<group>"; };
 		D241FA217901216F43E4BDBE /* DashboardFocusController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DashboardFocusController.swift; sourceTree = "<group>"; };
+		D2C4C1A5DCA5162A6ADB316E /* IslandPageView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IslandPageView.swift; sourceTree = "<group>"; };
 		D3692F5822CA65F9E7C420C1 /* WindowResizeResyncTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WindowResizeResyncTests.swift; sourceTree = "<group>"; };
 		D43DCAEEFB34DDC4D03467C3 /* CodeEditorView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CodeEditorView.swift; sourceTree = "<group>"; };
 		D4654BF3F481B948A5543307 /* TerminalHeaderView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalHeaderView.swift; sourceTree = "<group>"; };
@@ -1067,6 +1071,7 @@
 			children = (
 				6744CE68D17FF1ABD3F3DF63 /* ClosedPillView.swift */,
 				8704C54160BF8CD4FE29B9D6 /* IslandModel.swift */,
+				D2C4C1A5DCA5162A6ADB316E /* IslandPageView.swift */,
 				2761438177A32EEF5CCFE031 /* IslandPanelController.swift */,
 				543222F7078995AB79534CD4 /* IslandRootView.swift */,
 				04AB034D22AB8AD81A9FA9DD /* IslandShapes.swift */,
@@ -1335,6 +1340,7 @@
 				7CFF2129E5D3A2E51C49F22C /* IdeaStoreTests.swift */,
 				361B9AD515334FDA65348EA8 /* InitialAgentTaskDeliveryTests.swift */,
 				BE0375E4424F10327CF7AFC0 /* IslandFirstMateTests.swift */,
+				7BC591A13E3B1BCFAD8D6AB0 /* IslandPageCardTests.swift */,
 				C09670C63C69A22AF3AE348B /* IslandProjectGroupTests.swift */,
 				1D401C19055460F4ACCEE03B /* IslandWarningTests.swift */,
 				5764F920F03FDD91AA7E2E66 /* KeyChordTests.swift */,
@@ -1883,6 +1889,7 @@
 				19A26EE54A5CE77EB9A5A51B /* IdeaStoreTests.swift in Sources */,
 				1E892BABA6556F8D83173C96 /* InitialAgentTaskDeliveryTests.swift in Sources */,
 				820DE61F8F75AE93DE1C1C7F /* IslandFirstMateTests.swift in Sources */,
+				01FFCDA4E4BDBFA0BB61E6FA /* IslandPageCardTests.swift in Sources */,
 				6D77816EA35B10D7A42D5491 /* IslandProjectGroupTests.swift in Sources */,
 				518EB2A59653D34BE04FBEC8 /* IslandWarningTests.swift in Sources */,
 				1DC2DFE8D14825AADBCFFD50 /* KeyChordTests.swift in Sources */,
@@ -2116,6 +2123,7 @@
 				F115811DA6EABE93E9467E46 /* InlineSuggestions.swift in Sources */,
 				0DCC5CC757854AB4054F646F /* IntegrationWorktreeStore.swift in Sources */,
 				8EABBB670FE78F05B40F735B /* IslandModel.swift in Sources */,
+				CDDB01DCAD61413847080A21 /* IslandPageView.swift in Sources */,
 				426F95A44B1C856837684FCF /* IslandPanelController.swift in Sources */,
 				1F8744F999963A2E2F376171 /* IslandRootView.swift in Sources */,
 				576D38CAAD5415DA8864E501 /* IslandShapes.swift in Sources */,

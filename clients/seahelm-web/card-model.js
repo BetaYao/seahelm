@@ -6,9 +6,10 @@
 //
 //  - `byPane`: one decision per pane, keyed by pane_session_key, drawn above
 //    that pane's composer and on its row and tab. A question or a screen choice
-//    reads as a "question"; a suggestion as a "suggest". When a pane holds more
-//    than one, a question/choice outranks a suggestion, and otherwise the first
-//    in the list wins.
+//    reads as a "question"; a suggestion as a "suggest"; a page the agent drew
+//    as a "page". When a pane holds more than one, a question/choice outranks a
+//    page, a page outranks a suggestion, and otherwise the first in the list
+//    wins.
 //  - `mate`: First Mate's approvals and proposals, and reports, drawn above
 //    First Mate's composer. They may have no pane, so they are keyed by card id.
 //
@@ -27,7 +28,9 @@
   // The same words the desktop treats as dangerous.
   const DANGER = /(delete|remove|rm -rf|drop|force|reset --hard|overwrite|revoke)/i;
   const DANGER_KINDS = new Set(['question', 'choice', 'approval']);
-  const PANE_KINDS = { question: 'question', choice: 'question', suggestion: 'suggest' };
+  const PANE_KINDS = { question: 'question', choice: 'question', suggestion: 'suggest', page: 'page' };
+  // Which decision a pane shows when it holds several.
+  const RANK = { question: 0, page: 1, suggest: 2 };
   const MATE_KINDS = new Set(['approval', 'proposal', 'report']);
 
   function isDanger(card) {
@@ -76,6 +79,8 @@
       multi_select: multi,
       checked: Array.isArray(card.checked) ? card.checked.slice() : [],
       danger: isDanger(card),
+      // A page card's page (id, title, revs); its HTML is fetched on its own.
+      page: type === 'page' ? (card.page || {}) : null,
       card,
     };
   }
@@ -95,7 +100,7 @@
       if (!key) continue;
       const have = byPane.get(key);
       const d = toDecision(card);
-      if (!have || (have.type === 'suggest' && d.type === 'question')) byPane.set(key, d);
+      if (!have || RANK[d.type] < RANK[have.type]) byPane.set(key, d);
     }
     return { byPane, mate };
   }

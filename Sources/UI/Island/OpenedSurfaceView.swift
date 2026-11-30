@@ -41,7 +41,20 @@ struct OpenedSurfaceView: View {
                                                        value: TimelineChromeValue(warningHeight: geo.size.height))
                             })
                     }
-                    timeline
+                    if let page = model.openPageCard {
+                        IslandPageView(
+                            card: page,
+                            sourceLabel: model.liveCardSourceLabels[page.id] ?? "",
+                            language: model.language,
+                            height: maxTimelineHeight,
+                            onBack: { model.closePage() },
+                            onSkip: { model.dismissCard(page) },
+                            onOption: { model.answerCard(page, optionText: $0) },
+                            onEngage: { model.engagePage() }
+                        )
+                    } else {
+                        timeline
+                    }
                     composer
                         .background(GeometryReader { geo in
                             Color.clear.preference(key: TimelineChromeKey.self,
@@ -525,7 +538,8 @@ struct OpenedSurfaceView: View {
                         : entry.sourceLabel),
                 onOption: { optionText in model.answerCard(liveCard, optionText: optionText) },
                 onDismiss: { model.dismissCard(liveCard) },
-                onReveal: { model.revealCard(liveCard) }
+                onReveal: { model.revealCard(liveCard) },
+                onOpenPage: { model.openPage(liveCard) }
             )
         } else {
             Text(Self.cardSummary(entry, state: state, isChinese: model.language.isChinese))
@@ -1285,12 +1299,15 @@ private struct WaitingCardView: View {
     let onDismiss: () -> Void
     /// Card content tap: jump to the raising pane without resolving the card.
     let onReveal: () -> Void
+    /// A page card's Open: the page in place of the timeline.
+    var onOpenPage: () -> Void = {}
     @State private var messageExpanded = false
 
     private var isQuestion: Bool {
         order.isAgentQuestion
     }
     private var icon: String {
+        if order.kind == .page { return "macwindow" }
         return isQuestion ? "questionmark.circle.fill" : "lightbulb.fill"
     }
 
@@ -1358,6 +1375,19 @@ private struct WaitingCardView: View {
                         })
                     }
                 }
+            }
+            if order.kind == .page {
+                HStack(spacing: 5) {
+                    Image(systemName: "arrow.up.left.and.arrow.down.right").font(.system(size: 9, weight: .bold))
+                    Text(language.isChinese ? "打开页面" : "Open page").font(.system(size: 11.5, weight: .semibold))
+                }
+                .foregroundStyle(Color.black.opacity(0.88))
+                .padding(.horizontal, 12)
+                .padding(.vertical, 7)
+                .background(Capsule().fill(IslandStyle.accent))
+                .contentShape(Capsule())
+                .highPriorityGesture(TapGesture().onEnded { onOpenPage() })
+                .accessibilityIdentifier("island.card.\(order.id).open-page")
             }
             OptionList(options: order.labels,
                        details: order.labels.indices.map { order.detail(forLabelAt: $0) },
