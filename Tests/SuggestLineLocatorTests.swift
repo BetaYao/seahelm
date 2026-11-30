@@ -18,6 +18,13 @@ final class SuggestLineLocatorTests: XCTestCase {
         XCTAssertEqual(p?.options, [Span(row: 3, column: 22, width: 6), Span(row: 3, column: 31, width: 7)])
     }
 
+    func testAWaitingTagIsDimmedWithTheMarker() {
+        let p = SuggestLineLocator.locate(options: ["approve", "hold off"],
+                                          in: ["::seahelm-suggest:: [waiting] approve | hold off"])
+        XCTAssertEqual(p?.marker, Span(row: 0, column: 0, width: 29))
+        XCTAssertEqual(p?.options.first, Span(row: 0, column: 30, width: 7))
+    }
+
     func testAWrappedLineIsFollowedOntoTheRowsBelow() {
         let rows = ["⏺ ::seahelm-suggest:: merge it |", "  run the tests"]
         let p = SuggestLineLocator.locate(options: ["merge it", "run the tests"], in: rows)

@@ -180,6 +180,7 @@ fn registry_events_match_the_swift_shapes() {
         "s",
         EventKind::Suggest {
             options: vec!["ship".into()],
+            waiting: false,
         },
         T0 + 2.0,
     )

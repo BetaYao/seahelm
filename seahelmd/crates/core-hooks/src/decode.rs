@@ -49,7 +49,10 @@ pub fn decode(ev: &WebhookEvent, now: Timestamp) -> Option<EventKind> {
             level: "error".into(),
             text: text("message").unwrap_or_else(|| "Error".into()),
         },
-        T::Suggest => EventKind::Suggest { options: string_list(ev.data.get("options")).unwrap_or_default() },
+        T::Suggest => EventKind::Suggest {
+            options: string_list(ev.data.get("options")).unwrap_or_default(),
+            waiting: ev.data.get("waiting").and_then(Value::as_bool).unwrap_or(false),
+        },
         T::SubagentStop | T::CwdChanged | T::AssistantResponse => return None,
     })
 }

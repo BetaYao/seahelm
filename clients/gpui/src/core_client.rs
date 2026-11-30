@@ -230,6 +230,18 @@ pub struct Card {
     pub labels: Vec<String>,
     #[serde(default)]
     pub fresh_at: f64,
+    /// A suggestion its agent marked `[waiting]`.
+    #[serde(default)]
+    pub waiting: bool,
+}
+
+impl Card {
+    /// A suggestion that is only a next step on offer, drawn on its line in
+    /// the terminal; a waiting one stops someone as a question does, so it
+    /// goes in the card strip and is counted.
+    pub fn is_offer(&self) -> bool {
+        self.kind == "suggestion" && !self.waiting
+    }
 }
 
 pub fn parse_cards(v: &Value) -> Vec<Card> {

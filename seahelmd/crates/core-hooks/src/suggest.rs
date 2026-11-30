@@ -18,13 +18,18 @@ pub const SENTINEL: &str = "::seahelm-suggest::";
 /// At most this many options make it onto a card.
 const MAX_OPTIONS: usize = 5;
 
+/// Written right after the marker when the turn waits on the user:
+/// `::seahelm-suggest:: [waiting] approve | hold off`.
+pub const WAITING_TAG: &str = "[waiting]";
+
 /// The declared options in `message`, or None when it does not end on a
 /// marker line (or that line lists nothing). Tolerant of the backticks or
-/// code fences an agent may wrap the line in.
+/// code fences an agent may wrap the line in. A `[waiting]` tag is not an
+/// option.
 pub fn parse_suggestions(message: &str) -> Option<Vec<String>> {
-    let lines: Vec<&str> = message.split('\n').collect();
-    let line = lines[marker_line(&lines)?];
-    let after = &line.trim_start_matches(MARKER_PAD)[SENTINEL.len()..];
+    let after = marker_rest(message)?;
+    let after = after.trim_start_matches(MARKER_PAD);
+    let after = after.strip_prefix(WAITING_TAG).unwrap_or(after);
     let options: Vec<String> = after
         .split('|')
         .map(|o| o.trim_matches(MARKER_PAD).to_string())
@@ -32,6 +37,21 @@ pub fn parse_suggestions(message: &str) -> Option<Vec<String>> {
         .take(MAX_OPTIONS)
         .collect();
     (!options.is_empty()).then_some(options)
+}
+
+/// Whether the reply's marker line is tagged `[waiting]` (case aside): the
+/// agent cannot go on without the user, options or not.
+pub fn is_waiting(message: &str) -> bool {
+    marker_rest(message).is_some_and(|rest| {
+        rest.trim_start_matches(MARKER_PAD).get(..WAITING_TAG.len()).is_some_and(|t| t.eq_ignore_ascii_case(WAITING_TAG))
+    })
+}
+
+/// What follows the marker on the reply's marker line.
+fn marker_rest(message: &str) -> Option<&str> {
+    let lines: Vec<&str> = message.split('\n').collect();
+    let line = lines[marker_line(&lines)?];
+    Some(&line.trim_start_matches(MARKER_PAD)[SENTINEL.len()..])
 }
 
 /// The prose with the marker line removed: the summary shown above the
@@ -68,6 +88,12 @@ user's likely next steps, end your reply with one final plain-text line formatte
 ::seahelm-suggest:: first option | second option\n\nGive 2-5 short imperative phrases separated by ` | `. \
 seahelm turns that line into buttons the user can tap. Make it the LAST line of your message; do not run a \
 tool or shell command to produce it.\n\n\
+If you cannot go on without the user (a decision, an approval, something only they can do), write \
+`[waiting]` right after the marker — `::seahelm-suggest:: [waiting] approve | hold off`, or \
+`::seahelm-suggest:: [waiting]` alone when there are no options to offer — and say plainly just above \
+it what you need and why only they can do it. Only `[waiting]` lines count as needing the user; leave \
+the tag off when the work is finished and the options are just next steps. When work keeps running on \
+its own after your turn, write no suggestion line.\n\n\
 Only when the user must compare, fill in or look at something that buttons cannot carry (options side by \
 side, a form of several fields, screenshots to review, items to sort), you may show a page card instead: \
 write one self-contained HTML file (inline CSS/JS, pictures as data URIs; it has no network) and run \
@@ -124,6 +150,20 @@ mod tests {
         assert_eq!(parse_suggestions(example), Some(vec!["first option".into(), "second option".into()]));
         // The guidance itself only quotes the marker, mid-text: no buttons.
         assert_eq!(parse_suggestions(GUIDANCE), None);
+    }
+
+    #[test]
+    fn a_waiting_tag_marks_the_turn_and_is_no_option() {
+        let msg = format!("Schema ready. Approve the prod run: only you hold the keys.\n{SENTINEL} [waiting] approve | hold off");
+        assert!(is_waiting(&msg));
+        assert_eq!(parse_suggestions(&msg), Some(vec!["approve".into(), "hold off".into()]));
+        assert!(is_waiting(&format!("x\n`{SENTINEL} [Waiting]`")));
+        assert_eq!(parse_suggestions(&format!("x\n{SENTINEL} [waiting]")), None);
+        assert!(!is_waiting(&format!("x\n{SENTINEL} run tests | [waiting] ship")));
+        assert!(!is_waiting(&format!("x\n{SENTINEL} a | b")));
+        assert!(!is_waiting("no marker [waiting]"));
+        // The guidance's own examples sit mid-text: not the reply's marker.
+        assert!(!is_waiting(GUIDANCE));
     }
 
     #[test]

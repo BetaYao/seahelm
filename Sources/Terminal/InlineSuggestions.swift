@@ -23,6 +23,8 @@ struct SuggestLinePlacement: Equatable {
 /// on the island.
 enum SuggestLineLocator {
     static let marker = "::seahelm-suggest::"
+    /// After the marker on a turn that waits on the user; dimmed with it.
+    static let waitingTag = "[waiting]"
     /// Agents hard-wrap a long line onto the rows below it.
     static let maxContinuationRows = 3
 
@@ -31,7 +33,7 @@ enum SuggestLineLocator {
         // The newest line is the lowest one.
         for row in rows.indices.reversed() {
             guard let range = rows[row].range(of: marker) else { continue }
-            if let placement = place(options, row: row, marker: range, rows: rows) { return placement }
+            if let placement = place(options, row: row, marker: withTag(range, in: rows[row]), rows: rows) { return placement }
         }
         return nil
     }
@@ -71,6 +73,15 @@ enum SuggestLineLocator {
             marker: .init(row: markerRow, column: width(line[..<range.lowerBound]), width: width(line[range])),
             options: spans
         )
+    }
+
+    /// The marker's range, stretched over a `[waiting]` tag right after it.
+    static func withTag(_ range: Range<String.Index>, in line: String) -> Range<String.Index> {
+        let rest = line[range.upperBound...]
+        guard let start = rest.firstIndex(where: { !$0.isWhitespace }),
+              let tag = line.range(of: waitingTag, options: [.caseInsensitive, .anchored], range: start..<line.endIndex)
+        else { return range }
+        return range.lowerBound..<tag.upperBound
     }
 
     /// How many `|` a stretch of separator holds; nil if it holds anything

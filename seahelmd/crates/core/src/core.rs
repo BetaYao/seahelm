@@ -3748,7 +3748,7 @@ mod card_timeline_tests {
         st.register(registration());
         st.register(first_mate_registration());
         let info = st.registry.pane("seahelm-pane-1").unwrap().clone();
-        st.settle(&outcome(info.clone(), EventKind::Suggest { options: vec!["Run tests".into()] }, AgentStatus::Idle), 1.0);
+        st.settle(&outcome(info.clone(), EventKind::Suggest { options: vec!["Run tests".into()], waiting: false }, AgentStatus::Idle), 1.0);
         let pending = card_rows(&st);
         assert_eq!(pending.len(), 1);
         assert_eq!(pending[0]["state"], "pending");
@@ -3768,7 +3768,7 @@ mod card_timeline_tests {
         st.register(registration());
         st.register(first_mate_registration());
         let info = st.registry.pane("seahelm-pane-1").unwrap().clone();
-        st.settle(&outcome(info.clone(), EventKind::Suggest { options: vec!["Next".into()] }, AgentStatus::Idle), 1.0);
+        st.settle(&outcome(info.clone(), EventKind::Suggest { options: vec!["Next".into()], waiting: false }, AgentStatus::Idle), 1.0);
         let id = st.cards.list()[0].id.clone();
         let mut start = outcome(info, EventKind::ProgramStatus { record: Some(seahelm_core_types::ProgramStatus {
                 state: seahelm_core_types::ProgramState::Working, kind: None, progress: None,
@@ -3821,7 +3821,7 @@ mod card_timeline_tests {
         st.register(registration());
         st.register(first_mate_registration());
         let info = st.registry.pane("seahelm-pane-1").unwrap().clone();
-        st.settle(&outcome(info, EventKind::Suggest { options: vec!["Run tests".into()] }, AgentStatus::Idle), 1.0);
+        st.settle(&outcome(info, EventKind::Suggest { options: vec!["Run tests".into()], waiting: false }, AgentStatus::Idle), 1.0);
         let id = card_rows(&st)[0]["card_id"].as_str().unwrap().to_string();
         assert!(st.cards.refresh_suggestion("seahelm-pane-1", "The tests are ready.", 2.0));
         st.publish_cards();

@@ -2054,7 +2054,9 @@ function renderFirstMateCard(item, fleetRows){
   }).join('');
   const skip = webUsesChinese() ? '跳过' : 'Skip';
   const danger = SeahelmCardModel.isDanger(card) ? ' danger' : '';
-  return `<section class="tl-card${item.suggestion ? ' suggestion' : ''}${danger}" data-card-id="${esc(item.cardId)}" data-card-state="pending" data-card-kind="${esc(item.cardKind)}" data-seq="${Number(item.seq)}">`
+  // A suggestion whose agent waits on the user is drawn as a question is.
+  const offer = item.suggestion && card.waiting !== true;
+  return `<section class="tl-card${offer ? ' suggestion' : ''}${danger}" data-card-id="${esc(item.cardId)}" data-card-state="pending" data-card-kind="${esc(item.cardKind)}" data-seq="${Number(item.seq)}">`
     + `<div class="tl-card-source">${esc(source)}</div><div class="tl-card-prompt">${heading}${esc(card.message || body)}</div>`
     + `<div class="tl-card-options">${options}</div>`
     + `<button type="button" class="tl-card-skip" data-card-dismiss>${skip}</button></section>`;

@@ -38,10 +38,16 @@ pub fn expand(mut ev: WebhookEvent) -> Vec<WebhookEvent> {
     };
     let Some(prose) = ev.data_str(field).map(str::to_string) else { return vec![ev] };
     let options = suggest::parse_suggestions(&prose);
+    let waiting = suggest::is_waiting(&prose);
+    // A card for the options, or for a turn waiting on the user with none.
+    let card = if waiting { Some(options.clone().unwrap_or_default()) } else { options.clone() };
     let mut out = Vec::with_capacity(2);
-    if let Some(options) = &options {
+    if let Some(card_options) = card {
         let mut data = crate::Map::new();
-        data.insert("options".into(), Value::from(options.clone()));
+        data.insert("options".into(), Value::from(card_options));
+        if waiting {
+            data.insert("waiting".into(), Value::Bool(true));
+        }
         // The reply the options follow. The suggestion is handled before the
         // Stop that carries it, so without this its card would be summed up
         // by the turn before.
@@ -56,7 +62,7 @@ pub fn expand(mut ev: WebhookEvent) -> Vec<WebhookEvent> {
             pane_id: ev.pane_id.clone(),
         });
     }
-    if ev.event == WebhookEventType::AssistantResponse || options.is_some() {
+    if ev.event == WebhookEventType::AssistantResponse || options.is_some() || waiting {
         ev.data.insert(field.into(), Value::String(suggest::strip_sentinel(&prose)));
     }
     out.push(ev);
@@ -106,6 +112,18 @@ mod tests {
         assert_eq!(out[0].data.get("options"), Some(&json!(["run tests", "open PR"])));
         assert_eq!(out[1].event, WebhookEventType::AssistantResponse);
         assert_eq!(out[1].data_str("text"), Some("Done."));
+    }
+
+    #[test]
+    fn a_waiting_line_raises_a_card_even_without_options() {
+        let stop = |msg: &str| expand(ev(WebhookEventType::AgentStop, json!({"last_assistant_message": msg})));
+        let out = stop("Approve the prod run.\n::seahelm-suggest:: [waiting]");
+        assert_eq!(out.len(), 2);
+        assert_eq!((out[0].event, out[0].data.get("options")), (WebhookEventType::Suggest, Some(&json!([]))));
+        assert_eq!(out[0].data.get("waiting"), Some(&json!(true)));
+        assert_eq!(out[1].data_str("last_assistant_message"), Some("Approve the prod run."));
+        let out = stop("Done.\n::seahelm-suggest:: a | b");
+        assert_eq!((out[0].data.get("options"), out[0].data.get("waiting")), (Some(&json!(["a", "b"])), None));
     }
 
     #[test]

@@ -169,9 +169,12 @@ pub fn outcome_event(o: &Outcome) -> Value {
         }
         // The exception to the completion gate: the options were written
         // inside this very message, so the prose is what they answer.
-        EventKind::Suggest { options } => {
+        EventKind::Suggest { options, waiting } => {
             let mut p = Map::new();
             p.insert("options".into(), json!(options));
+            if *waiting {
+                p.insert("waiting".into(), true.into());
+            }
             let prose = o.info.last_assistant_message.trim();
             if !prose.is_empty() {
                 p.insert("message".into(), prose.into());

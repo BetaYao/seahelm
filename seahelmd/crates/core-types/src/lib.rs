@@ -497,8 +497,14 @@ pub enum EventKind {
     AgentStopped { success: bool },
     Notification { level: String, text: String },
     TaskUpdate { tasks: Vec<TaskItem> },
-    /// Agent-authored candidate next orders.
-    Suggest { options: Vec<String> },
+    /// Agent-authored candidate next orders; `waiting` when the agent
+    /// marked its line `[waiting]` (it cannot go on without the user).
+    /// Unmarked, they are next steps on offer, not counted as waiting.
+    Suggest {
+        options: Vec<String>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        waiting: bool,
+    },
     /// AskUserQuestion: blocked on a choice; further questions of the same
     /// call ride along in `followups` (prompts pre-tagged "(i/N)").
     Question { prompt: String, options: Vec<String>, followups: Vec<QuestionSpec>, flags: QuestionFlags },

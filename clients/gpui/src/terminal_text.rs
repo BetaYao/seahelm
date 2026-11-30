@@ -208,12 +208,22 @@ pub fn locate_suggestion(options: &[String], rows: &[RowText]) -> Option<(Span, 
     let marker: Vec<char> = SUGGEST_MARKER.chars().collect();
     for r in (0..rows.len()).rev() {
         if let Some(at) = find(&rows[r].chars, &marker, 0) {
-            if let Some(spans) = place(options, rows, r, at + marker.len()) {
-                return Some((span(&rows[r], r, at, at + marker.len()), spans));
+            let end = past_waiting_tag(&rows[r].chars, at + marker.len());
+            if let Some(spans) = place(options, rows, r, end) {
+                return Some((span(&rows[r], r, at, end), spans));
             }
         }
     }
     None
+}
+
+/// Where the marker ends, past a `[waiting]` tag right after it (a turn
+/// that waits on the user; dimmed with the marker).
+fn past_waiting_tag(line: &[char], after: usize) -> usize {
+    let start = (after..line.len()).find(|&i| !line[i].is_whitespace()).unwrap_or(line.len());
+    let tag: Vec<char> = "[waiting]".chars().collect();
+    let candidate: String = line.get(start..start + tag.len()).map(|s| s.iter().collect()).unwrap_or_default();
+    if candidate.eq_ignore_ascii_case("[waiting]") { start + tag.len() } else { after }
 }
 
 fn place(options: &[String], rows: &[RowText], marker_row: usize, after: usize) -> Option<Vec<Span>> {
@@ -301,6 +311,14 @@ mod tests {
         let (marker, spans) = locate_suggestion(&opts(&["做原型", "Ship it"]), &r).unwrap();
         assert_eq!(marker, Span { row: 2, col: 2, width: 19 });
         assert_eq!(spans, vec![Span { row: 2, col: 22, width: 6 }, Span { row: 2, col: 31, width: 7 }]);
+    }
+
+    #[test]
+    fn a_waiting_tag_is_dimmed_with_the_marker() {
+        let r = rows(&["::seahelm-suggest:: [waiting] approve | hold off"]);
+        let (marker, spans) = locate_suggestion(&opts(&["approve", "hold off"]), &r).unwrap();
+        assert_eq!(marker, Span { row: 0, col: 0, width: 29 });
+        assert_eq!(spans[0], Span { row: 0, col: 30, width: 7 });
     }
 
     #[test]

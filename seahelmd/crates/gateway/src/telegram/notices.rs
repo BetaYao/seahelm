@@ -106,6 +106,8 @@ pub struct Card {
     pub details: Vec<String>,
     /// What a permission dialog shows above its question (the command), "" without.
     pub context: String,
+    /// A suggestion its agent marked `[waiting]`.
+    pub waiting: bool,
 }
 
 pub const DONE_LABEL: &str = "✔ Done";
@@ -137,12 +139,19 @@ impl Card {
             header: s("header").trim().to_string(),
             details: list("details").into_iter().map(|d: String| d.trim().to_string()).collect(),
             context: s("context").trim().to_string(),
+            waiting: v.get("waiting").and_then(Value::as_bool).unwrap_or(false),
         })
     }
 
     /// An agent's question or a screen choice: the pane is stopped on it.
     pub fn is_agent_question(&self) -> bool {
         self.kind == "question" || self.kind == "choice"
+    }
+
+    /// A suggestion whose agent waits on the user: it stops someone as a
+    /// question does, buttons or not.
+    pub fn is_waiting(&self) -> bool {
+        self.kind == "suggestion" && self.waiting
     }
 
     /// First Mate's own ask.
@@ -450,7 +459,7 @@ mod tests {
     }
 
     fn card(id: &str, kind: &str, msg: &str) -> Card {
-        Card { id: id.into(), kind: kind.into(), pane: "p".into(), project: String::new(), branch: String::new(), message: msg.into(), options: vec!["a".into()], labels: vec!["a".into()], multi_select: false, checked: vec![], header: String::new(), details: vec![], context: String::new() }
+        Card { id: id.into(), kind: kind.into(), pane: "p".into(), project: String::new(), branch: String::new(), message: msg.into(), options: vec!["a".into()], labels: vec!["a".into()], multi_select: false, checked: vec![], header: String::new(), details: vec![], context: String::new(), waiting: false }
     }
 
     #[test]
