@@ -110,9 +110,10 @@ final class IslandModel {
         }
     }
 
-    /// Todos are pending suggestion cards; questions and approvals stay in
+    /// Todos are pending suggestion cards that need the user — those its
+    /// agent marked `[waiting]`; questions and approvals stay in
     /// the conversation but are not part of this count or its filter.
-    var pendingCardCount: Int { orders.filter { $0.kind == .suggestion }.count }
+    var pendingCardCount: Int { orders.filter { $0.kind == .suggestion && $0.needsUser }.count }
     var shouldShowTimelineFilter: Bool { pendingCardCount > 0 || isFilteringTimeline }
 
     // MARK: First Mate's conversation
@@ -160,9 +161,10 @@ final class IslandModel {
         fresh.contains(where: isActionable)
     }
 
-    /// A card with something to decide: options to tap, or a page to use.
+    /// A card with something to decide: options to tap, a page to use, or a
+    /// suggestion its agent marked `[waiting]`.
     static func isActionable(_ card: Card) -> Bool {
-        !card.options.isEmpty || card.kind == .page
+        card.needsUser && (!card.options.isEmpty || card.kind == .page || card.isWaiting)
     }
 
     /// Screen geometry, set by the panel controller.

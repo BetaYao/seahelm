@@ -3,8 +3,25 @@ import XCTest
 
 /// The island's shared First Mate and card timeline.
 final class IslandFirstMateTests: XCTestCase {
+    /// A card that waits on the user (a suggestion marked `[waiting]`).
     private func order(_ id: String, kind: Card.Kind = .suggestion) -> Card {
-        Card(id: id, kind: kind, terminalID: "t", worktreePath: "/w", message: "Next?", options: ["go"])
+        Card(id: id, kind: kind, terminalID: "t", worktreePath: "/w", message: "Next?", options: ["go"],
+             waiting: kind == .suggestion)
+    }
+
+    func testOnlySuggestionsThatNeedTheUserAreCountedOrOpenTheIsland() {
+        let offer = Card(id: "o", kind: .suggestion, message: "Shipped.", options: ["go"])
+        let waiting = Card(id: "w", kind: .suggestion, message: "Approve the prod run", waiting: true)
+        let question = order("q", kind: .question)
+        let model = IslandModel()
+        model.orders = [offer, waiting, question]
+        XCTAssertEqual(model.pendingCardCount, 1)
+        XCTAssertFalse(IslandModel.shouldOpen(for: [offer]))
+        // Waiting opens it even with no options to offer.
+        XCTAssertTrue(IslandModel.shouldOpen(for: [waiting]))
+        XCTAssertTrue(IslandModel.shouldOpen(for: [question]))
+        XCTAssertFalse(offer.needsUser)
+        XCTAssertTrue(Card(json: ["id": "j", "kind": "suggestion", "waiting": true], terminalID: { _, _ in nil })?.needsUser == true)
     }
 
     func testTheIslandsXHidesACardInTheIslandOnly() {

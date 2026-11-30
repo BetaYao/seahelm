@@ -124,6 +124,9 @@ pub struct Card {
     /// Raised internally by First Mate. It remains pane-less so closing the
     /// First Mate pane cannot remove its cards.
     pub first_mate: bool,
+    /// A suggestion whose agent marked it `[waiting]`: it asks for the user.
+    /// An unmarked one is a next step on offer, not counted as waiting.
+    pub waiting: bool,
     pub created_at: Timestamp,
     /// A page card's page; `None` on every other kind.
     pub page: Option<PageSpec>,
@@ -204,7 +207,16 @@ impl Card {
         if let Some(page) = &self.page {
             v["page"] = json!({"page_id": page.page_id, "title": page.title, "state_rev": page.state_rev, "rev": page.rev});
         }
+        if self.waiting {
+            v["waiting"] = json!(true);
+        }
         v
+    }
+
+    /// Whether the card asks for the user: everything but a suggestion its
+    /// agent did not mark `[waiting]`. Waiting counts and pushes go by it.
+    pub fn needs_user(&self) -> bool {
+        self.kind != CardKind::Suggestion || self.waiting
     }
 
     fn fingerprint(&self) -> (String, Vec<String>) {
@@ -398,6 +410,7 @@ impl Cards {
             flags: QuestionFlags::default(),
             payload: None,
             first_mate: false,
+            waiting: false,
             created_at: now,
             fresh_at: now,
             page: None,
@@ -410,9 +423,12 @@ impl Cards {
                 card.flags = flags.clone();
                 changed |= self.upsert(card, now);
             }
-            EventKind::Suggest { options } if !options.is_empty() => {
+            // Options on offer, or a turn waiting on the user with none.
+            EventKind::Suggest { options, waiting } if !options.is_empty() || *waiting => {
                 let summary = suggestion_summary(&i.last_assistant_message, &i.last_message);
-                changed |= self.upsert(base(CardKind::Suggestion, summary, options.clone()), now);
+                let mut card = base(CardKind::Suggestion, summary, options.clone());
+                card.waiting = *waiting;
+                changed |= self.upsert(card, now);
             }
             _ => {}
         }
@@ -476,6 +492,7 @@ impl Cards {
             flags: QuestionFlags::default(),
             payload: r.payload,
             first_mate: r.first_mate,
+            waiting: false,
             created_at: now,
             fresh_at: now,
             page: None,
@@ -516,6 +533,7 @@ impl Cards {
             flags: QuestionFlags::default(),
             payload: Some(payload),
             first_mate: false,
+            waiting: false,
             created_at: now,
             fresh_at: now,
             page: Some(PageSpec { page_id: s.page_id, title, html: s.html, state, rev, state_rev }),
@@ -965,8 +983,23 @@ mod tests {
     }
 
     fn suggest(pane: &str, options: &[&str]) -> Outcome {
-        let kind = EventKind::Suggest { options: options.iter().map(|s| s.to_string()).collect() };
+        let kind = EventKind::Suggest { options: options.iter().map(|s| s.to_string()).collect(), waiting: false };
         outcome(pane, hook(), kind, AgentStatus::Idle)
+    }
+
+    #[test]
+    fn only_a_waiting_suggestion_asks_for_the_user() {
+        let mut q = Cards::new();
+        let waiting = outcome("p1", hook(), EventKind::Suggest { options: vec![], waiting: true }, AgentStatus::Idle);
+        assert!(q.observe(&waiting, 1.0));
+        let c = &q.list()[0];
+        assert_eq!((c.kind, c.options.len(), c.message.as_str()), (CardKind::Suggestion, 0, "Done. Tests pass."));
+        assert!(c.needs_user());
+        assert_eq!(c.to_json()["waiting"], true);
+        let mut q = Cards::new();
+        q.observe(&suggest("p1", &["a"]), 1.0);
+        assert!(!q.list()[0].needs_user());
+        assert!(q.list()[0].to_json().get("waiting").is_none());
     }
 
     fn question(pane: &str, source: EventSource, options: &[&str], flags: QuestionFlags, followups: Vec<QuestionSpec>) -> Outcome {

@@ -315,13 +315,17 @@ impl Adapter {
             }
             let attachable: Vec<Card> = cards
                 .iter()
-                .filter(|c| c.is_page() || (!c.options.is_empty() && (c.is_agent_question() || c.is_first_mates() || !sh.notice_book.recent(&c.pane, now).is_empty())))
+                .filter(|c| {
+                    c.is_page()
+                        || c.is_waiting()
+                        || (!c.options.is_empty() && (c.is_agent_question() || c.is_first_mates() || !sh.notice_book.recent(&c.pane, now).is_empty()))
+                })
                 .cloned()
                 .collect();
             for c in sh.seen_cards.absorb(&attachable, now) {
                 // A page card is its own message too: an agent waiting on it
                 // (`card wait`) never ends its turn, so no notice would carry it.
-                if c.is_agent_question() || c.is_first_mates() || c.is_page() {
+                if c.is_agent_question() || c.is_first_mates() || c.is_page() || c.is_waiting() {
                     sh.card_labels.insert(c.id.clone(), c.labels.clone());
                     to_send.push(c);
                 } else {

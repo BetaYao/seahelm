@@ -59,6 +59,9 @@ struct Card: Equatable, Identifiable {
     let details: [String]
     /// A page card's page; nil on every other kind.
     let page: PageRef?
+    /// A suggestion its agent marked `[waiting]`: it cannot go on without
+    /// the user. Unmarked, a suggestion is a next step on offer.
+    let waiting: Bool
 
     /// The description to draw under `labels[index]`: the matching option's,
     /// nothing for Done or when the details do not line up.
@@ -71,6 +74,11 @@ struct Card: Equatable, Identifiable {
     var isAgentQuestion: Bool { kind == .question || kind == .choice }
     /// First Mate's own ask.
     var isFirstMates: Bool { kind == .approval || kind == .proposal }
+    /// Whether it asks for the user: all but a suggestion its agent did not
+    /// mark `[waiting]` (a next step on offer). Counts and pop-ups go by it.
+    var needsUser: Bool { kind != .suggestion || waiting }
+    /// A suggestion whose agent cannot go on without the user.
+    var isWaiting: Bool { kind == .suggestion && waiting }
 
     static let doneLabel = "✔ Done"
 
@@ -98,17 +106,18 @@ struct Card: Equatable, Identifiable {
         } else {
             page = nil
         }
+        waiting = d["waiting"] as? Bool ?? false
     }
 
     #if DEBUG
     init(id: String, kind: Kind, terminalID: String = "", worktreePath: String = "", message: String = "",
          options: [String] = [], multiSelect: Bool = false, payload: String? = nil,
-         header: String = "", details: [String] = [], page: PageRef? = nil) {
+         header: String = "", details: [String] = [], page: PageRef? = nil, waiting: Bool = false) {
         self.id = id; self.kind = kind; paneSessionKey = ""; self.terminalID = terminalID
         self.worktreePath = worktreePath; branch = ""; project = ""; self.message = message
         self.options = options; labels = multiSelect ? options.map { "☐ " + $0 } + [Self.doneLabel] : options
         self.multiSelect = multiSelect; checked = []; self.payload = payload; createdAt = Date()
-        self.header = header; self.details = details; self.page = page
+        self.header = header; self.details = details; self.page = page; self.waiting = waiting
     }
     #endif
 }

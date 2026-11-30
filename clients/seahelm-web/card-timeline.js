@@ -169,8 +169,19 @@
     return output.filter(item => !duplicateDecisions.has(item.id)).sort(compare);
   }
 
+  /** A suggestion whose agent said its turn waits on the user: it stops
+   *  someone as a question does, so it is counted and never folded. */
+  function isWaitingSuggestion(card) {
+    return !!card && card.kind === 'suggestion' && card.waiting === true;
+  }
+
+  /** A suggestion not marked `[waiting]`: a next step on offer. */
+  function isDoneSuggestion(card) {
+    return !!card && card.kind === 'suggestion' && card.waiting !== true;
+  }
+
   function isSuggestion(item) {
-    return item && item.type === 'card' && item.suggestion;
+    return item && item.type === 'card' && item.suggestion && !isWaitingSuggestion(item.card);
   }
 
   /** Suggestions stay in their original positions; older ones fold at the oldest. */
@@ -202,7 +213,7 @@
 
   function visibleInFilter(item) {
     if (item.type === 'suggestions-more' || item.type === 'suggestions-less') return true;
-    return item.type === 'card' && item.state === 'pending';
+    return item.type === 'card' && item.state === 'pending' && !isDoneSuggestion(item.card);
   }
 
   /** Filter to pending cards/suggestions and collapse each hidden run in place. */
@@ -240,7 +251,7 @@
   }
 
   function waitingCount(cards) {
-    return (cards || []).filter(card => card && card.kind !== 'suggestion').length;
+    return (cards || []).filter(card => card && (card.kind !== 'suggestion' || isWaitingSuggestion(card))).length;
   }
 
   return { merge, present, waitingCount, compare };

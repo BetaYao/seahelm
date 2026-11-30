@@ -726,8 +726,9 @@ impl Workspace {
     /// The selected worktree's cards, above its terminals: what is asked,
     /// and a button per answer.
     fn card_strip(&self, worktree: &str, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
-        // Suggestions are drawn on their line in the terminal instead.
-        let cards: Vec<&core_client::Card> = self.cards.iter().filter(|c| c.worktree_path == worktree && c.kind != "suggestion").collect();
+        // Suggestions on offer are drawn on their line in the terminal
+        // instead; one waiting on the user is a card like a question.
+        let cards: Vec<&core_client::Card> = self.cards.iter().filter(|c| c.worktree_path == worktree && !c.is_offer()).collect();
         if cards.is_empty() {
             return None;
         }
@@ -743,13 +744,16 @@ impl Workspace {
     /// Without a core, nothing can be answered.
     fn card_view(&self, card: &core_client::Card, place: bool, cx: &mut Context<Self>) -> gpui::AnyElement {
         let fg = theme::rgb(theme::fg());
+        let waiting = card.kind == "suggestion" && !card.is_offer();
         let tint = match card.kind.as_str() {
+            "suggestion" if waiting => tokens::waiting(),
             "suggestion" | "page" => tokens::accent(),
             "approval" | "proposal" => tokens::attention(),
             _ => tokens::waiting(),
         };
         let what = match card.kind.as_str() {
             "question" | "choice" => "Needs an answer",
+            "suggestion" if waiting => "Waiting on you",
             "suggestion" => "Next",
             "approval" => "First Mate asks",
             "proposal" => "First Mate suggests",
@@ -1146,7 +1150,7 @@ impl Workspace {
     /// given, and how many cards wait. Opens the workbench.
     fn first_mate_dock(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let (status, colour) = self.first_mate_status();
-        let suggestions = self.cards.iter().filter(|c| c.kind == "suggestion").count();
+        let suggestions = self.cards.iter().filter(|c| c.is_offer()).count();
         let n = self.cards.len() - suggestions;
         let mut usage = div().flex().flex_row().items_center().gap(px(4.)).text_size(px(10.5)).line_height(px(14.));
         for (i, r) in self.usage.iter().enumerate() {

@@ -103,7 +103,7 @@ pub fn project(o: &Outcome, pane_id: &str, config: &MessageConfig, coalesce: &Co
             sig.extend(options.iter().cloned());
             decide(&mut out, &mut coal, prompt.clone(), options.clone(), sig);
         }
-        EventKind::Suggest { options } => {
+        EventKind::Suggest { options, .. } => {
             let mut sig = vec!["suggest".to_string()];
             sig.extend(options.iter().cloned());
             decide(
@@ -300,6 +300,7 @@ mod tests {
         let messages = run(
             &plain(EventKind::Suggest {
                 options: options.clone(),
+                waiting: false,
             }),
             &Coalesce::default(),
         )
