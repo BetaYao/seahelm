@@ -12,6 +12,17 @@ final class ChromeLayoutStateTests: XCTestCase {
         XCTAssertEqual(s.activePane, .files)
     }
 
+    func testBrowserToggleLeavesFleetAlone() {
+        var s = ChromeLayoutState(width: 300, collapsed: false, activePane: .files)
+        XCTAssertFalse(s.browserVisible)
+        s.toggleBrowser()
+        XCTAssertTrue(s.browserVisible)
+        XCTAssertFalse(s.isCollapsed)
+        XCTAssertEqual(s.activePane, .files)
+        s.toggleBrowser()
+        XCTAssertFalse(s.browserVisible)
+    }
+
     func testExpandFromCollapsedWithNoPaneDefaultsToFirstMate() {
         var s = ChromeLayoutState(width: 300, collapsed: true, activePane: nil)
         s.toggleCollapsed()

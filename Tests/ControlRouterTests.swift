@@ -315,6 +315,18 @@ final class ControlRouterTests: XCTestCase {
         XCTAssertEqual(code, ControlError.notFound)
     }
 
+    /// A pane that is there but may not zoom (the Browser shows panes as
+    /// tabs) says why, not that it is missing.
+    func testZoomRefusedByTheLayoutSaysSo() {
+        let (r, ds) = router()
+        ds.zoomResult = ["refused": "zoom is off while the Browser is shown"]
+        guard case .error(let code, let message) = r.handle(method: "pane.zoom", params: ["pane_id": "t1"]) else {
+            return XCTFail()
+        }
+        XCTAssertEqual(code, ControlError.refusedByLayout)
+        XCTAssertTrue(message.contains("Browser"))
+    }
+
     // MARK: - Layout
 
     func testLayoutExport() {

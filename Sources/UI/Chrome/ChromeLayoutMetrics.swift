@@ -2,7 +2,16 @@ import QuartzCore
 
 enum ChromeLayoutMetrics {
     static let defaultSidebarWidth: CGFloat = 300
-    static let minSidebarWidth: CGFloat = 200
+    static let minSidebarWidth: CGFloat = 240
+    /// The Terminal column never gives up more than this to the Browser column
+    /// (it can still go below it when the window itself is narrower).
+    static let minTerminalWidth: CGFloat = 480
+    static let defaultBrowserWidth: CGFloat = 520
+    static let minBrowserWidth: CGFloat = 360
+    /// The Browser toggle at the window's top-right corner, and the room the
+    /// header beside it keeps clear for it.
+    static let browserToggleSize: CGFloat = 26
+    static let browserToggleInset: CGFloat = 8
     static let headerHeight: CGFloat = 40
     /// Idle hairline.
     static let dividerVisualWidth: CGFloat = 1

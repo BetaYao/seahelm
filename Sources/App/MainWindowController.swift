@@ -113,8 +113,22 @@ class MainWindowController: NSWindowController {
     /// 4. 项目根目录的 .env / .env.local（需要选中 worktree）
     /// 5. 项目根目录的 git config --local github.token（需要选中 worktree）
     private var resolvedGitHubToken: String {
-        Self.resolveGitHubToken(repoPath: tabCoordinator.config.selectedWorktreePath)
+        let repoPath = tabCoordinator.config.selectedWorktreePath
+        if let cached = cachedGitHubToken, cached.repoPath == repoPath,
+           Date().timeIntervalSince(cached.at) < 300 {
+            return cached.token
+        }
+        let token = Self.resolveGitHubToken(repoPath: repoPath)
+        // Only a found token is kept: one missing now may be a `gh auth
+        // login` away, and should be looked for again on the next PR tab.
+        cachedGitHubToken = token.isEmpty ? nil : (token, repoPath, Date())
+        return token
     }
+
+    /// The last token found and where (two sources are per repository): PR
+    /// tabs are built often (a list row, a reopen), and finding it may run
+    /// `gh auth token` on the main thread.
+    private var cachedGitHubToken: (token: String, repoPath: String?, at: Date)?
 
     /// Static so a background queue can call it with the path read on main;
     /// two of the sources are subprocesses with a deadline.
@@ -242,6 +256,10 @@ class MainWindowController: NSWindowController {
         })
         tc.delegate = self
         tc.runtimeBackend = runtimeBackend
+        // Tab mode shows one pane at a time through the zoom already.
+        tc.refusesZoom = { [weak self] in
+            self?.tabCoordinator.dashboardVC?.wantsPaneTabFocus == true
+        }
         return tc
     }()
 
@@ -408,6 +426,15 @@ class MainWindowController: NSWindowController {
         tabCoordinator.config.sidebarWidth = config.sidebarWidth
         tabCoordinator.config.sidebarCollapsed = config.sidebarCollapsed
         tabCoordinator.config.sidebarActivePane = config.sidebarActivePane
+        tabCoordinator.config.browserVisible = config.browserVisible
+        tabCoordinator.config.browserWidth = config.browserWidth
+        // The terminal coordinator saves its own copy on every split; one
+        // still holding launch-time chrome values would write them back.
+        terminalCoordinator.config.sidebarWidth = config.sidebarWidth
+        terminalCoordinator.config.sidebarCollapsed = config.sidebarCollapsed
+        terminalCoordinator.config.sidebarActivePane = config.sidebarActivePane
+        terminalCoordinator.config.browserVisible = config.browserVisible
+        terminalCoordinator.config.browserWidth = config.browserWidth
         config.save()
     }
 
@@ -504,6 +531,46 @@ class MainWindowController: NSWindowController {
     @objc func splitHorizontal() { splitFocusedPane(axis: .horizontal) }
     @objc func splitVertical() { splitFocusedPane(axis: .vertical) }
 
+    /// ⇧⌘B and the window's top-right toggle: show or hide the Browser column.
+    /// In compact the column is not laid out, so this opens or closes the
+    /// drawer instead and leaves the stored preference alone. Showing it never
+    /// moves the keyboard: the terminal keeps focus.
+    @objc func toggleBrowser() {
+        guard let chrome = windowChrome else { return }
+        if compactActive {
+            chrome.setBrowserDrawerOpen(!chrome.browserDrawerOpen)
+            return
+        }
+        chromeState.toggleBrowser()
+        if chromeState.browserVisible { growWindowForBrowser() }
+        applyChromeState(animated: false)
+    }
+
+    /// Bring the Browser on screen (content was opened into it): the column,
+    /// or in compact the drawer. Leaves it alone when it is already showing.
+    func showBrowser() {
+        guard let chrome = windowChrome, !chrome.isBrowserShown else { return }
+        toggleBrowser()
+    }
+
+    /// Showing Browser in a window too narrow for it: grow the window first,
+    /// within the screen, keeping it on screen; whatever is still missing comes
+    /// out of Terminal and then Browser (`BrowserFit.columnWidth`).
+    private func growWindowForBrowser() {
+        guard let window, let screen = window.screen ?? NSScreen.main else { return }
+        let fleet: CGFloat = chromeState.isCollapsed
+            ? 0
+            : ChromeLayoutMetrics.clampWidth(chromeState.width, windowWidth: window.frame.width)
+        let visible = screen.visibleFrame
+        let target = BrowserFit.windowWidth(current: window.frame.width, maxWidth: visible.width,
+                                            fleetWidth: fleet, browserWidth: chromeState.browserWidth)
+        guard target > window.frame.width + 0.5 else { return }
+        var frame = window.frame
+        frame.size.width = target
+        if frame.maxX > visible.maxX { frame.origin.x = max(visible.minX, visible.maxX - frame.width) }
+        window.setFrame(frame, display: true, animate: false)
+    }
+
     /// ⌘B — chrome collapse is the only layout collapse signal.
     @objc func toggleChromeCollapsed() {
         chromeState.toggleCollapsed()
@@ -588,6 +655,14 @@ class MainWindowController: NSWindowController {
         }
         if let pane = chromeState.activePane, config.sidebarActivePane != pane.rawValue {
             config.sidebarActivePane = pane.rawValue
+            changed = true
+        }
+        if config.browserVisible != chromeState.browserVisible {
+            config.browserVisible = chromeState.browserVisible
+            changed = true
+        }
+        if abs(config.browserWidth - chromeState.browserWidth) > 0.5 {
+            config.browserWidth = chromeState.browserWidth
             changed = true
         }
         guard changed else { return }
@@ -709,9 +784,9 @@ class MainWindowController: NSWindowController {
     }
 
     /// Cmd+W: close focused pane if multiple panes, otherwise close tab. With
-    /// the document pane focused, its tab on screen (`closeFocusedDocumentTab`).
+    /// the keyboard in the Browser, its tab on screen (`closeFocusedBrowserTab`).
     @objc func closePaneOrTab() {
-        if tabCoordinator.dashboardVC?.closeFocusedDocumentTab() == true { return }
+        if tabCoordinator.dashboardVC?.closeFocusedBrowserTab() == true { return }
         if let tree = tabCoordinator.dashboardVC?.activeSplitContainer?.tree,
            tree.leafCount > 1 {
             closeFocusedPane()
@@ -1253,9 +1328,15 @@ dashboard.stationManager = terminalCoordinator.stationManager
             chromeState = ChromeLayoutState(
                 width: config.sidebarWidth,
                 collapsed: config.sidebarCollapsed,
-                activePane: ChromeLeftPane(rawValue: config.sidebarActivePane) ?? .firstMate
+                activePane: ChromeLeftPane(rawValue: config.sidebarActivePane) ?? .firstMate,
+                browserVisible: config.browserVisible,
+                browserWidth: config.browserWidth
             )
             chrome.applyState(chromeState, animated: false)
+            chrome.onToggleBrowser = { [weak self] in self?.toggleBrowser() }
+            chrome.onBrowserShownChange = { [weak self] shown in
+                self?.dashboardVC?.setBrowserVisible(shown)
+            }
             chrome.headerDelegate = self
             chrome.paneSharing = self
             chrome.onForkPane = { [weak self] in self?.forkOfferedPane() }
@@ -1286,6 +1367,21 @@ dashboard.stationManager = terminalCoordinator.stationManager
         chrome.headerDelegate = self
         chrome.setSidebarContent(dashboard.navigatorHostView)
         chrome.setTerminalContent(dashboard.terminalHostView)
+        chrome.setBrowserContent(dashboard.browserHostView)
+        dashboard.browserHeaderProvider = { [weak chrome] in chrome?.browserTabsHeader }
+        dashboard.onRequestShowBrowser = { [weak self] in self?.showBrowser() }
+        dashboard.prServiceProvider = { [weak self] owner, repo in
+            guard let token = self?.resolvedGitHubToken, !token.isEmpty else { return nil }
+            return GitHubPRService(token: token, owner: owner, repo: repo)
+        }
+        TerminalLinkOpener.browserRouter = { [weak dashboard] url in
+            dashboard?.openWebInBrowser(url) ?? false
+        }
+        TerminalLinkOpener.browserAvailable = { [weak dashboard] in
+            dashboard?.canOpenWebInBrowser ?? false
+        }
+        dashboard.syncBrowserToSelection()
+        dashboard.setBrowserVisible(chrome.isBrowserShown)
         positionStandardWindowButtons()
         refreshChromeWorktreeContextEnabled()
         refreshRegionAvailability()
@@ -1587,10 +1683,10 @@ dashboard.stationManager = terminalCoordinator.stationManager
     }
 
     func moveFocus(_ axis: SplitAxis, positive: Bool) {
-        // Compact presents the panes as tabs, so spatial focus movement becomes
-        // tab cycling: either axis walks the strip.
+        // Tab mode (compact, or Browser shown) presents the panes as a row of
+        // tabs: ⌘⌥←/→ walk the row, ⌘⌥↑/↓ have nowhere to go.
         if let dashboard = tabCoordinator.dashboardVC, dashboard.wantsPaneTabFocus {
-            dashboard.cyclePaneTab(forward: positive)
+            if axis == .horizontal { dashboard.cyclePaneTab(forward: positive) }
             return
         }
         terminalCoordinator.moveFocus(axis, positive: positive)
@@ -1715,12 +1811,15 @@ extension MainWindowController: NSWindowDelegate {
         if let pane = chromeState.activePane {
             config.sidebarActivePane = pane.rawValue
         }
+        config.browserVisible = chromeState.browserVisible
+        config.browserWidth = chromeState.browserWidth
         // Capture the latest per-pane titles before tearing down the stations,
         // so restored panes show their real titles instead of the branch name.
         terminalCoordinator.saveAllSplitLayouts()
         saveConfig()
         // Debounced Config.save may not flush before process exit — force it.
         config.saveNow()
+        BrowserTabStore.shared.flush()
         terminalCoordinator.cleanup()
     }
 }
@@ -1960,9 +2059,7 @@ extension MainWindowController: SplitContainerDelegate {
             alert.runModal()
             return
         }
-        let service = GitHubPRService(token: token, owner: owner, repo: repo)
-        let coordinator = PRReviewCoordinator(service: service, dashboard: dashboardVC)
-        coordinator.show()
+        dashboardVC.openInBrowser(.pullRequest(owner: owner, repo: repo, number: number))
     }
 
     func splitContainerDidChangeLayout(_ view: SplitContainerView) {
@@ -2433,6 +2530,12 @@ extension MainWindowController: NSMenuItemValidation {
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
         if item.action == #selector(checkForUpdates) {
             return updateCoordinator.validateMenuItem(item)
+        }
+        if item.action == #selector(toggleZoomFocusedPane) {
+            return dashboardVC?.wantsPaneTabFocus != true
+        }
+        if item.action == #selector(toggleBrowser) {
+            item.state = windowChrome?.isBrowserShown == true ? .on : .off
         }
         return true
     }

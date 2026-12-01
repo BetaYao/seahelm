@@ -1034,11 +1034,23 @@ class GhosttyNSView: NSView, NSTextInputClient {
         }
 
         if let link = pendingWebLink {
-            let openItem = NSMenuItem(title: "Open Link in Browser", action: #selector(contextOpenLink), keyEquivalent: "")
-            openItem.target = self
-            openItem.representedObject = link
-            openItem.toolTip = link.absoluteString
-            menu.addItem(openItem)
+            // ⌥ shows the other place a web link can open (the menu's
+            // alternate), as ⌥ swaps it for a ⌘-click.
+            for invert in [false, true] {
+                let route = TerminalLinkOpener.route(for: link, invert: invert)
+                if invert && route == TerminalLinkOpener.route(for: link, invert: false) { continue }
+                let title = route == .browser ? "Open Link in Seahelm Browser" : "Open Link in System Browser"
+                let openItem = NSMenuItem(title: title, action: #selector(contextOpenLink), keyEquivalent: "")
+                openItem.target = self
+                openItem.representedObject = link
+                openItem.toolTip = link.absoluteString
+                openItem.tag = invert ? 1 : 0
+                if invert {
+                    openItem.isAlternate = true
+                    openItem.keyEquivalentModifierMask = [.option]
+                }
+                menu.addItem(openItem)
+            }
 
             let copyLinkItem = NSMenuItem(title: "Copy Link", action: #selector(contextCopyLink), keyEquivalent: "")
             copyLinkItem.target = self
@@ -1470,7 +1482,7 @@ class GhosttyNSView: NSView, NSTextInputClient {
 
     @objc private func contextOpenLink(_ sender: NSMenuItem) {
         guard let url = sender.representedObject as? URL else { return }
-        TerminalLinkOpener.open(url)
+        TerminalLinkOpener.open(url, invert: sender.tag == 1)
     }
 
     @objc private func contextCopyLink(_ sender: NSMenuItem) {

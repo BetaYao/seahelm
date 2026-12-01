@@ -96,6 +96,14 @@ targets:
         # confidential.
         GmailOAuthClientID: "$(GMAIL_OAUTH_CLIENT_ID)"
         GmailOAuthClientSecret: "$(GMAIL_OAUTH_CLIENT_SECRET)"
+        # The Browser column's web tabs: a dev server over plain http (often on
+        # a LAN address or a .local name), and whatever page the user types.
+        # NSAllowsArbitraryLoadsInWebContent exempts web content only;
+        # NSAllowsLocalNetworking applies app-wide, so the app's own requests
+        # may also use plain http to local and .local hosts (the rest keep ATS).
+        NSAppTransportSecurity:
+          NSAllowsArbitraryLoadsInWebContent: true
+          NSAllowsLocalNetworking: true
     dependencies:
       - package: CodeEditSourceEditor
         product: CodeEditSourceEditor

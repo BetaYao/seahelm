@@ -13,7 +13,7 @@ final class SeahelmControlDataSource: ControlDataSource {
     var exportLayoutHandler: (() -> [String: Any]?)?
     var applyLayoutHandler: ((LayoutNode) -> Bool)?
     /// (targetStationId, mode) → zoomed-after, or nil if the pane isn't found.
-    var zoomHandler: ((String?, String) -> Bool?)?
+    var zoomHandler: ((String?, String) -> TerminalCoordinator.ZoomResult)?
     /// `app.update`: (install, done) on the main thread; `UpdateCoordinator.runUnattended`.
     /// Static, so the window's updater can plug in whenever it is set up.
     static var updateHandler: ((Bool, @escaping (UpdateRunOutcome) -> Void) -> Void)?
@@ -313,10 +313,13 @@ final class SeahelmControlDataSource: ControlDataSource {
         guard let h = zoomHandler else { return nil }
         let sid = paneId.flatMap { station(for: $0)?.id }
         if paneId != nil && sid == nil { return nil }  // named but not found
-        var zoomed: Bool?
-        runOnMain { zoomed = h(sid, mode) }
-        guard let z = zoomed else { return nil }
-        return ["zoomed": z]
+        var result = TerminalCoordinator.ZoomResult.notFound
+        runOnMain { result = h(sid, mode) }
+        switch result {
+        case .zoomed(let z): return ["zoomed": z]
+        case .refused(let reason): return ["refused": reason]
+        case .notFound: return nil
+        }
     }
 
     func exportLayout() -> [String: Any]? {

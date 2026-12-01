@@ -69,6 +69,7 @@ enum MenuBuilder {
         // View: the left column and the window's look.
         _ = menu("View", [
             item("Toggle Sidebar", #selector(MainWindowController.toggleChromeCollapsed), "b"),
+            item("Toggle Browser", #selector(MainWindowController.toggleBrowser), "b", [.command, .shift]),
             item("Fleet", #selector(MainWindowController.showFleetPane)),
             item("Files", #selector(MainWindowController.showFilesPane)),
             item("Changes", #selector(MainWindowController.showChangesPane)),

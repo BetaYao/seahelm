@@ -146,4 +146,35 @@ final class TerminalLinkPolicyTests: XCTestCase {
         XCTAssertNil(GhosttyNSView.firstWebLink(in: ["file:///tmp/x.txt"]))
         XCTAssertNil(GhosttyNSView.firstWebLink(in: ["github.com/owner/repo/pull/1"]))
     }
+
+    // MARK: - Route (Browser column or system browser)
+
+    func testLocalWebLinksOpenInTheBrowserColumn() {
+        for raw in ["http://localhost:3000/", "https://127.0.0.1:8443/x", "http://[::1]:5173", "http://LOCALHOST",
+                    "http://0.0.0.0:8000/"] {
+            XCTAssertEqual(TerminalLinkRoute.decide(url: URL(string: raw)!, invert: false), .browser, raw)
+        }
+    }
+
+    func testTheRestOfTheWebGoesToTheSystem() {
+        for raw in ["https://github.com/x", "http://localhost.example.com", "http://10.0.0.5:3000"] {
+            XCTAssertEqual(TerminalLinkRoute.decide(url: URL(string: raw)!, invert: false), .system, raw)
+        }
+    }
+
+    /// WebKit will not connect to 0.0.0.0; a server bound there answers on
+    /// 127.0.0.1.
+    func testZeroAddressLoadsAsLoopback() {
+        XCTAssertEqual(TerminalLinkRoute.loadable(URL(string: "http://0.0.0.0:8000/a?b=1")!).absoluteString,
+                       "http://127.0.0.1:8000/a?b=1")
+        XCTAssertEqual(TerminalLinkRoute.loadable(URL(string: "http://localhost:3000")!).absoluteString,
+                       "http://localhost:3000")
+    }
+
+    func testOptionSwapsWebLinksOnly() {
+        XCTAssertEqual(TerminalLinkRoute.decide(url: URL(string: "http://localhost:3000")!, invert: true), .system)
+        XCTAssertEqual(TerminalLinkRoute.decide(url: URL(string: "https://github.com")!, invert: true), .browser)
+        XCTAssertEqual(TerminalLinkRoute.decide(url: URL(string: "mailto:a@b.c")!, invert: true), .system)
+        XCTAssertEqual(TerminalLinkRoute.decide(url: URL(fileURLWithPath: "/tmp/x"), invert: true), .system)
+    }
 }
