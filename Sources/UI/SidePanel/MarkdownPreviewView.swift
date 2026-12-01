@@ -66,6 +66,8 @@ final class PreviewWebView: NSView, WKNavigationDelegate {
         lastRenderKey = key
 
         resourceHandler.rootDirectory = baseDirectory
+        // The themed page paints its own background; stay transparent until it does.
+        webView.setValue(false, forKey: "drawsBackground")
 
         // Parsing is a few regex passes per line; on a long document that is
         // enough to stutter the toggle if it runs on the main thread.
@@ -98,6 +100,10 @@ final class PreviewWebView: NSView, WKNavigationDelegate {
         guard key != lastRenderKey else { return }
         lastRenderKey = key
         resourceHandler.rootDirectory = baseURL
+        // A raw page is authored against a white canvas and often sets no
+        // background of its own. Transparent, it would show the dark panel
+        // behind it (dark ink on dark paper), so paint WebKit's default white.
+        webView.setValue(true, forKey: "drawsBackground")
         let schemeBase = baseURL.flatMap { Self.localResourceBaseURL(forDirectory: $0) }
         load(keepScroll: keepScroll) { [weak self] in
             guard let self, self.lastRenderKey == key else { return }

@@ -25,13 +25,15 @@ packages:
   # further left returned nil, which made mouseDragged bail early and drop the whole
   # event, so a drag toward the top-left froze the selection a few characters into the
   # top line. Fixed in BetaYao@543f214 by clamping into the inset region instead.
+  # 0.12.3 (BetaYao@0d95d0a): the layout pass dropped the widest line's width, so with
+  # wrapping off the text view never grew past the viewport and nothing scrolled sideways.
   #
   # Declared here purely to override the transitive dependency: CodeEditSourceEditor
   # asks for `from: "0.12.1"`, and SPM resolves both to the same package identity, so
-  # our 0.12.2 wins. Rebase the fork on upstream if it ever ships again.
+  # our 0.12.3 wins. Rebase the fork on upstream if it ever ships again.
   CodeEditTextView:
     url: https://github.com/BetaYao/CodeEditTextView
-    exactVersion: 0.12.2
+    exactVersion: 0.12.3
   # Fork of CodeEditApp/CodeEditLanguages that links only the tree-sitter grammars
   # this app needs. Upstream's CodeLanguage.tsLanguage switch names all ~50, which
   # pulls every member of the static grammar archive into the binary — 95.7 MB of a

@@ -1,4 +1,5 @@
 import XCTest
+import CodeEditTextView
 @testable import seahelm
 
 final class FileChangeWatcherTests: XCTestCase {
@@ -88,5 +89,31 @@ final class FileChangeWatcherTests: XCTestCase {
         editor.applyDiskTextForTesting("three")
         XCTAssertEqual(editor.bufferTextForTesting, "two, edited", "the user's edits are not thrown away")
         XCTAssertTrue(editor.isShowingConflictBannerForTesting)
+    }
+
+    /// A markdown line wider than the pane scrolls sideways: wrapping is off,
+    /// so the text view must grow to the widest line (CodeEditTextView 0.12.3).
+    func testALongMarkdownLineScrollsSideways() throws {
+        let editor = CodeEditorView(fileURL: dir.appendingPathComponent("long.md"),
+                                    text: "# Title\n\n" + String(repeating: "word ", count: 120) + "\n")
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 600, height: 400),
+                              styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+        editor.frame = window.contentView!.bounds
+        window.contentView!.addSubview(editor)
+        // Never on screen: hiding the host app's last window would quit it.
+        window.layoutIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(1.0))
+
+        let scrollView = try XCTUnwrap(Self.scrollViews(in: editor).first { $0.documentView is TextView })
+        XCTAssertGreaterThan(scrollView.documentView!.frame.width, scrollView.contentSize.width * 2)
+        let wheel = try XCTUnwrap(CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2,
+                                          wheel1: 0, wheel2: -120, wheel3: 0).flatMap(NSEvent.init(cgEvent:)))
+        scrollView.scrollWheel(with: wheel)
+        XCTAssertGreaterThan(scrollView.contentView.bounds.origin.x, 0)
+    }
+
+    private static func scrollViews(in view: NSView) -> [NSScrollView] {
+        let nested = view.subviews.flatMap { scrollViews(in: $0) }
+        return (view as? NSScrollView).map { [$0] + nested } ?? nested
     }
 }

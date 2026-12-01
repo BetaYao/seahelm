@@ -59,8 +59,8 @@ private struct CodeEditorSwiftUIView: View {
 }
 
 /// CodeEditSourceEditor enables horizontal scrolling when wrapping is off, but
-/// its overlay scrollers inherit macOS's auto-hide behavior. Keep the horizontal
-/// thumb visible so long configuration lines remain discoverable and draggable.
+/// its overlay scrollers only appear while scrolling. Use legacy scrollers so the
+/// horizontal track stays visible and long lines remain discoverable and draggable.
 final class CodeEditorScrollCoordinator: TextViewCoordinator {
     /// The editor's controller, for replacing its text from outside: the
     /// `SourceEditor` string binding only flows up, from the view.
@@ -96,7 +96,10 @@ final class CodeEditorScrollCoordinator: TextViewCoordinator {
         scrollView.hasHorizontalScroller = true
         scrollView.horizontalScrollElasticity = .automatic
         scrollView.autohidesScrollers = false
-        scrollView.scrollerStyle = .overlay
+        // Overlay scrollers are invisible until the user scrolls, so with long
+        // unwrapped lines nothing says the content continues to the right.
+        // Legacy scrollers keep a visible track and thumb.
+        scrollView.scrollerStyle = .legacy
         scrollView.reflectScrolledClipView(scrollView.contentView)
     }
 }
