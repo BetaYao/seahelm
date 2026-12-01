@@ -125,7 +125,7 @@ final class DashboardViewControllerClickTests: XCTestCase {
 
         XCTAssertTrue(scrollView.hasHorizontalScroller)
         XCTAssertFalse(scrollView.autohidesScrollers)
-        XCTAssertEqual(scrollView.scrollerStyle, .overlay)
+        XCTAssertEqual(scrollView.scrollerStyle, .legacy)
     }
 
     func testRowClickNotifiesSelectionChange() {

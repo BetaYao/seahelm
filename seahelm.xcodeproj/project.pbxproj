@@ -2642,7 +2642,7 @@
 			repositoryURL = "https://github.com/BetaYao/CodeEditTextView";
 			requirement = {
 				kind = exactVersion;
-				version = 0.12.2;
+				version = 0.12.3;
 			};
 		};
 		ADC3DD35D94F88B285774735 /* XCRemoteSwiftPackageReference "Yams" */ = {
