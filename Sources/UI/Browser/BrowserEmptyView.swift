@@ -21,11 +21,15 @@ final class BrowserEmptyView: NSView, NSTextFieldDelegate {
     /// "New Canvas".
     var onNewCanvas: (() -> Void)?
 
+    /// Every row of the page is this wide, so their edges line up.
+    static let columnWidth: CGFloat = 320
+
     private let actions = NSStackView()
     private let canvasTile = StartTile(symbol: "scribble.variable", title: "New Canvas")
     private let webTile = StartTile(symbol: "globe", title: "Open Web Page")
     private let recentHeading = NSTextField(labelWithString: "Recently opened")
     private let list = NSStackView()
+    private var headingRow: NSStackView?
     let addressField = NSTextField()
 
     override init(frame frameRect: NSRect) {
@@ -38,32 +42,41 @@ final class BrowserEmptyView: NSView, NSTextFieldDelegate {
         webTile.target = self
         webTile.action = #selector(openWeb)
         webTile.setAccessibilityIdentifier("browser.start.web")
-        actions.setViews([canvasTile, webTile], in: .center)
+        actions.setViews([canvasTile, webTile], in: .leading)
         actions.orientation = .horizontal
+        actions.distribution = .fillEqually
         actions.spacing = 12
+        actions.widthAnchor.constraint(equalToConstant: Self.columnWidth).isActive = true
 
         addressField.placeholderString = "Address or search"
-        addressField.font = NSFont.systemFont(ofSize: 12)
+        addressField.font = NSFont.systemFont(ofSize: 13)
+        addressField.controlSize = .large
         addressField.bezelStyle = .roundedBezel
         addressField.delegate = self
         addressField.setAccessibilityIdentifier("browser.empty.address")
-        addressField.widthAnchor.constraint(equalToConstant: 280).isActive = true
+        addressField.widthAnchor.constraint(equalToConstant: Self.columnWidth).isActive = true
 
         recentHeading.font = NSFont.systemFont(ofSize: 11, weight: .semibold)
         recentHeading.textColor = Theme.textSecondary
 
         list.orientation = .vertical
         list.alignment = .leading
-        list.spacing = 2
+        list.spacing = 0
         list.setAccessibilityIdentifier("browser.recent")
-        list.widthAnchor.constraint(equalToConstant: 280).isActive = true
+        list.widthAnchor.constraint(equalToConstant: Self.columnWidth).isActive = true
 
-        let column = NSStackView(views: [actions, addressField, recentHeading, list])
+        // Indented to the rows' symbols below it.
+        let heading = NSStackView(views: [recentHeading])
+        heading.edgeInsets = NSEdgeInsets(top: 0, left: 8, bottom: 0, right: 0)
+        recentHeading.isHidden = false
+        headingRow = heading
+
+        let column = NSStackView(views: [actions, addressField, heading, list])
         column.orientation = .vertical
-        column.alignment = .centerX
-        column.spacing = 10
-        column.setCustomSpacing(20, after: actions)
-        column.setCustomSpacing(22, after: addressField)
+        column.alignment = .leading
+        column.spacing = 6
+        column.setCustomSpacing(16, after: actions)
+        column.setCustomSpacing(28, after: addressField)
         column.translatesAutoresizingMaskIntoConstraints = false
         addSubview(column)
         NSLayoutConstraint.activate([
@@ -95,28 +108,22 @@ final class BrowserEmptyView: NSView, NSTextFieldDelegate {
 
     func setRecent(_ items: [Entry]) {
         list.arrangedSubviews.forEach { $0.removeFromSuperview() }
-        recentHeading.isHidden = items.isEmpty
+        headingRow?.isHidden = items.isEmpty
         list.isHidden = items.isEmpty
         for item in items {
-            let button = NSButton(title: item.title, target: self, action: #selector(picked(_:)))
-            button.bezelStyle = .recessed
-            button.isBordered = false
-            button.font = NSFont.systemFont(ofSize: 12)
-            button.contentTintColor = SemanticColors.accent
-            button.image = NSImage(systemSymbolName: item.symbol, accessibilityDescription: nil)?
-                .withSymbolConfiguration(.init(pointSize: 11, weight: .regular))
-            button.imagePosition = .imageLeading
-            button.imageHugsTitle = true
-            button.lineBreakMode = .byTruncatingMiddle
+            let button = RecentRow(title: item.title, symbol: item.symbol)
+            button.target = self
+            button.action = #selector(picked(_:))
             button.identifier = NSUserInterfaceItemIdentifier(item.key)
             button.toolTip = item.title
             button.setAccessibilityIdentifier("browser.recent.item")
             list.addArrangedSubview(button)
+            button.widthAnchor.constraint(equalTo: list.widthAnchor).isActive = true
         }
     }
 
     var recentTitlesForTesting: [String] {
-        list.arrangedSubviews.compactMap { ($0 as? NSButton)?.title }
+        list.arrangedSubviews.compactMap { ($0 as? RecentRow)?.itemTitle }
     }
     func clickNewCanvasForTesting() { newCanvas() }
 
@@ -133,25 +140,16 @@ final class BrowserEmptyView: NSView, NSTextFieldDelegate {
     }
 }
 
-/// One of the start page's quick actions: a symbol over a title on a soft
-/// rounded fill, brighter under the pointer.
-private final class StartTile: NSButton {
-    private var hovering = false { didSet { needsDisplay = true } }
+/// Something on the start page that lights up under the pointer.
+private class HoverButton: NSButton {
+    var hovering = false { didSet { needsDisplay = true } }
 
-    init(symbol: String, title: String) {
-        super.init(frame: .zero)
-        self.title = title
-        image = NSImage(systemSymbolName: symbol, accessibilityDescription: title)?
-            .withSymbolConfiguration(.init(pointSize: 20, weight: .regular))
-        imagePosition = .imageAbove
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
         isBordered = false
-        bezelStyle = .regularSquare
-        font = NSFont.systemFont(ofSize: 12)
+        title = ""
         wantsLayer = true
-        layer?.cornerRadius = 10
         translatesAutoresizingMaskIntoConstraints = false
-        widthAnchor.constraint(equalToConstant: 128).isActive = true
-        heightAnchor.constraint(equalToConstant: 76).isActive = true
         addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeInActiveApp, .inVisibleRect],
                                        owner: self, userInfo: nil))
     }
@@ -159,14 +157,87 @@ private final class StartTile: NSButton {
     required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
 
     override var wantsUpdateLayer: Bool { true }
+    override func mouseEntered(with event: NSEvent) { hovering = true }
+    override func mouseExited(with event: NSEvent) { hovering = false }
+}
+
+/// One of the start page's quick actions: a symbol over a title, the two
+/// centred together on a soft rounded fill, brighter under the pointer.
+private final class StartTile: HoverButton {
+    private let icon = NSImageView()
+    private let label = NSTextField(labelWithString: "")
+
+    init(symbol: String, title: String) {
+        super.init(frame: .zero)
+        setAccessibilityLabel(title)
+        layer?.cornerRadius = 10
+        icon.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
+            .withSymbolConfiguration(.init(pointSize: 22, weight: .regular))
+        icon.contentTintColor = SemanticColors.accent
+        label.stringValue = title
+        label.font = NSFont.systemFont(ofSize: 12, weight: .medium)
+        label.textColor = NSColor.labelColor
+        let stack = NSStackView(views: [icon, label])
+        stack.orientation = .vertical
+        stack.alignment = .centerX
+        stack.spacing = 8
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.centerXAnchor.constraint(equalTo: centerXAnchor),
+            stack.centerYAnchor.constraint(equalTo: centerYAnchor),
+            heightAnchor.constraint(equalToConstant: 84),
+        ])
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
 
     override func updateLayer() {
         super.updateLayer()
-        let fg = NSColor.labelColor
-        layer?.backgroundColor = fg.withAlphaComponent(hovering ? 0.12 : 0.06).cgColor
-        contentTintColor = SemanticColors.accent
+        layer?.backgroundColor = NSColor.labelColor.withAlphaComponent(hovering ? 0.11 : 0.05).cgColor
+    }
+}
+
+/// A recently opened item: its kind's symbol, then its name, on a row the
+/// width of the page, filled under the pointer.
+private final class RecentRow: HoverButton {
+    private let icon = NSImageView()
+    private let label = NSTextField(labelWithString: "")
+
+    init(title: String, symbol: String) {
+        super.init(frame: .zero)
+        setAccessibilityLabel(title)
+        layer?.cornerRadius = 6
+        icon.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
+            .withSymbolConfiguration(.init(pointSize: 12, weight: .regular))
+        icon.contentTintColor = Theme.textSecondary
+        icon.translatesAutoresizingMaskIntoConstraints = false
+        label.stringValue = title
+        label.font = NSFont.systemFont(ofSize: 13)
+        label.textColor = NSColor.labelColor
+        label.lineBreakMode = .byTruncatingMiddle
+        label.translatesAutoresizingMaskIntoConstraints = false
+        label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        addSubview(icon)
+        addSubview(label)
+        NSLayoutConstraint.activate([
+            heightAnchor.constraint(equalToConstant: 26),
+            icon.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
+            icon.widthAnchor.constraint(equalToConstant: 16),
+            icon.centerYAnchor.constraint(equalTo: centerYAnchor),
+            label.leadingAnchor.constraint(equalTo: icon.trailingAnchor, constant: 8),
+            label.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -8),
+            label.centerYAnchor.constraint(equalTo: centerYAnchor),
+        ])
     }
 
-    override func mouseEntered(with event: NSEvent) { hovering = true }
-    override func mouseExited(with event: NSEvent) { hovering = false }
+    required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
+
+    /// The item's name, as the page lists it.
+    var itemTitle: String { label.stringValue }
+
+    override func updateLayer() {
+        super.updateLayer()
+        layer?.backgroundColor = NSColor.labelColor.withAlphaComponent(hovering ? 0.08 : 0).cgColor
+    }
 }

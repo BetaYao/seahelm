@@ -23,6 +23,26 @@ final class CanvasViewTests: XCTestCase {
         XCTAssertFalse(CanvasFile.isCanvas("/w/notes.md"))
     }
 
+    func testASaveSaysWhenItIsOnDisk() throws {
+        let path = dir.appendingPathComponent("s.excalidraw").path
+        let written = expectation(description: "written")
+        CanvasFile(path: path).save("{\"a\":1}") {
+            XCTAssertEqual(try? String(contentsOfFile: path, encoding: .utf8), "{\"a\":1}")
+            written.fulfill()
+        }
+        wait(for: [written], timeout: 2)
+    }
+
+    func testQuittingWaitsForCanvasesAndNotForever() {
+        // A canvas whose page has not loaded has nothing to write: done at once.
+        let view = CanvasView(path: dir.appendingPathComponent("q.excalidraw").path)
+        XCTAssertTrue(CanvasView.anyLive)
+        let done = expectation(description: "done")
+        CanvasView.flushAll(timeout: 1) { done.fulfill() }
+        wait(for: [done], timeout: 2)
+        _ = view
+    }
+
     func testAnExcalidrawFileOpensAsACanvasTab() {
         let pane = BrowserPaneView()
         let item = BrowserPaneView.Item.file(path: dir.appendingPathComponent("a.excalidraw").path)
