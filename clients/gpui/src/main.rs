@@ -12,6 +12,7 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod agents;
+mod app_menu;
 mod assets;
 mod browser_store;
 mod compact;
@@ -81,6 +82,7 @@ fn main() {
         // does; the contrast button flips it.
         theme::set_dark(!matches!(cx.window_appearance(), gpui::WindowAppearance::Light | gpui::WindowAppearance::VibrantLight));
         workspace::bind_keys(cx);
+        app_menu::install(cx);
         text_input::bind_keys(cx);
         let bounds = Bounds::centered(None, size(px(1200.), px(800.)), cx);
         let options = WindowOptions {
