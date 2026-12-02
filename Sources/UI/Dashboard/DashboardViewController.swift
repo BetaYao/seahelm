@@ -1545,6 +1545,7 @@ extension DashboardViewController {
     private func browserPane(for wt: String) -> BrowserPaneView {
         if let pane = browserPanes[wt] { return pane }
         let pane = BrowserPaneView()
+        pane.worktreePath = wt
         pane.prService = { [weak self] owner, repo in self?.prServiceProvider?(owner, repo) }
         if let kept = browserTabStore.state(for: wt) { pane.restore(kept) }
         pane.onTabsChange = { [weak self, weak pane] in
@@ -1609,7 +1610,7 @@ extension DashboardViewController {
             header.onNewTab = { [weak self] in
                 guard let self, let wt = self.currentWorktreePath else { return }
                 self.syncBrowserToSelection()
-                self.browserPane(for: wt).openBlankWebTab()
+                self.browserPane(for: wt).openNewTab()
             }
         }
         let pane = shownBrowserPane

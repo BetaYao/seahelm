@@ -22,9 +22,13 @@ final class BrowserPaneView: NSView {
         /// A repository's open pull requests, and one of them.
         case pullRequests(owner: String, repo: String)
         case pullRequest(owner: String, repo: String, number: Int)
+        /// A new tab: the start page, until something is picked on it, which
+        /// then takes this tab's place. Never kept across launches.
+        case start(id: String)
 
-        /// A new web tab, blank or on `url`.
+        /// A new web tab on `url`.
         static func web(_ url: URL?) -> Item { .web(id: UUID().uuidString, url: url) }
+        static func start() -> Item { .start(id: UUID().uuidString) }
 
         var key: String {
             switch self {
@@ -33,6 +37,7 @@ final class BrowserPaneView: NSView {
             case .web(let id, _): return "web:\(id)"
             case .pullRequests(let owner, let repo): return "prs:\(owner)/\(repo)"
             case .pullRequest(let owner, let repo, let number): return "pr:\(owner)/\(repo)#\(number)"
+            case .start(let id): return "start:\(id)"
             }
         }
 
@@ -41,6 +46,7 @@ final class BrowserPaneView: NSView {
         var recentKey: String? {
             switch self {
             case .web(_, let url): return url.map { "url:" + Item.pageKey($0) }
+            case .start: return nil
             default: return key
             }
         }
@@ -62,6 +68,20 @@ final class BrowserPaneView: NSView {
                 return "Pull Requests"
             case .pullRequest(_, _, let number):
                 return "PR #\(number)"
+            case .start:
+                return "New Tab"
+            }
+        }
+
+        /// What the start page's recent list marks the item with.
+        var symbol: String {
+            switch self {
+            case .file(let path): return CanvasFile.isCanvas(path) ? "scribble.variable" : "doc.text"
+            case .change: return "plusminus"
+            case .web: return "globe"
+            case .pullRequests: return "list.bullet"
+            case .pullRequest: return "arrow.triangle.pull"
+            case .start: return "plus"
             }
         }
 
@@ -96,6 +116,10 @@ final class BrowserPaneView: NSView {
 
     /// Tabs opened, closed or switched: the header's strip redraws.
     var onTabsChange: (() -> Void)?
+
+    /// The worktree this Browser belongs to: where "New Canvas" puts its file.
+    /// Set by the dashboard.
+    var worktreePath: String?
 
     static let recentLimit = 10
 
@@ -148,16 +172,7 @@ final class BrowserPaneView: NSView {
             emptyView.trailingAnchor.constraint(equalTo: trailingAnchor),
             emptyView.bottomAnchor.constraint(equalTo: bottomAnchor),
         ])
-        emptyView.onPick = { [weak self] key in
-            guard let self, let item = self.recentItem(key) else { return }
-            self.open(item)
-            self.focusContent()
-        }
-        emptyView.onSubmitAddress = { [weak self] typed in
-            guard let self, let url = BrowserAddress.url(from: typed) else { return }
-            self.open(.web(url))
-            self.focusContent()
-        }
+        wireStartPage(emptyView, replacing: nil)
         refreshEmptyPage()
     }
 
@@ -191,10 +206,83 @@ final class BrowserPaneView: NSView {
         select(key)
     }
 
-    /// A blank web tab, its address bar taking the keyboard.
-    func openBlankWebTab() {
-        open(.web(nil))
+    /// A new tab on the start page, its address field taking the keyboard.
+    func openNewTab() {
+        open(.start())
         focusContent()
+    }
+
+    /// Put `item` where the tab `key` is (a start page, once something is
+    /// picked on it). An item open already is selected instead, and the
+    /// start page goes.
+    func replace(_ key: String, with item: Item) {
+        guard let i = tabs.firstIndex(where: { $0.item.key == key }) else {
+            open(item)
+            return
+        }
+        if existingIndex(for: item) != nil {
+            close(key)
+            open(item)
+            return
+        }
+        let old = tabs[i].content
+        tabs[i] = Tab(item: item, content: makeContent(item))
+        old.map(retire)
+        remember(item)
+        select(item.key)
+    }
+
+    /// An empty canvas file at the top of the worktree, `untitled.excalidraw`
+    /// or the first `untitled-N.excalidraw` that is free, opened in place of
+    /// the tab `key` (or in a tab of its own). Nil when there is no worktree
+    /// or the file cannot be written.
+    @discardableResult
+    func newCanvas(replacing key: String?) -> String? {
+        guard let worktreePath else { return nil }
+        let path = Self.freeCanvasPath(in: worktreePath)
+        do {
+            try CanvasFile.emptyScene.write(toFile: path, atomically: true, encoding: .utf8)
+        } catch {
+            NSLog("New canvas failed at \(path): \(error)")
+            NSSound.beep()
+            return nil
+        }
+        if let key { replace(key, with: .file(path: path)) } else { open(.file(path: path)) }
+        return path
+    }
+
+    static func freeCanvasPath(in dir: String,
+                               exists: (String) -> Bool = { FileManager.default.fileExists(atPath: $0) }) -> String {
+        let base = (dir as NSString).appendingPathComponent("untitled")
+        var path = base + ".excalidraw"
+        var n = 2
+        while exists(path) {
+            path = "\(base)-\(n).excalidraw"
+            n += 1
+        }
+        return path
+    }
+
+    /// The start page acts on the tab it is in (`key`), or on the Browser
+    /// with no tab open (nil): what is picked takes the start tab's place.
+    private func wireStartPage(_ page: BrowserEmptyView, replacing key: String?) {
+        let show: (Item) -> Void = { [weak self] item in
+            guard let self else { return }
+            if let key { self.replace(key, with: item) } else { self.open(item) }
+            self.focusContent()
+        }
+        page.onPick = { [weak self] picked in
+            guard let self, let item = self.recentItem(picked) else { return }
+            show(item)
+        }
+        page.onSubmitAddress = { typed in
+            guard let url = BrowserAddress.url(from: typed) else { return }
+            show(.web(url))
+        }
+        page.onNewCanvas = { [weak self] in
+            guard let self, self.newCanvas(replacing: key) != nil else { return }
+            self.focusContent()
+        }
     }
 
     private func existingIndex(for item: Item) -> Int? {
@@ -261,6 +349,10 @@ final class BrowserPaneView: NSView {
             web.focus()
             return
         }
+        if let page = content as? BrowserEmptyView {
+            page.focus()
+            return
+        }
         if let canvas = Self.find(CanvasView.self, in: content) {
             canvas.focus()
             return
@@ -298,8 +390,10 @@ final class BrowserPaneView: NSView {
     }
 
     private static func isBlank(_ item: Item) -> Bool {
-        if case .web(_, nil) = item { return true }
-        return false
+        switch item {
+        case .start, .web(_, nil): return true
+        default: return false
+        }
     }
 
     // MARK: Private
@@ -338,15 +432,17 @@ final class BrowserPaneView: NSView {
         refreshRecent()
     }
 
-    private var recentEntries: [(key: String, title: String)] {
-        recent.compactMap { item in item.recentKey.map { (key: $0, title: item.title) } }
+    private var recentEntries: [BrowserEmptyView.Entry] {
+        recent.compactMap { item in
+            item.recentKey.map { BrowserEmptyView.Entry(key: $0, title: item.title, symbol: item.symbol) }
+        }
     }
 
-    /// The empty page and every blank web tab offer the same list.
+    /// The empty page and every start tab offer the same list.
     private func refreshRecent() {
         let entries = recentEntries
         emptyView.setRecent(entries)
-        for tab in tabs { (tab.content as? BrowserWebView)?.setRecent(entries) }
+        for tab in tabs { (tab.content as? BrowserEmptyView)?.setRecent(entries) }
     }
 
     /// Out of the hierarchy now; CodeEdit teardown on the next turn so a close
@@ -364,7 +460,6 @@ final class BrowserPaneView: NSView {
         switch item {
         case .web(_, let url):
             let web = BrowserWebView(url: url)
-            web.setRecent(recentEntries)
             web.onChange = { [weak self, weak web] in
                 guard let self, let web, let i = self.tabs.firstIndex(where: { $0.item.key == key }) else { return }
                 self.tabs[i].pageTitle = web.pageTitle
@@ -375,19 +470,12 @@ final class BrowserPaneView: NSView {
                 }
                 self.onTabsChange?()
             }
-            web.onPickRecent = { [weak self, weak web] pickedKey in
-                guard let self, let picked = self.recentItem(pickedKey) else { return }
-                if let url = picked.webURL, let web {
-                    web.load(url)
-                    web.focus()
-                } else {
-                    // A file or change is a tab of its own; the blank one goes.
-                    self.close(key)
-                    self.open(picked)
-                    self.focusContent()
-                }
-            }
             return web
+        case .start:
+            let page = BrowserEmptyView()
+            page.setRecent(recentEntries)
+            wireStartPage(page, replacing: key)
+            return page
         case .pullRequests(let owner, let repo):
             guard let service = prService?(owner, repo) else { return Self.noToken(onClose: onClose) }
             let list = PRListView(service: service)
