@@ -68,6 +68,24 @@ final class CanvasRendererTests: XCTestCase {
         }
     }
 
+    /// Labels are measured in the font they are drawn in, so a word fits its
+    /// box: no "Y / ou" in a small circle, no line running out of a box.
+    func testMermaidLabelsFitTheirShapesInTheDrawnFont() throws {
+        let path = dir.appendingPathComponent("fit.excalidraw").path
+        _ = try wait { done in
+            CanvasRenderer.shared.add(.mermaid("flowchart LR\n  U((You)) --> R[CanvasRenderer: hidden page]"),
+                                      to: path, completion: done)
+        }
+        let all = try elements(path)
+        let you = try XCTUnwrap(all.first { ($0["originalText"] as? String) == "You" })
+        XCTAssertEqual(you["text"] as? String, "You", "the word is not broken")
+        for text in all where text["containerId"] is String {
+            let box = try XCTUnwrap(all.first { $0["id"] as? String == text["containerId"] as? String })
+            XCTAssertLessThanOrEqual(text["width"] as! Double, box["width"] as! Double,
+                                     "\(text["text"] ?? "") fits inside its \(box["type"] ?? "")")
+        }
+    }
+
     func testAPNGOfTheCanvas() throws {
         let path = dir.appendingPathComponent("a.excalidraw").path
         _ = try wait { done in
