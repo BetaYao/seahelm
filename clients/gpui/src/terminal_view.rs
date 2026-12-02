@@ -741,6 +741,12 @@ impl Render for TerminalView {
             .track_focus(&self.focus)
             .key_context("Terminal")
             .on_key_down(cx.listener(Self::on_key_down))
+            // Edit ▸ Copy / Paste clicked with a terminal focused (the keys
+            // themselves never get here as actions: `on_key_down` takes them).
+            .on_action(cx.listener(|v, _: &crate::text_input::Copy, _, cx| {
+                v.copy_selection(cx);
+            }))
+            .on_action(cx.listener(|v, _: &crate::text_input::Paste, _, cx| v.paste_clipboard(cx)))
             .on_key_up(cx.listener(Self::on_key_up))
             .on_scroll_wheel(cx.listener(Self::on_scroll))
             .on_drop(cx.listener(Self::drop_paths))

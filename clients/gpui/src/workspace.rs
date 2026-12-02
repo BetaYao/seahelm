@@ -13,6 +13,7 @@ use gpui::{
 };
 
 use crate::agents::{self, AgentInfo};
+use crate::app_menu;
 use crate::assets::icon;
 use crate::core_client::{self, WorktreeState};
 use crate::notify;
@@ -1666,6 +1667,11 @@ impl Workspace {
 
     /// The contrast button: dark ↔ light, the chrome and every pane.
     fn toggle_theme(&mut self, _: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.flip_theme(window, cx);
+    }
+
+    /// Dark ↔ light: the contrast button and View ▸ Toggle Light/Dark.
+    fn flip_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         theme::set_dark(!theme::is_dark());
         notify::log("theme", serde_json::json!({"dark": theme::is_dark()}));
         for panes in self.panes.values() {
@@ -1703,6 +1709,11 @@ impl Workspace {
 
     /// The folder button: pick a directory and add it as a project.
     fn add_project(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.pick_project(cx);
+    }
+
+    /// The folder picker: the fleet's folder button and File ▸ Add Project.
+    fn pick_project(&mut self, cx: &mut Context<Self>) {
         let picked = cx.prompt_for_paths(PathPromptOptions {
             files: false,
             directories: true,
@@ -2147,6 +2158,17 @@ impl Render for Workspace {
                 let open = !w.settings_open;
                 w.set_settings_open(open, window, cx);
             }))
+            // The menu bar's window-level items (`app_menu`).
+            .on_action(cx.listener(|w, _: &app_menu::PairRemoteClients, window, cx| {
+                w.open_settings(SettingsSection::Pairing, window, cx)
+            }))
+            .on_action(cx.listener(|w, _: &app_menu::AddProject, _, cx| w.pick_project(cx)))
+            .on_action(cx.listener(|w, _: &app_menu::ShowFleet, _, cx| w.set_side(None, cx)))
+            .on_action(cx.listener(|w, _: &app_menu::ShowFiles, _, cx| w.set_side(Some(SideTab::Files), cx)))
+            .on_action(cx.listener(|w, _: &app_menu::ShowChanges, _, cx| w.set_side(Some(SideTab::Changes), cx)))
+            .on_action(cx.listener(|w, _: &app_menu::ToggleTheme, window, cx| w.flip_theme(window, cx)))
+            .on_action(cx.listener(|_, _: &app_menu::Minimize, window, _| window.minimize_window()))
+            .on_action(cx.listener(|_, _: &app_menu::ZoomWindow, window, _| window.zoom_window()))
             .capture_key_down(cx.listener(|w, _: &KeyDownEvent, _, _| w.note_activity()))
             .capture_any_mouse_down(cx.listener(|w, _: &MouseDownEvent, _, _| w.note_activity()));
         if self.dragging_divider || self.dragging_browser || self.split_drag.as_ref().is_some_and(|d| d.axis == Axis::Horizontal) {
