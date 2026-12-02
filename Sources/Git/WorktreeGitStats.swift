@@ -1,11 +1,16 @@
 import Foundation
 
-/// Lightweight per-worktree git summary for the dashboard cards: working-tree
-/// diff size (added/removed lines vs HEAD, including files git does not track
-/// yet) plus ahead/behind vs the branch's upstream. Deliberately cheap — no hunk
-/// parsing, just `--numstat`, an `ls-files` walk and a `rev-list` count — so it
-/// can be polled behind a short-TTL cache.
+/// Lightweight per-worktree git summary for the dashboard rows: how many lines
+/// still have to go into a PR — uncommitted work (against HEAD, including files
+/// git does not track yet) plus committed work the base does not have — and
+/// ahead/behind vs the branch's upstream.
+///
+/// The uncommitted part is cheap (`--numstat`, an `ls-files` walk) and re-read
+/// on every poll. The committed part is measured as the Changes tab measures
+/// files (`GitDiff.committedOutstandingLines`: a merged PR's head, else
+/// `git merge-tree`), which costs more, so it is kept per (HEAD, base) commit pair.
 struct WorktreeGitStats: Equatable {
+    /// Outstanding lines: uncommitted plus committed-not-in-base.
     var added: Int = 0
     var removed: Int = 0
     /// Commits on HEAD not on upstream. `nil` when there is no upstream.
@@ -38,17 +43,26 @@ enum WorktreeGitStatsProvider {
     private static let binarySniffWindow = 8000
 
     static func stats(worktreePath: String) -> WorktreeGitStats {
+        stats(
+            worktreePath: worktreePath,
+            recordedBase: WorktreeBaseBranchStore.shared.baseBranch(forWorktree: worktreePath),
+            mergedPRs: MergedPRLookup.shared.mergedPRs
+        )
+    }
+
+    /// Seam for tests: no store, no GitHub.
+    static func stats(
+        worktreePath: String,
+        recordedBase: String?,
+        mergedPRs: MergedPRProvider = { _, _, _ in [] }
+    ) -> WorktreeGitStats {
         var result = WorktreeGitStats()
 
         // Added/removed lines vs HEAD (staged + unstaged tracked changes).
         if let numstat = runGit(["diff", "--numstat", "HEAD"], at: worktreePath) {
-            for line in numstat.split(separator: "\n") {
-                let cols = line.split(separator: "\t")
-                guard cols.count >= 2 else { continue }
-                // Binary files report "-" for both counts — skip them.
-                if let a = Int(cols[0]) { result.added += a }
-                if let d = Int(cols[1]) { result.removed += d }
-            }
+            let lines = GitDiff.parseNumstat(numstat)
+            result.added += lines.added
+            result.removed += lines.removed
         }
 
         // `diff HEAD` sees staged additions but is blind to files git does not
@@ -56,6 +70,12 @@ enum WorktreeGitStatsProvider {
         // agent writes new files and leaves staging to the user. Without this
         // the card reports +0 for a worktree the agent just filled with code.
         result.added += untrackedAddedLines(worktreePath: worktreePath)
+
+        // Committed work the base does not have yet.
+        let committed = committedOutstandingLines(
+            worktreePath: worktreePath, recordedBase: recordedBase, mergedPRs: mergedPRs)
+        result.added += committed.added
+        result.removed += committed.removed
 
         // Ahead/behind vs upstream. `left-right` prints "<behind>\t<ahead>".
         // Exits non-zero when no upstream is configured — leave both nil.
@@ -68,6 +88,43 @@ enum WorktreeGitStatsProvider {
         }
 
         return result
+    }
+
+    private struct CommittedEntry {
+        let key: String
+        let lines: (added: Int, removed: Int)
+        let at: Date
+    }
+    private static var committedCache: [String: CommittedEntry] = [:]
+    private static let committedLock = NSLock()
+    /// The pair of commits fixes the answer, except for a PR merged meanwhile
+    /// without the base moving (not fetched yet): re-measure now and then anyway.
+    private static let committedTTL: TimeInterval = 300
+
+    /// `GitDiff.committedOutstandingLines`, re-measured only when HEAD or the
+    /// base points somewhere new.
+    static func committedOutstandingLines(
+        worktreePath: String,
+        recordedBase: String?,
+        mergedPRs: MergedPRProvider
+    ) -> (added: Int, removed: Int) {
+        guard let baseRef = GitDiff.resolveBaseRef(worktreePath: worktreePath, recordedBase: recordedBase),
+              let shas = runGit(["rev-parse", "HEAD", baseRef], at: worktreePath)?
+                .trimmingCharacters(in: .whitespacesAndNewlines), !shas.isEmpty else { return (0, 0) }
+        let key = baseRef + " " + shas
+        let now = Date()
+        if let entry = committedLock.withLock({ committedCache[worktreePath] }),
+           entry.key == key, now.timeIntervalSince(entry.at) < committedTTL {
+            return entry.lines
+        }
+        let lines = GitDiff.committedOutstandingLines(
+            worktreePath: worktreePath, baseRef: baseRef, mergedPRs: mergedPRs)
+        committedLock.withLock { committedCache[worktreePath] = CommittedEntry(key: key, lines: lines, at: now) }
+        return lines
+    }
+
+    static func evictCommitted(worktreePath: String) {
+        committedLock.withLock { _ = committedCache.removeValue(forKey: worktreePath) }
     }
 
     /// Lines in files git does not track yet, counted the way `--numstat` would
@@ -160,6 +217,7 @@ final class WorktreeGitStatsCache {
     func evict(worktreePath: String) {
         lock.lock(); defer { lock.unlock() }
         entries.removeValue(forKey: worktreePath)
+        WorktreeGitStatsProvider.evictCommitted(worktreePath: worktreePath)
     }
 
     /// Serves a fresh cache entry without disk access, or resolves off-main on a

@@ -368,6 +368,41 @@ enum GitDiff {
         )
     }
 
+    /// Lines of committed work `baseRef` does not have yet, measured the way
+    /// `branchChangedFiles` measures files: after the newest merged PR's head the
+    /// branch still contains, otherwise what merging HEAD into the base would
+    /// change (so squash-merged work counts as nothing). Uncommitted work is not
+    /// in here. Zero when the base has no common history with HEAD.
+    static func committedOutstandingLines(
+        worktreePath: String,
+        baseRef: String,
+        mergedPRs: MergedPRProvider = { _, _, _ in [] }
+    ) -> (added: Int, removed: Int) {
+        guard let mergeBase = mergeBase(with: baseRef, worktreePath: worktreePath) else { return (0, 0) }
+        let range: [String]
+        if let pr = mergedPRHead(worktreePath: worktreePath, baseRef: baseRef, mergedPRs: mergedPRs) {
+            range = [pr.headSHA, "HEAD"]
+        } else if let merge = mergeTree(base: baseRef, worktreePath: worktreePath) {
+            range = [baseRef, merge.tree]
+        } else {
+            range = [mergeBase, "HEAD"]
+        }
+        return parseNumstat(runGit(args: ["diff", "--numstat"] + range, in: worktreePath) ?? "")
+    }
+
+    /// Sums `git diff --numstat`. Binary files print "-" for both counts and
+    /// add nothing.
+    static func parseNumstat(_ output: String) -> (added: Int, removed: Int) {
+        var added = 0, removed = 0
+        for line in output.split(separator: "\n") {
+            let cols = line.split(separator: "\t")
+            guard cols.count >= 2 else { continue }
+            if let a = Int(cols[0]) { added += a }
+            if let d = Int(cols[1]) { removed += d }
+        }
+        return (added, removed)
+    }
+
     /// Tracked edits against HEAD, one entry per path however they are staged,
     /// then untracked files. A repo with no commits has no HEAD to diff against,
     /// so it gets plain status.
@@ -503,23 +538,49 @@ enum GitDiff {
     /// checkout that has not pulled makes already-merged files look outstanding.
     /// A recorded base that no longer resolves — merged and pruned, or renamed
     /// — falls through to the trunk guess rather than leaving the panel baseless.
+    /// Either way a trunk is whichever of its two refs is fresher (`freshestTrunk`).
     static func resolveBaseRef(worktreePath: String, recordedBase: String?) -> String? {
         if let recordedBase {
             let trimmed = recordedBase.trimmingCharacters(in: .whitespacesAndNewlines)
-            if (trimmed == "main" || trimmed == "master") {
-                let remoteTracking = "origin/\(trimmed)"
-                if refExists(remoteTracking, worktreePath: worktreePath) {
-                    return remoteTracking
-                }
+            if trimmed == "main" || trimmed == "master",
+               let trunk = freshestTrunk(trimmed, worktreePath: worktreePath) {
+                return trunk
             }
-            if refExists(trimmed, worktreePath: worktreePath) {
+            if !trimmed.isEmpty, refExists(trimmed, worktreePath: worktreePath) {
                 return trimmed
             }
         }
-        for ref in preferredBaseRefs where refExists(ref, worktreePath: worktreePath) {
-            return ref
+        for name in ["main", "master"] {
+            if let trunk = freshestTrunk(name, worktreePath: worktreePath) { return trunk }
         }
         return nil
+    }
+
+    /// `origin/<name>` or the local `<name>`, whichever holds more of the base.
+    ///
+    /// The remote-tracking ref is the default: `git fetch` moves it, while the
+    /// local branch moves only on a pull, so a root checkout that has not pulled
+    /// sits behind it — and measured against that, a branch cut from the newer
+    /// remote tip counts everyone else's merged work as its own. The local branch
+    /// wins only when it is strictly ahead (commits made on trunk, not pushed
+    /// yet): then a branch cut from it would count those commits instead.
+    static func freshestTrunk(_ name: String, worktreePath: String) -> String? {
+        let remote = "origin/\(name)"
+        let hasRemote = refExists(remote, worktreePath: worktreePath)
+        let hasLocal = refExists(name, worktreePath: worktreePath)
+        switch (hasRemote, hasLocal) {
+        case (true, true):
+            // "<only on remote>\t<only on local>"
+            let counts = runGit(args: ["rev-list", "--left-right", "--count", "\(remote)...\(name)"],
+                                in: worktreePath)?
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .split(separator: "\t").compactMap { Int($0) }
+            if let counts, counts.count == 2, counts[0] == 0, counts[1] > 0 { return name }
+            return remote
+        case (true, false): return remote
+        case (false, true): return name
+        case (false, false): return nil
+        }
     }
 
     private static func refExists(_ ref: String, worktreePath: String) -> Bool {

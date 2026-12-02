@@ -1154,7 +1154,10 @@ final class DashboardOverviewView: NSView {
             gitLabel.attributedStringValue = Self.gitInfoAttributed(pane.gitStats)
             gitLabel.translatesAutoresizingMaskIntoConstraints = false
             gitLabel.setContentHuggingPriority(.defaultLow, for: .horizontal)
-            gitLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+            // Above the branch name (which truncates first) and the PR badge:
+            // at the branch's own priority the stack squeezed the numbers to
+            // nothing on any row whose branch name filled the line.
+            gitLabel.setContentCompressionResistancePriority(.defaultLow + 2, for: .horizontal)
             paneCountLabel.setContentHuggingPriority(.required, for: .horizontal)
 
             let line2 = NSStackView()
@@ -1225,7 +1228,8 @@ final class DashboardOverviewView: NSView {
         /// Path the pending set matches against after a rebuild.
         var worktreePathForPending: String { path }
 
-        /// Compact git summary "+adds −dels  ↑ahead↓behind", colored. Empty when
+        /// Compact git summary "+adds −dels  ↑ahead↓behind" (lines still to go into a
+        /// PR: uncommitted plus committed-not-in-base), colored. Empty when
         /// there are no changes and no divergence (or stats not yet resolved).
         /// Built once: `AppFont.mono` constructs a descriptor and resolves a font
         /// each call, and this ran per row per repaint.
