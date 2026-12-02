@@ -65,6 +65,9 @@ final class CodeEditorScrollCoordinator: TextViewCoordinator {
     /// The editor's controller, for replacing its text from outside: the
     /// `SourceEditor` string binding only flows up, from the view.
     private(set) weak var controller: TextViewController?
+    /// The editor is on screen, its text view built.
+    var onAppear: ((TextViewController) -> Void)?
+    private(set) var hasAppeared = false
 
     func prepareCoordinator(controller: TextViewController) {
         self.controller = controller
@@ -72,7 +75,9 @@ final class CodeEditorScrollCoordinator: TextViewCoordinator {
 
     func controllerDidAppear(controller: TextViewController) {
         self.controller = controller
+        hasAppeared = true
         Self.configure(controller.scrollView)
+        onAppear?(controller)
     }
 
     /// Replace the whole text, keeping the scroll offset. Returns false while
@@ -114,6 +119,8 @@ final class CodeEditorView: NSView {
     private var hosting: NSHostingView<CodeEditorSwiftUIView>!
     private var previewView: PreviewWebView?
     private(set) var isPreviewing = false
+    /// The keyboard was asked for before the text view was built.
+    private var wantsKeyboard = false
     private var watcher: FileChangeWatcher?
     private var conflictBanner: ExternalChangeBanner?
 
@@ -149,6 +156,12 @@ final class CodeEditorView: NSView {
         ])
         self.hosting = hosting
 
+        model.scrollCoordinator.onAppear = { [weak self] controller in
+            guard let self, self.wantsKeyboard else { return }
+            self.wantsKeyboard = false
+            self.window?.makeFirstResponder(controller.textView)
+        }
+
         observeDirty()
         watcher = FileChangeWatcher(path: fileURL.path) { [weak self] in self?.fileChangedOnDisk() }
 
@@ -160,6 +173,21 @@ final class CodeEditorView: NSView {
             }
         }
     }
+
+    /// Give the keyboard to the text: now when the editor is built, else as
+    /// soon as it is. Its text view is CodeEditTextView's own, not an
+    /// NSTextView, so a search for one in the hierarchy never finds it.
+    func focusText() {
+        if model.scrollCoordinator.hasAppeared, let textView = model.scrollCoordinator.controller?.textView,
+           let window {
+            wantsKeyboard = false
+            window.makeFirstResponder(textView)
+        } else {
+            wantsKeyboard = true
+        }
+    }
+
+    var wantsKeyboardForTesting: Bool { wantsKeyboard }
 
     /// Creates (once) the hidden preview view layered over the editor.
     @discardableResult

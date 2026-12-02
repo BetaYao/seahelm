@@ -29,8 +29,8 @@ mod pane_extras;
 mod share_popover;
 #[path = "pane_menu.rs"]
 mod pane_menu;
-#[path = "document_pane.rs"]
-mod document_pane;
+#[path = "browser.rs"]
+mod browser;
 use worktree_menu::{CancelSheet, NewWorktree, RowMenu};
 use crate::side_panel::{self, SidePanel, Tab as SideTab};
 use crate::split::{Axis, Direction, LeafId, Rect, SplitTree};
@@ -42,8 +42,6 @@ use crate::tokens::{self, MONO, SYSTEM};
 const SIDEBAR_DEFAULT: f32 = 300.0;
 const SIDEBAR_MIN: f32 = 200.0;
 const HEADER_H: f32 = 40.0;
-/// Height of the document pane's tab strip.
-const STRIP_H: f32 = 30.0;
 /// Compact drawer: sidebar width cap as a share of the window.
 const DRAWER_MAX_SHARE: f32 = 0.85;
 /// A split divider's grab strip, centred on its 1pt line.
@@ -71,7 +69,8 @@ actions!(
         ToggleFirstMate,
         CommandPalette,
         NewWorktreeHere,
-        ToggleSettings
+        ToggleSettings,
+        ToggleBrowser
     ]
 );
 
@@ -99,6 +98,7 @@ pub fn bind_keys(cx: &mut App) {
             KeyBinding::new("cmd-p", CommandPalette, None),
             KeyBinding::new("cmd-n", NewWorktreeHere, None),
             KeyBinding::new("cmd-,", ToggleSettings, None),
+            KeyBinding::new("cmd-shift-b", ToggleBrowser, None),
         ]);
     } else {
         cx.bind_keys([
@@ -120,6 +120,8 @@ pub fn bind_keys(cx: &mut App) {
             KeyBinding::new("ctrl-shift-p", CommandPalette, None),
             KeyBinding::new("ctrl-shift-n", NewWorktreeHere, None),
             KeyBinding::new("ctrl-,", ToggleSettings, None),
+            // ctrl+shift+b is the sidebar's (the macOS cmd+b).
+            KeyBinding::new("ctrl-alt-b", ToggleBrowser, None),
         ]);
     }
     // Both: ctrl+tab walks the fleet as on macOS.
@@ -140,25 +142,13 @@ struct Panes {
     /// running on in seahelmd until the pane is woken (the macOS app's
     /// Sleep Pane, which frees the surface the same way).
     asleep: std::collections::HashSet<LeafId>,
-    /// Files and changes opened here, in a pane of their own (`document_pane`).
-    document: Option<document_pane::DocPane>,
     _subscriptions: Vec<Subscription>,
 }
 
 impl Panes {
-    /// The tree as it is saved: without the document pane, which is never
-    /// restored. None when what is left is a single pane.
+    /// The tree as it is saved: None when it is a single pane.
     fn saved_tree(&self) -> Option<SplitTree> {
-        let mut tree = self.tree.clone();
-        if let Some(d) = &self.document {
-            tree.remove(d.leaf);
-        }
-        (tree.len() > 1).then_some(tree)
-    }
-
-    /// Panes with a terminal: every leaf but the document pane's.
-    fn terminal_count(&self) -> usize {
-        self.tree.len() - usize::from(self.document.as_ref().is_some_and(|d| self.tree.leaves().contains(&d.leaf)))
+        (self.tree.len() > 1).then(|| self.tree.clone())
     }
 }
 
@@ -270,6 +260,22 @@ pub struct Workspace {
     zoomed: Option<(String, LeafId)>,
     /// AI agents for the empty right panel (PATH scan; refreshed on activate).
     agents: Vec<AgentInfo>,
+    /// Each worktree's Browser built this run, by worktree path (`browser`).
+    browsers: HashMap<String, browser::BrowserPane>,
+    /// Every worktree's Browser as kept on disk (`browser_store`).
+    browser_saved: HashMap<String, crate::browser_store::State>,
+    /// The Browser column is on (config.json `browser_visible`); compact
+    /// lays it out as a drawer instead, opened on its own.
+    browser_visible: bool,
+    /// Its preferred width (`browser_width`).
+    browser_width: f32,
+    browser_drawer_open: bool,
+    /// An item was opened: the Browser takes the keyboard once on screen.
+    browser_wants_focus: bool,
+    dragging_browser: bool,
+    browser_divider_hover: bool,
+    /// The Browser fills the window in the terminal's place (not kept).
+    browser_maximized: bool,
 }
 
 
@@ -281,7 +287,7 @@ impl Workspace {
         let side_closed = cx.subscribe(&side_panel, |w, _, _: &side_panel::CloseRequested, cx| w.set_side(None, cx));
         cx.subscribe(&side_panel, |w, _, e: &side_panel::OpenRequested, cx| {
             w.close_drawer();
-            w.open_document(e.0.clone(), cx)
+            w.open_in_browser(e.0.clone(), cx)
         })
         .detach();
         let this = Self {
@@ -340,6 +346,18 @@ impl Workspace {
             started_at: fleet::now(),
             zoomed: None,
             agents: agents::scan(),
+            browsers: HashMap::new(),
+            browser_saved: crate::browser_store::load(),
+            browser_visible: crate::user_config::flag("browser_visible"),
+            browser_width: crate::user_config::read()
+                .get("browser_width")
+                .and_then(serde_json::Value::as_f64)
+                .map_or(browser::DEFAULT_BROWSER, |w| w as f32),
+            browser_drawer_open: false,
+            browser_wants_focus: false,
+            dragging_browser: false,
+            browser_divider_hover: false,
+            browser_maximized: false,
         };
         Self::poll_pane_facts(cx);
         Self::poll_core(cx);
@@ -1298,6 +1316,11 @@ impl Workspace {
         self.settings_open = false;
         self.selected = Some(id.clone());
         self.close_drawer();
+        // Filling the window, the Browser keeps the keyboard: the terminal
+        // it would go to is out of sight.
+        if self.browser_fills() {
+            self.browser_wants_focus = true;
+        }
         self.side_follow(cx);
         // On screen in a frontmost window: a turn that ends here is seen.
         self.report_visible(window.is_window_active(), cx);
@@ -1307,13 +1330,9 @@ impl Workspace {
     }
 
     /// The session the focused pane of the selected worktree is on.
-    /// None while the document pane has focus: it has no session.
     fn focused_session(&self) -> Option<String> {
         let id = self.selected.as_deref()?;
         let leaf = self.panes.get(id).map_or(0, |p| p.tree.focused);
-        if self.is_document(id, leaf) {
-            return None;
-        }
         Some(pane_session(id, leaf))
     }
 
@@ -1324,12 +1343,8 @@ impl Workspace {
         self.focus_leaf(id, leaf, window, cx)
     }
 
-    /// Focus one pane: the document pane's own handle, or the terminal's.
+    /// Focus one pane's terminal.
     fn focus_leaf(&mut self, id: &str, leaf: LeafId, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if let Some(d) = self.document(id).filter(|d| d.leaf == leaf) {
-            window.focus(&d.focus.clone());
-            return true;
-        }
         match self.view_for(id, leaf, window, cx) {
             Some(v) => {
                 window.focus(&v.focus_handle(cx));
@@ -1357,10 +1372,6 @@ impl Workspace {
     fn view_for(&mut self, id: &str, leaf: LeafId, window: &mut Window, cx: &mut Context<Self>) -> Option<Entity<TerminalView>> {
         if let Some(t) = self.panes.get(id).and_then(|p| p.views.get(&leaf)) {
             return Some(t.clone());
-        }
-        // The document pane is no terminal: no session, no registration.
-        if self.is_document(id, leaf) {
-            return None;
         }
         if self.panes.get(id).is_some_and(|p| p.asleep.contains(&leaf)) {
             return None;
@@ -1423,7 +1434,7 @@ impl Workspace {
     /// Every worktree this window has terminals open in, its split tree as
     /// seahelm-core keeps desktop layouts (`layouts.set`), by worktree path:
     /// seahelm-web lays the worktree's panes out the same way. Asleep panes
-    /// stay in (their sessions run on); the document pane does not.
+    /// stay in (their sessions run on).
     fn core_layouts(&self) -> serde_json::Map<String, serde_json::Value> {
         let mut out = serde_json::Map::new();
         for (id, p) in &self.panes {
@@ -1431,11 +1442,7 @@ impl Workspace {
                 continue;
             }
             let Some(item) = self.fleet.find(id) else { continue };
-            let mut tree = p.tree.clone();
-            if let Some(d) = &p.document {
-                tree.remove(d.leaf);
-            }
-            out.insert(item.worktree_path.clone(), tree.to_core(&|leaf| pane_session(id, leaf)));
+            out.insert(item.worktree_path.clone(), p.tree.to_core(&|leaf| pane_session(id, leaf)));
         }
         out
     }
@@ -1454,16 +1461,15 @@ impl Workspace {
     /// Close the focused pane: its session ends with it (the app's cmd+w on
     /// a split). The last pane of a worktree stays.
     fn close_pane(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // ⌘W with the keyboard in the Browser closes its tab on screen.
+        if self.close_focused_browser_tab(window, cx) {
+            return;
+        }
         let Some(id) = self.selected.clone() else { return };
         let Some(panes) = self.panes.get_mut(&id) else { return };
         let leaf = panes.tree.focused;
-        // ⌘W on the document pane closes the tab on screen; the last tab, the pane.
-        if panes.document.as_ref().is_some_and(|d| d.leaf == leaf) {
-            self.close_active_document_tab(&id, cx);
-            return;
-        }
-        // The last terminal stays, even beside a document pane.
-        if panes.terminal_count() <= 1 || !panes.tree.remove(leaf) {
+        // The last pane stays.
+        if panes.tree.len() <= 1 || !panes.tree.remove(leaf) {
             return;
         }
         panes.views.remove(&leaf);
@@ -1483,6 +1489,10 @@ impl Workspace {
     fn focus_pane(&mut self, dir: Direction, window: &mut Window, cx: &mut Context<Self>) {
         let Some(id) = self.selected.clone() else { return };
         if self.wants_compact_pane_tabs(&id) {
+            // Beside the Browser the tabs run left to right only, as on macOS.
+            if self.browser_docked() && matches!(dir, Direction::Up | Direction::Down) {
+                return;
+            }
             let forward = matches!(dir, Direction::Right | Direction::Down);
             self.cycle_pane_tab(forward, window, cx);
             return;
@@ -1540,15 +1550,6 @@ impl Workspace {
             None => tree.frames(),
         };
         for (leaf, r) in frames {
-            if self.is_document(id, leaf) {
-                let Some(doc) = self.document_element(id, cx) else { continue };
-                let mut pane = div().absolute().left(relative(r.x)).top(relative(r.y)).w(relative(r.w)).h(relative(r.h)).child(doc);
-                if several && leaf != tree.focused {
-                    pane = pane.child(div().absolute().inset_0().bg(tokens::inactive_wash()));
-                }
-                body = body.child(pane);
-                continue;
-            }
             if self.panes.get(id).is_some_and(|p| p.asleep.contains(&leaf)) {
                 let worktree = id.to_string();
                 body = body.child(
@@ -1743,6 +1744,11 @@ impl Workspace {
             cx.notify();
             return;
         }
+        if self.dragging_browser {
+            self.drag_browser_divider(f32::from(e.position.x), window);
+            cx.notify();
+            return;
+        }
         if self.dragging_divider {
             let max = (f32::from(window.viewport_size().width) * 0.5).max(SIDEBAR_MIN);
             self.sidebar_width = f32::from(e.position.x).clamp(SIDEBAR_MIN, max);
@@ -1757,6 +1763,11 @@ impl Workspace {
         }
         if self.dragging_divider {
             self.dragging_divider = false;
+            cx.notify();
+        }
+        if self.dragging_browser {
+            self.dragging_browser = false;
+            self.end_browser_drag();
             cx.notify();
         }
     }
@@ -1874,13 +1885,21 @@ impl Workspace {
             self.sidebar_visible = false;
         } else if exited {
             self.sidebar_visible = self.user_sidebar_visible;
+            // The drawer is compact's: it does not come back by itself the
+            // next time the window narrows.
+            self.browser_drawer_open = false;
+        }
+        if entered {
+            // Compact lays no column out, so nothing to fill the window with.
+            self.browser_maximized = false;
         }
     }
 
-    /// Compact pane tabs for this worktree (the document pane is one of them).
+    /// The worktree's panes as tabs: in compact, and while the Browser
+    /// column is on screen.
     fn wants_compact_pane_tabs(&self, id: &str) -> bool {
         let leaf_count = self.panes.get(id).map(|p| p.tree.len()).unwrap_or(0);
-        crate::compact::should_show_pane_tabs(self.compact_active, leaf_count)
+        crate::compact::should_show_pane_tabs(self.compact_active, self.browser_docked(), leaf_count)
     }
 
     /// Zoom used for layout: compact forces the focused leaf; otherwise manual zoom.
@@ -1919,9 +1938,8 @@ impl Workspace {
         self.select_pane_tab(&id, next, window, cx);
     }
 
-    /// Compact's pane tabs (2+ leaves), drawn in the header row in place of
-    /// the title, as the macOS header hoists its pane strip: a row of their
-    /// own stacked over the document pane's tabs read as two tab bars.
+    /// The pane tabs (2+ leaves), drawn in the header row in place of the
+    /// title, as the macOS header hoists its pane strip.
     fn compact_pane_strip(&self, id: &str, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
         if !self.wants_compact_pane_tabs(id) {
             return None;
@@ -1972,9 +1990,6 @@ impl Workspace {
     /// else — for an agent pane — the title the agent set, else the branch
     /// (what the header shows for the worktree), and only then its `#n`.
     fn pane_tab_title(&self, id: &str, leaf: LeafId, cx: &App) -> String {
-        if let Some(d) = self.document(id).filter(|d| d.leaf == leaf) {
-            return d.title();
-        }
         let facts = self.pane_facts.get(&pane_session(id, leaf));
         let named = facts.and_then(|f| f.custom_title.as_deref().or(f.display_title.as_deref())).map(str::trim).filter(|t| !t.is_empty());
         if let Some(t) = named {
@@ -2073,6 +2088,8 @@ impl Render for Workspace {
                 }
             }
         }
+        // After the terminal's: an item just opened has the last word.
+        self.focus_browser_if_asked(window, cx);
         let title: SharedString = match selected.as_deref().and_then(|id| self.fleet.find(id)) {
             _ if self.settings_open => "Settings".into(),
             _ if self.first_mate_open => "First Mate".into(),
@@ -2097,7 +2114,11 @@ impl Render for Workspace {
             .on_action(cx.listener(|w, _: &FocusPaneRight, window, cx| w.focus_pane(Direction::Right, window, cx)))
             .on_action(cx.listener(|w, _: &FocusPaneUp, window, cx| w.focus_pane(Direction::Up, window, cx)))
             .on_action(cx.listener(|w, _: &FocusPaneDown, window, cx| w.focus_pane(Direction::Down, window, cx)))
-            .on_action(cx.listener(|w, _: &ZoomPane, _, cx| w.toggle_zoom(cx)))
+            .on_action(cx.listener(|w, _: &ZoomPane, window, cx| {
+                if !w.zoom_browser(window, cx) {
+                    w.toggle_zoom(cx)
+                }
+            }))
             .on_action(cx.listener(|w, _: &ResizePaneLeft, _, cx| w.resize_pane(Axis::Horizontal, -0.05, cx)))
             .on_action(cx.listener(|w, _: &ResizePaneRight, _, cx| w.resize_pane(Axis::Horizontal, 0.05, cx)))
             .on_action(cx.listener(|w, _: &ResizePaneUp, _, cx| w.resize_pane(Axis::Vertical, -0.05, cx)))
@@ -2121,13 +2142,14 @@ impl Render for Workspace {
                 }
             }))
             .on_action(cx.listener(|w, _: &NewWorktreeHere, window, cx| w.new_worktree_here(window, cx)))
+            .on_action(cx.listener(|w, _: &ToggleBrowser, window, cx| w.toggle_browser(window, cx)))
             .on_action(cx.listener(|w, _: &ToggleSettings, window, cx| {
                 let open = !w.settings_open;
                 w.set_settings_open(open, window, cx);
             }))
             .capture_key_down(cx.listener(|w, _: &KeyDownEvent, _, _| w.note_activity()))
             .capture_any_mouse_down(cx.listener(|w, _: &MouseDownEvent, _, _| w.note_activity()));
-        if self.dragging_divider || self.split_drag.as_ref().is_some_and(|d| d.axis == Axis::Horizontal) {
+        if self.dragging_divider || self.dragging_browser || self.split_drag.as_ref().is_some_and(|d| d.axis == Axis::Horizontal) {
             root = root.cursor_col_resize();
         }
 
@@ -2141,7 +2163,7 @@ impl Render for Workspace {
         // dividers occlude what is under them (so a drag never starts a
         // selection), which also hides them from the root's own hover-bound
         // move and up listeners.
-        if self.dragging_divider || self.split_drag.is_some() {
+        if self.dragging_divider || self.dragging_browser || self.split_drag.is_some() {
             let this = cx.entity();
             root = root.child(
                 gpui::canvas(
@@ -2165,9 +2187,49 @@ impl Render for Workspace {
                 .size_0(),
             );
         }
-        root = root.child(self.terminal_column(title, pane_tabs, cards, body, window.is_maximized(), cx));
+        let viewport = f32::from(window.viewport_size().width);
+        if self.browser_fills() {
+            // The terminal is left out (its sessions run on); the Browser
+            // takes everything right of the fleet.
+            let fleet = if self.sidebar_docked() { width } else { 0.0 };
+            root = root.child(self.browser_column((viewport - fleet).max(browser::MIN_BROWSER), window.is_maximized(), cx));
+        } else {
+            root = root.child(self.terminal_column(title, pane_tabs, cards, body, window.is_maximized(), cx));
+        }
+        if self.browser_docked() && !self.browser_fills() {
+            let browser_w = self.browser_column_width(viewport);
+            root = root.child(self.browser_column(browser_w, window.is_maximized(), cx));
+            root = root.child(self.browser_divider(browser_w, cx));
+        }
         if self.sidebar_docked() {
             root = root.child(self.divider(width, cx));
+        }
+        if self.browser_drawer() {
+            let drawer_w = browser::drawer_width(self.browser_width, viewport);
+            root = root
+                .child(
+                    div()
+                        .id("browser-drawer-dim")
+                        .absolute()
+                        .inset_0()
+                        .bg(gpui::rgba(0x00000047))
+                        .occlude()
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|w, _: &MouseDownEvent, window, cx| w.toggle_browser(window, cx)),
+                        ),
+                )
+                .child(
+                    div()
+                        .id("browser-drawer")
+                        .absolute()
+                        .right_0()
+                        .top_0()
+                        .h_full()
+                        .occlude()
+                        .shadow_lg()
+                        .child(self.browser_column(drawer_w, window.is_maximized(), cx)),
+                );
         }
         if self.drawer_open() {
             let viewport = f32::from(window.viewport_size().width);
@@ -2509,7 +2571,8 @@ impl Workspace {
                     ),
                 )
             })
-            .when(!platform::MAC, |d| d.child(caption_buttons(maximized)));
+            .when(!self.browser_docked(), |d| d.child(self.browser_toggle(cx)))
+            .when(!platform::MAC && !self.browser_docked(), |d| d.child(caption_buttons(maximized)));
         let body = match body {
             Some(b) => b,
             None => self.empty_agents_body(cx).into_any_element(),

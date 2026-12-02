@@ -860,7 +860,7 @@ class TabCoordinator {
                         self?.terminalCoordinator.applyLayout(node) ?? false
                     }
                     controlDataSource.zoomHandler = { [weak self] stationId, mode in
-                        self?.terminalCoordinator.zoomPane(targetStationId: stationId, mode: mode)
+                        self?.terminalCoordinator.zoomPane(targetStationId: stationId, mode: mode) ?? .notFound
                     }
                     let control = ControlSocketServer(
                         router: ControlRouter(dataSource: controlDataSource))

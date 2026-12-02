@@ -10,6 +10,10 @@ final class EditTabStripView: NSView {
         let title: String
         /// When true a close (×) affordance is shown on the tab.
         let closable: Bool
+        /// Shown dimmed ahead of the title — a pane's `#n`.
+        var badge: String? = nil
+        /// A status dot ahead of everything — the pane's agent status.
+        var statusColor: NSColor? = nil
     }
 
     static let stripHeight: CGFloat = 30
@@ -190,6 +194,8 @@ final class EditTabStripView: NSView {
             for case let tab as TabButton in stack.arrangedSubviews {
                 if let item = newItems.first(where: { $0.id == tab.itemId }) {
                     tab.title = item.title
+                    tab.badge = item.badge
+                    tab.statusColor = item.statusColor
                     tab.isSelectedTab = (item.id == selectedId)
                 }
             }
@@ -202,6 +208,8 @@ final class EditTabStripView: NSView {
         for item in items {
             let tab = TabButton(itemId: item.id)
             tab.title = item.title
+            tab.badge = item.badge
+            tab.statusColor = item.statusColor
             tab.showsClose = item.closable
             tab.isSelectedTab = (item.id == selectedId)
             tab.onSelect = { [weak self] id in self?.onSelect?(id) }
@@ -298,12 +306,24 @@ private final class TabButton: NSView {
     var onSelect: ((String) -> Void)?
     var onClose: ((String) -> Void)?
 
-    var title: String = "" { didSet { label.stringValue = title } }
+    var title: String = "" { didSet { if title != oldValue { refreshLabel() } } }
+    var badge: String? { didSet { if badge != oldValue { refreshLabel() } } }
+    var statusColor: NSColor? {
+        didSet {
+            dot.isHidden = statusColor == nil
+            labelLeadingToDot.isActive = statusColor != nil
+            labelLeadingToEdge.isActive = statusColor == nil
+            dot.layer?.backgroundColor = statusColor?.cgColor
+        }
+    }
     var showsClose: Bool = false { didSet { closeButton.isHidden = !showsClose } }
     var isSelectedTab: Bool = false { didSet { refreshAppearance() } }
 
+    private let dot = NSView()
     private let label = NSTextField(labelWithString: "")
     private let closeButton = NSButton()
+    private var labelLeadingToEdge: NSLayoutConstraint!
+    private var labelLeadingToDot: NSLayoutConstraint!
 
     init(itemId: String) {
         self.itemId = itemId
@@ -319,6 +339,14 @@ private final class TabButton: NSView {
         label.translatesAutoresizingMaskIntoConstraints = false
         addSubview(label)
 
+        dot.wantsLayer = true
+        dot.layer?.cornerRadius = 3
+        dot.isHidden = true
+        dot.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(dot)
+        labelLeadingToEdge = label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 9)
+        labelLeadingToDot = label.leadingAnchor.constraint(equalTo: dot.trailingAnchor, constant: 6)
+
         let cfg = NSImage.SymbolConfiguration(pointSize: 8, weight: .bold)
         closeButton.image = NSImage(systemSymbolName: "xmark", accessibilityDescription: "Close")?
             .withSymbolConfiguration(cfg)
@@ -333,7 +361,11 @@ private final class TabButton: NSView {
 
         NSLayoutConstraint.activate([
             heightAnchor.constraint(equalToConstant: 22),
-            label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 9),
+            labelLeadingToEdge,
+            dot.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
+            dot.centerYAnchor.constraint(equalTo: centerYAnchor),
+            dot.widthAnchor.constraint(equalToConstant: 6),
+            dot.heightAnchor.constraint(equalToConstant: 6),
             label.centerYAnchor.constraint(equalTo: centerYAnchor),
             closeButton.leadingAnchor.constraint(equalTo: label.trailingAnchor, constant: 5),
             closeButton.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -6),
@@ -376,12 +408,33 @@ private final class TabButton: NSView {
         let fg = GhosttyBridge.shared.terminalChromeForeground
         if isSelectedTab {
             layer?.backgroundColor = fg.withAlphaComponent(0.16).cgColor
-            label.textColor = fg
         } else {
             layer?.backgroundColor = NSColor.clear.cgColor
-            label.textColor = fg.withAlphaComponent(0.6)
         }
         closeButton.contentTintColor = fg.withAlphaComponent(0.6)
+        refreshLabel()
+    }
+
+    /// The badge dimmer than the title, both in the tab's current weight.
+    private func refreshLabel() {
+        let fg = GhosttyBridge.shared.terminalChromeForeground
+        let titleColor = isSelectedTab ? fg : fg.withAlphaComponent(0.6)
+        let font = NSFont.systemFont(ofSize: 11, weight: .medium)
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.lineBreakMode = .byTruncatingTail
+        let text = NSMutableAttributedString()
+        if let badge, !badge.isEmpty {
+            text.append(NSAttributedString(string: badge + " ", attributes: [
+                .font: NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .medium),
+                .foregroundColor: titleColor.withAlphaComponent(isSelectedTab ? 0.55 : 0.4),
+                .paragraphStyle: paragraph,
+            ]))
+        }
+        text.append(NSAttributedString(string: title, attributes: [
+            .font: font, .foregroundColor: titleColor, .paragraphStyle: paragraph,
+        ]))
+        label.attributedStringValue = text
+        setAccessibilityLabel([badge, title].compactMap { $0 }.joined(separator: " "))
     }
 }
 

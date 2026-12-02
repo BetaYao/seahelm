@@ -37,6 +37,24 @@ final class TerminalHeaderViewTests: XCTestCase {
         XCTAssertFalse(header.isTitleHiddenForTesting, "the row goes back to the title")
     }
 
+    /// Browser's Tab mode in a wide window keeps the share button, and the
+    /// strip starts after it; compact gives the whole row to the strip.
+    func testBrowserTabsKeepShare() {
+        let header = makeHeader()
+        header.setHoistedStrips(.paneTabsKeepingShare)
+        header.layoutSubtreeIfNeeded()
+        XCTAssertTrue(header.shareButtonIsVisibleForTesting)
+        XCTAssertTrue(header.isTitleHiddenForTesting)
+        XCTAssertTrue(header.memoryLabelIsHiddenForTesting)
+        XCTAssertGreaterThanOrEqual(header.paneStripFrameForTesting.minX,
+                                    header.shareButtonFrameForTesting.maxX)
+
+        header.setHoistedStrips(.terminalOnly)
+        header.layoutSubtreeIfNeeded()
+        XCTAssertFalse(header.shareButtonIsVisibleForTesting)
+        XCTAssertEqual(header.paneStripFrameForTesting.minX, 12, accuracy: 0.5)
+    }
+
     /// Compact's pane strip leaves the fork controls on the header.
     func testCompactStripKeepsForkControls() {
         let header = makeHeader()

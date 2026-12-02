@@ -21,7 +21,7 @@ final class CenterOverlayView: NSView {
     /// terminal itself (First Mate), which should read like any selected pane and
     /// whose Esc belongs to the program inside it.
     private let chromeless: Bool
-    /// Inside a pane of the split (the document pane) rather than over the
+    /// Inside a Browser tab rather than over the
     /// terminals: Esc is left alone and ⌘S is taken only while the keyboard is
     /// in this view. `performKeyEquivalent` reaches every view in the window,
     /// so an overlay that stays on screen beside a terminal would otherwise

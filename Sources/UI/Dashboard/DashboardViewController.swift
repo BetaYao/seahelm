@@ -220,12 +220,25 @@ class DashboardViewController: NSViewController {
     private var centerOverlay: CenterOverlayView?
     private var centerOverlayOnDismiss: (() -> Void)?
 
-    // MARK: - Document pane
+    // MARK: - Browser
 
-    /// Each worktree's document pane (`SplitNode.document`), by worktree path.
-    /// Lives here rather than in a container: containers are dropped and
-    /// rebuilt, and the embed hands the pane to whichever one shows the tree.
-    var documentPanes: [String: DocumentPaneView] = [:]
+    /// The Browser column's content slot (chrome hosts it, as it does
+    /// `terminalHostView`): the selected worktree's `BrowserPaneView`.
+    let browserHostView = NSView()
+    /// Each worktree's Browser, by worktree path. Outlives the worktree's panes
+    /// (closing the last terminal keeps its tabs); dropped with the worktree.
+    private(set) var browserPanes: [String: BrowserPaneView] = [:]
+    /// The worktree whose Browser is in `browserHostView`.
+    private var shownBrowserPath: String?
+    /// The chrome's Browser header, whose strip shows the tabs.
+    var browserHeaderProvider: (() -> BrowserHeaderView?)?
+    private var browserHeaderWired = false
+    /// Something was opened while the Browser was off screen: show it.
+    var onRequestShowBrowser: (() -> Void)?
+    /// A GitHub client for a repository's PR tabs, nil without a token.
+    var prServiceProvider: ((_ owner: String, _ repo: String) -> GitHubPRService?)?
+    /// Where each worktree's tabs are kept across launches.
+    var browserTabStore: BrowserTabStore = .shared
 
     /// The compact pane tab strip is owned by the window chrome header. The
     /// dashboard drives its contents and selection but does not own the view.
@@ -243,6 +256,42 @@ class DashboardViewController: NSViewController {
         refreshCompactPresentationIfNeeded()
     }
 
+    /// The Browser column is on screen (as a column or the compact drawer):
+    /// the Terminal column presents its panes as tabs. Presentation only — the
+    /// split tree is not touched, so hiding Browser brings the layout back.
+    private(set) var isBrowserVisible = false
+
+    func setBrowserVisible(_ visible: Bool) {
+        guard isBrowserVisible != visible else { return }
+        isBrowserVisible = visible
+        refreshCompactPresentationIfNeeded()
+        // A Browser leaving the screen takes nothing with it: keys typed into
+        // a hidden page, and ⌘W closing a tab nobody sees, go to the terminal.
+        if !visible, let responder = view.window?.firstResponder as? NSView,
+           responder.isDescendant(of: browserHostView) {
+            focusActiveTerminal()
+        }
+    }
+
+    /// The Browser fills the window in Terminal's place (`WindowChromeController
+    /// .browserMaximized`). Filling takes the keyboard into the Browser; the
+    /// terminal it was in is out of sight. Giving the room back leaves it there.
+    private(set) var isBrowserMaximized = false
+
+    func setBrowserMaximized(_ maximized: Bool) {
+        guard isBrowserMaximized != maximized else { return }
+        isBrowserMaximized = maximized
+        if maximized, !keyboardIsInBrowser, let wt = currentWorktreePath {
+            browserPane(for: wt).focusContent()
+        }
+    }
+
+    /// The keyboard is somewhere in the Browser column.
+    var keyboardIsInBrowser: Bool {
+        guard let responder = view.window?.firstResponder as? NSView else { return false }
+        return responder.isDescendant(of: browserHostView)
+    }
+
     /// Re-apply zoom / pane tab strip after split, close, or focus changes.
     func refreshCompactPresentationIfNeeded() {
         if let split = activeSplitContainer {
@@ -252,10 +301,11 @@ class DashboardViewController: NSViewController {
         }
     }
 
-    /// True when compact is presenting the worktree's panes as tabs (the
-    /// document pane is one of them).
+    /// True when the Terminal column presents the worktree's panes as tabs —
+    /// compact, or Browser shown.
     var wantsPaneTabFocus: Bool {
         CompactMode.shouldShowPaneTabs(compactActive: isCompactActive,
+                                       browserVisible: isBrowserVisible,
                                        paneCount: activeSplitContainer?.tree?.paneIds.count ?? 0)
     }
 
@@ -482,6 +532,7 @@ class DashboardViewController: NSViewController {
         if !agents.contains(where: { $0.id == selectedWorktreeId }) {
             selectedWorktreeId = agents.first?.id ?? ""
         }
+        pruneBrowserPanes()
 
         if structureChanged {
             rebuildFocusLayout()
@@ -496,6 +547,7 @@ class DashboardViewController: NSViewController {
     private func syncSidePanelToSelection() {
         let path = agents.first(where: { $0.id == selectedWorktreeId })?.worktreePath
         sidePanelVC.setWorktree(path)
+        syncBrowserToSelection()
     }
 
     /// Re-embed the split container if it was detached (e.g. after a tab switch),
@@ -947,14 +999,6 @@ class DashboardViewController: NSViewController {
         splitView.alphaValue = previousSplitView == nil ? 1 : 0
         container.addSubview(splitView)
         splitView.tree = tree
-        // The document pane lives in the dashboard, not the container; a tree
-        // that kept its leaf without the pane (it was dropped) loses the leaf.
-        if tree.documentId != nil, let pane = documentPanes[worktreePath] {
-            splitView.documentView = pane
-        } else {
-            tree.removeDocument()
-            splitView.documentView = nil
-        }
         activeSplitContainer = splitView
         activeSplitWorktreePath = worktreePath
 
@@ -981,7 +1025,9 @@ class DashboardViewController: NSViewController {
     /// keyboard focus when asked. Never re-enters embed (no recursion).
     private func finalizePaneLayout(focusTerminal: Bool, tree: SplitTree? = nil) {
         let paneCount = (tree ?? activeSplitContainer?.tree)?.paneIds.count ?? 0
-        let paneTabs = CompactMode.shouldShowPaneTabs(compactActive: isCompactActive, paneCount: paneCount)
+        let paneTabs = CompactMode.shouldShowPaneTabs(compactActive: isCompactActive,
+                                                      browserVisible: isBrowserVisible,
+                                                      paneCount: paneCount)
         if paneTabs {
             applyZoomToFocusedLeaf()
             refreshPaneTabs()
@@ -1004,17 +1050,23 @@ class DashboardViewController: NSViewController {
     }
 
     private func syncHoistedStrips() {
-        onHoistedStripsChange?(wantsPaneTabFocus ? .terminalOnly : .none)
+        onHoistedStripsChange?(CompactMode.headerStripMode(compactActive: isCompactActive,
+                                                           showsPaneTabs: wantsPaneTabFocus))
     }
 
     /// Make the active split leaf's Ghostty view first responder (immediate +
     /// deferred attempt, in case the hierarchy hasn't settled yet).
     private func focusActiveTerminalLeaf(tree: SplitTree? = nil) {
-        guard let tree = tree ?? activeSplitContainer?.tree else { return }
-        if tree.documentFocused, let pane = activeSplitContainer?.documentView {
-            pane.focusContent()
+        // The Browser fills the window: the terminal is out of sight, so the
+        // keyboard goes to the worktree's Browser instead.
+        if isBrowserMaximized {
+            if let wt = currentWorktreePath {
+                let pane = browserPane(for: wt)
+                DispatchQueue.main.async { pane.focusContent() }
+            }
             return
         }
+        guard let tree = tree ?? activeSplitContainer?.tree else { return }
         let leafToFocus = tree.allLeaves.first(where: { $0.id == tree.focusedId }) ?? tree.allLeaves.first
         if let leaf = leafToFocus,
            let station = StationRegistry.shared.station(forId: leaf.stationId),
@@ -1038,12 +1090,6 @@ class DashboardViewController: NSViewController {
             activeSplitWorktreePath = nil
         }
         splitContainers.removeValue(forKey: path)
-
-        // The document pane outlives its container while its tree keeps the leaf;
-        // once the tree is gone (the worktree deleted) or has dropped it, so is it.
-        if stationManager?.tree(forPath: path)?.documentId == nil {
-            documentPanes.removeValue(forKey: path)
-        }
     }
 
     // MARK: - Dashboard Navigation (D-state)
@@ -1402,23 +1448,20 @@ extension DashboardViewController {
 
     // MARK: - Center Overlay
 
-    /// Shows a full-cover overlay over the center terminal panel.
+    /// Shows a full-cover overlay over the center terminal panel — Settings,
+    /// the one thing still shown this way (files, changes, pages and PRs open
+    /// in the Browser column).
     /// Title is shown in the chrome `TerminalHeaderView` (not a second overlay header).
     /// Any existing overlay is removed first.
     @discardableResult
     func showCenterOverlay(
         _ content: NSView,
         title: String,
-        onSave: (() -> Void)? = nil,
-        onPreview: (() -> Void)? = nil,
-        chromeless: Bool = false,
         onDismiss: (() -> Void)? = nil
     ) -> CenterOverlayView {
         dismissCenterOverlay()
 
-        let overlay = CenterOverlayView(
-            content: content, onSave: onSave, onPreview: onPreview, chromeless: chromeless
-        ) { [weak self] in
+        let overlay = CenterOverlayView(content: content) { [weak self] in
             self?.dismissCenterOverlay()
         }
         overlay.translatesAutoresizingMaskIntoConstraints = false
@@ -1452,81 +1495,138 @@ extension DashboardViewController {
 
         DispatchQueue.main.async { [weak self, overlay] in
             _ = overlay // release after this runloop turn
-            guard let self, let container = self.activeSplitContainer, let tree = container.tree else { return }
-            let focusedId = tree.focusedId
-            if let leaf = tree.allLeaves.first(where: { $0.id == focusedId }),
-               let termView = container.surfaceViews[leaf.stationId] {
-                self.view.window?.makeFirstResponder(termView)
-            }
+            self?.focusActiveTerminal()
+        }
+    }
+
+    /// The keyboard to the selected worktree's focused pane.
+    func focusActiveTerminal() {
+        guard let container = activeSplitContainer, let tree = container.tree else { return }
+        let focusedId = tree.focusedId
+        if let leaf = tree.allLeaves.first(where: { $0.id == focusedId }),
+           let termView = container.surfaceViews[leaf.stationId] {
+            view.window?.makeFirstResponder(termView)
         }
     }
 }
 
 
-// MARK: - Document pane and pane tabs
+// MARK: - Browser and pane tabs
 
 extension DashboardViewController {
 
-    // MARK: Document pane
+    // MARK: Browser
 
-    /// Open a file or a change in the worktree's document pane: a pane of the
-    /// split tree (`SplitNode.document`), split from the focused pane the way
-    /// ⌘D splits it when the tree has none, reused when it has one.
-    func openDocument(_ item: DocumentPaneView.Item) {
+    /// Open a file or a change in the worktree's Browser — a tab right of the
+    /// one on screen, or the one it already has — showing the Browser if it
+    /// was off screen, and handing it the keyboard.
+    func openInBrowser(_ item: BrowserPaneView.Item) {
         guard let wt = currentWorktreePath else { return }
         dismissCenterOverlay()
-        if activeSplitContainer == nil || activeSplitWorktreePath != wt {
-            embedSplitContainerForSelectedPane(focusTerminal: false)
-        }
-        guard let split = activeSplitContainer, let tree = split.tree else { return }
-        let pane = documentPane(for: wt)
-        if let docId = tree.documentId {
-            tree.focusedId = docId
-        } else {
-            tree.insertDocument()
-        }
-        // A terminal zoomed alone would hide the file just opened; compact
-        // re-zooms onto the document pane below.
-        split.zoomedLeafId = nil
-        split.documentView = pane
+        let pane = browserPane(for: wt)
+        syncBrowserToSelection()
         pane.open(item)
-        finalizePaneLayout(focusTerminal: false)
-        split.delegate?.splitContainer(split, didChangeFocus: tree.focusedId)
+        onRequestShowBrowser?()
         DispatchQueue.main.async { pane.focusContent() }
     }
 
-    private func documentPane(for wt: String) -> DocumentPaneView {
-        if let pane = documentPanes[wt] { return pane }
-        let pane = DocumentPaneView()
-        pane.onEmpty = { [weak self] in self?.closeDocumentPane(worktree: wt) }
-        pane.onTabsChange = { [weak self] in self?.refreshPaneTabsIfActive() }
-        documentPanes[wt] = pane
+    /// A web page from the terminal (a local link) in the selected worktree's
+    /// Browser — the panes on screen are that worktree's. False with no
+    /// worktree selected: the system browser takes it.
+    var canOpenWebInBrowser: Bool { currentWorktreePath != nil }
+
+    @discardableResult
+    func openWebInBrowser(_ url: URL) -> Bool {
+        guard currentWorktreePath != nil else { return false }
+        openInBrowser(.web(url))
+        return true
+    }
+
+    private func browserPane(for wt: String) -> BrowserPaneView {
+        if let pane = browserPanes[wt] { return pane }
+        let pane = BrowserPaneView()
+        pane.prService = { [weak self] owner, repo in self?.prServiceProvider?(owner, repo) }
+        if let kept = browserTabStore.state(for: wt) { pane.restore(kept) }
+        pane.onTabsChange = { [weak self, weak pane] in
+            guard let self, let pane else { return }
+            self.browserTabStore.set(pane.persistedState, for: wt)
+            guard self.browserPanes[self.shownBrowserPath ?? ""] === pane else { return }
+            self.refreshBrowserTabs()
+        }
+        browserPanes[wt] = pane
         return pane
     }
 
-    /// The last tab closed: the document pane leaves the tree, its sibling
-    /// taking its place.
-    func closeDocumentPane(worktree wt: String) {
-        documentPanes.removeValue(forKey: wt)
-        guard let tree = stationManager?.tree(forPath: wt) else { return }
-        tree.removeDocument()
-        if let split = splitContainers[wt] {
-            if let zoomed = split.zoomedLeafId, !tree.root.containsPane(id: zoomed) {
-                split.zoomedLeafId = nil
+    /// Put the selected worktree's Browser in the column and its tabs in the
+    /// header.
+    func syncBrowserToSelection() {
+        let path = currentWorktreePath
+        if path != shownBrowserPath || browserHostView.subviews.isEmpty {
+            shownBrowserPath = path
+            browserHostView.subviews.forEach { $0.removeFromSuperview() }
+            if let path {
+                let pane = browserPane(for: path)
+                pane.translatesAutoresizingMaskIntoConstraints = false
+                browserHostView.addSubview(pane)
+                NSLayoutConstraint.activate([
+                    pane.topAnchor.constraint(equalTo: browserHostView.topAnchor),
+                    pane.leadingAnchor.constraint(equalTo: browserHostView.leadingAnchor),
+                    pane.trailingAnchor.constraint(equalTo: browserHostView.trailingAnchor),
+                    pane.bottomAnchor.constraint(equalTo: browserHostView.bottomAnchor),
+                ])
             }
-            split.documentView = nil
         }
-        if activeSplitWorktreePath == wt {
-            finalizePaneLayout(focusTerminal: true)
+        refreshBrowserTabs()
+    }
+
+    /// Forget the Browsers of worktrees that are gone from disk.
+    private func pruneBrowserPanes() {
+        let live = Set(agents.map(\.worktreePath))
+        // Only a worktree gone from disk loses its Browser. One that merely
+        // left the list — its last pane closed, the fleet still loading —
+        // keeps it, unsaved edits and open pages included.
+        for path in browserPanes.keys where !live.contains(path) && BrowserTabStore.isGone(path) {
+            browserPanes.removeValue(forKey: path)
+            if shownBrowserPath == path {
+                shownBrowserPath = nil
+                browserHostView.subviews.forEach { $0.removeFromSuperview() }
+            }
         }
     }
 
-    /// ⌘W while the document pane has focus closes its tab on screen (the last
-    /// tab, the pane). False when the document pane does not have focus.
-    func closeFocusedDocumentTab() -> Bool {
-        guard let wt = currentWorktreePath, activeSplitContainer?.tree?.documentFocused == true,
-              let pane = documentPanes[wt] else { return false }
-        pane.closeActive()
+    private func refreshBrowserTabs() {
+        guard let header = browserHeaderProvider?() else { return }
+        if !browserHeaderWired {
+            browserHeaderWired = true
+            header.tabStrip.onSelect = { [weak self] key in
+                guard let self, let pane = self.shownBrowserPane else { return }
+                pane.select(key)
+                pane.focusContent()
+            }
+            header.tabStrip.onClose = { [weak self] key in
+                self?.shownBrowserPane?.close(key)
+            }
+            header.onNewTab = { [weak self] in
+                guard let self, let wt = self.currentWorktreePath else { return }
+                self.syncBrowserToSelection()
+                self.browserPane(for: wt).openBlankWebTab()
+            }
+        }
+        let pane = shownBrowserPane
+        header.apply(items: pane?.stripItems ?? [], selectedId: pane?.activeKey)
+    }
+
+    private var shownBrowserPane: BrowserPaneView? {
+        shownBrowserPath.flatMap { browserPanes[$0] }
+    }
+
+    /// ⌘W with the keyboard in the Browser closes its tab on screen; with no
+    /// tab open it closes nothing (never a terminal pane behind it). False
+    /// when the keyboard is elsewhere.
+    func closeFocusedBrowserTab() -> Bool {
+        guard isBrowserVisible, let responder = view.window?.firstResponder as? NSView,
+              responder.isDescendant(of: browserHostView) else { return false }
+        shownBrowserPane?.closeActive()
         return true
     }
 
@@ -1574,10 +1674,6 @@ extension DashboardViewController {
     private func focusZoomedLeaf() {
         guard let split = activeSplitContainer, let tree = split.tree else { return }
         let id = split.zoomedLeafId ?? tree.focusedId
-        if id == tree.documentId {
-            split.documentView?.focusContent()
-            return
-        }
         guard let leaf = tree.allLeaves.first(where: { $0.id == id }),
               let view = split.surfaceViews[leaf.stationId] else { return }
         view.window?.makeFirstResponder(view)
@@ -1591,10 +1687,16 @@ extension DashboardViewController {
     private func refreshPaneTabs() {
         guard wantsPaneTabFocus, let wt = currentWorktreePath, let tree = activeSplitContainer?.tree else { return }
         let leaves = Dictionary(uniqueKeysWithValues: tree.allLeaves.map { ($0.id, $0) })
-        let items = tree.paneIds.map { id -> EditTabStripView.Item in
-            let title = leaves[id].map { terminalTabTitle(leaf: $0, worktree: wt) }
-                ?? documentPanes[wt]?.title ?? "Files"
-            return EditTabStripView.Item(id: id, title: title, closable: false)
+        let panes = Fleet.shared.panes(forWorktree: wt)
+        let items = tree.paneIds.compactMap { id -> EditTabStripView.Item? in
+            guard let leaf = leaves[id] else { return nil }
+            let pane = panes.first(where: { $0.id == leaf.stationId })
+            return EditTabStripView.Item(
+                id: id,
+                title: terminalTabTitle(leaf: leaf, worktree: wt),
+                closable: false,
+                badge: CoreLink.shared.handle(forSession: leaf.paneSessionKey).map { "#\($0)" },
+                statusColor: pane.map { $0.status.color })
         }
         let selected = activeSplitContainer?.zoomedLeafId ?? tree.focusedId
         chromePaneStrip()?.apply(items: items, selectedId: selected)
@@ -1623,15 +1725,15 @@ extension DashboardViewController: WorktreeSidePanelDelegate {
         dismissCompactDrawerIfNeeded()
     }
 
-    /// Open a file in the worktree's document pane. Used by the Files tab and
+    /// Open a file in the worktree's Browser. Used by the Files tab and
     /// by the terminal pane's "Preview" context-menu action.
     func openFile(path: String) {
-        openDocument(.file(path: path))
+        openInBrowser(.file(path: path))
     }
 
     func sidePanel(_ vc: WorktreeSidePanelViewController, didSelectChange path: String) {
         let worktreePath = agents.first(where: { $0.id == selectedWorktreeId })?.worktreePath ?? ""
-        openDocument(.change(worktreePath: worktreePath, path: path))
+        openInBrowser(.change(worktreePath: worktreePath, path: path))
         dismissCompactDrawerIfNeeded()
     }
 }

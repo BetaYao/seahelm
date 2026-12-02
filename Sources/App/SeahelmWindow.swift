@@ -49,6 +49,8 @@ class SeahelmWindow: NSWindow {
             mwc.selectAdjacentWorktree(forward: false); return true
         case .toggleSidebar:
             mwc.toggleChromeCollapsed(); return true
+        case .toggleBrowser:
+            mwc.toggleBrowser(); return true
         case .commandPalette:
             mwc.toggleCommandPalette(); return true
         case .firstMate:

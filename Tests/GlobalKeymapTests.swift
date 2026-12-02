@@ -69,6 +69,11 @@ final class GlobalKeymapTests: XCTestCase {
         XCTAssertEqual(r("b", 11, .command, split: false), .toggleSidebar)
     }
 
+    func testCmdShiftBTogglesBrowserAnywhere() {
+        XCTAssertEqual(r("B", 11, [.command, .shift]), .toggleBrowser)
+        XCTAssertEqual(r("b", 11, [.command, .shift], split: false), .toggleBrowser)
+    }
+
     /// Cmd+Esc was the "back" key; it was removed, and Esc must keep reaching the
     /// terminal (it interrupts the agent) whatever modifiers ride along.
     func testCmdEscIsNotAShortcut() {

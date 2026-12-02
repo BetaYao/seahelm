@@ -265,6 +265,9 @@ enum ControlError {
     static let updateFailed = -32030
     /// First Mate asked for something its policy does not allow.
     static let autopilotRefused = -32040
+    /// The pane is there, but the window's layout does not allow the change
+    /// now (zoom while the Browser shows panes as tabs).
+    static let refusedByLayout = -32050
 }
 
 /// Why `worktree.create` did not produce a worktree.
@@ -401,6 +404,9 @@ final class ControlRouter {
             }
             guard let result = dataSource?.zoomPane(paneId: paneId, mode: mode) else {
                 return .error(code: ControlError.notFound, message: "cannot zoom pane")
+            }
+            if let reason = result["refused"] as? String {
+                return .error(code: ControlError.refusedByLayout, message: reason)
             }
             return .ok(result)
 

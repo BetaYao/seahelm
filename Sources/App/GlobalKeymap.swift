@@ -11,6 +11,7 @@ enum GlobalShortcut: Equatable {
     case resize(FocusDirection)
     case resetRatio
     case toggleSidebar
+    case toggleBrowser         // Cmd+Shift+B: the Browser column, or its drawer
     case nextWorktree          // Ctrl+Tab
     case prevWorktree          // Ctrl+Shift+Tab
     case commandPalette        // Cmd+P: open the island's command bar, focused
@@ -67,6 +68,7 @@ enum GlobalKeymap {
         }
 
         if flags == .command && chars == "b" { return .toggleSidebar }
+        if flags == [.command, .shift] && lower == "b" { return .toggleBrowser }
 
         if flags == .command && lower == "p" { return .commandPalette }
 

@@ -100,3 +100,39 @@ enum TerminalLinkPolicy {
         }
     }
 }
+
+/// Where a link the policy let through opens: the window's Browser column or
+/// the system's browser. A dev server on this Mac (`localhost`, `127.0.0.1`,
+/// `[::1]`, or `0.0.0.0` as servers bound to every interface print it)
+/// belongs beside the terminal that started it; the rest of the web
+/// goes to the user's own browser, with its sign-ins. `invert` (⌥) swaps the
+/// two for web links; anything that is not http(s) always goes to the system.
+enum TerminalLinkRoute: Equatable {
+    case browser
+    case system
+
+    static func decide(url: URL, invert: Bool) -> TerminalLinkRoute {
+        guard let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" else {
+            return .system
+        }
+        let local = isLocalHost(url.host)
+        return local != invert ? .browser : .system
+    }
+
+    static func isLocalHost(_ host: String?) -> Bool {
+        guard let host = host?.lowercased() else { return false }
+        let bare = host.trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+        return bare == "localhost" || bare == "127.0.0.1" || bare == "::1" || bare == "0.0.0.0"
+    }
+
+    /// `url` as a web view can load it. WebKit refuses `0.0.0.0` (it is not
+    /// an address to connect to, though macOS would take it as this Mac); a
+    /// server bound there answers on 127.0.0.1.
+    static func loadable(_ url: URL) -> URL {
+        guard url.host == "0.0.0.0", var parts = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
+            return url
+        }
+        parts.host = "127.0.0.1"
+        return parts.url ?? url
+    }
+}

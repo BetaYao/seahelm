@@ -2,13 +2,13 @@ import AppKit
 
 // MARK: - PR 列表视图
 
-/// 展示 GitHub PR 列表的 NSTableView。被 CenterOverlayView 包裹或嵌入 SidePanel 使用。
+/// 展示 GitHub PR 列表的 NSTableView。Browser 的 PR 列表 tab 内容。
 ///
 /// 用法:
 /// ```
 /// let list = PRListView(service: service)
 /// list.onSelectPR = { pr in /* 打开详情或 diff */ }
-/// dashboard.showCenterOverlay(list, title: "Open Pull Requests")
+/// // a Browser tab: `BrowserPaneView.Item.pullRequests(owner:repo:)`
 /// ```
 final class PRListView: NSView {
     private let scrollView = NSScrollView()

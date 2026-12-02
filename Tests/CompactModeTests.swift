@@ -34,4 +34,17 @@ final class CompactModeTests: XCTestCase {
         XCTAssertTrue(CompactMode.shouldShowPaneTabs(compactActive: true, paneCount: 2))
         XCTAssertFalse(CompactMode.shouldShowPaneTabs(compactActive: false, paneCount: 2))
     }
+
+    func testBrowserShownTurnsTheTerminalIntoTabs() {
+        XCTAssertTrue(CompactMode.shouldShowPaneTabs(compactActive: false, browserVisible: true, paneCount: 2))
+        XCTAssertFalse(CompactMode.shouldShowPaneTabs(compactActive: false, browserVisible: true, paneCount: 1))
+        XCTAssertTrue(CompactMode.shouldShowPaneTabs(compactActive: true, browserVisible: true, paneCount: 2))
+    }
+
+    func testHeaderStripModeKeepsShareOnlyOutsideCompact() {
+        XCTAssertEqual(CompactMode.headerStripMode(compactActive: false, showsPaneTabs: false), .none)
+        XCTAssertEqual(CompactMode.headerStripMode(compactActive: true, showsPaneTabs: true), .terminalOnly)
+        XCTAssertEqual(CompactMode.headerStripMode(compactActive: false, showsPaneTabs: true),
+                       .paneTabsKeepingShare)
+    }
 }

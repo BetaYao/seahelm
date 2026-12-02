@@ -392,6 +392,29 @@ final class ConfigTests: XCTestCase {
         XCTAssertEqual(config.sidebarActivePane, ChromeLeftPane.files.rawValue)
     }
 
+    func testBrowserLayoutDefaults() throws {
+        let config = try JSONDecoder().decode(Config.self, from: Data("{}".utf8))
+        XCTAssertFalse(config.browserVisible)
+        XCTAssertEqual(config.browserWidth, ChromeLayoutMetrics.defaultBrowserWidth)
+    }
+
+    func testBrowserLayoutRoundTrips() throws {
+        var config = Config()
+        config.browserVisible = true
+        config.browserWidth = 640
+        let decoded = try JSONDecoder().decode(Config.self, from: JSONEncoder().encode(config))
+        XCTAssertTrue(decoded.browserVisible)
+        XCTAssertEqual(decoded.browserWidth, 640)
+    }
+
+    func testBrowserLayoutWrongTypesFallBack() throws {
+        let json = #"{"browser_visible": "yes", "browser_width": "wide", "sidebar_width": 280}"#
+        let config = try JSONDecoder().decode(Config.self, from: Data(json.utf8))
+        XCTAssertFalse(config.browserVisible)
+        XCTAssertEqual(config.browserWidth, ChromeLayoutMetrics.defaultBrowserWidth)
+        XCTAssertEqual(config.sidebarWidth, 280)
+    }
+
     func testDecodeMissingSidebarLayout_UsesDefaults() throws {
         let config = try JSONDecoder().decode(Config.self, from: Data("{}".utf8))
         XCTAssertFalse(config.sidebarCollapsed)

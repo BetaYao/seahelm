@@ -23,6 +23,9 @@ class TerminalCoordinator {
     /// Closure to access the active SplitContainerView for split pane operations.
     /// Provided by MainWindowController via DashboardViewController.
     var activeSplitContainer: () -> SplitContainerView?
+    /// Why zoom is refused right now, or nil: the Terminal column in Tab
+    /// mode owns the zoom, so `pane.zoom` and Pane ▸ Zoom Pane are refused.
+    var refusesZoom: () -> String? = { nil }
 
     init(config: Config, activeSplitContainer: @escaping () -> SplitContainerView?) {
         self.config = config
@@ -265,20 +268,31 @@ class TerminalCoordinator {
         }
     }
 
+    enum ZoomResult: Equatable {
+        /// Whether the container is zoomed afterward.
+        case zoomed(Bool)
+        /// The pane isn't in the active container.
+        case notFound
+        /// The layout does not allow zoom now.
+        case refused(String)
+    }
+
     /// tmux-style zoom of a pane in the active container. `mode`: on|off|toggle.
-    /// Returns whether the container is zoomed afterward, or nil if the pane
-    /// isn't in the active container. Must be called on the main thread.
-    func zoomPane(targetStationId: String?, mode: String) -> Bool? {
-        guard let container = activeSplitContainer(), let tree = container.tree else { return nil }
+    /// Must be called on the main thread.
+    func zoomPane(targetStationId: String?, mode: String) -> ZoomResult {
+        guard let container = activeSplitContainer(), let tree = container.tree else { return .notFound }
         let leafId: String
         if let sid = targetStationId {
-            guard let leaf = tree.allLeaves.first(where: { $0.stationId == sid }) else { return nil }
+            guard let leaf = tree.allLeaves.first(where: { $0.stationId == sid }) else { return .notFound }
             leafId = leaf.id
         } else {
             leafId = tree.focusedId
         }
+        if let reason = refusesZoom() {
+            return .refused(reason)
+        }
         let on: Bool? = mode == "on" ? true : (mode == "off" ? false : nil)
-        return container.setZoom(leafId: leafId, on: on)
+        return .zoomed(container.setZoom(leafId: leafId, on: on))
     }
 
     // MARK: - Layout export / apply (declarative templates)
@@ -292,11 +306,6 @@ class TerminalCoordinator {
 
     private static func nodeToLayout(_ node: SplitNode) -> LayoutNode {
         switch node {
-        // The document pane is no part of a layout template.
-        case .split(_, _, _, .document, let other), .split(_, _, _, let other, .document):
-            return nodeToLayout(other)
-        case .document:
-            return .pane(label: "", command: nil, agent: nil, cwd: nil)
         case let .leaf(_, stationId, paneSessionKey):
             let agent = Fleet.shared.pane(for: stationId)?.agentType
             let named = (agent != nil && agent != .unknown) ? agent!.rawValue : nil
@@ -591,9 +600,7 @@ class TerminalCoordinator {
     func moveFocus(_ axis: SplitAxis, positive: Bool) {
         guard let container = activeSplitContainer() else { return }
         if let newFocusId = container.focusLeaf(direction: axis, positive: positive) {
-            if container.tree?.documentId == newFocusId {
-                container.documentView?.focusContent()
-            } else if let tree = container.tree,
+            if let tree = container.tree,
                let leaf = tree.root.findLeaf(id: newFocusId),
                let station = StationRegistry.shared.station(forId: leaf.stationId),
                let view = station.view {

@@ -23,9 +23,17 @@ enum CompactMode {
         compactActive || userSidebarCollapsed
     }
 
-    /// Pane tab strip: compact only, with 2+ panes (the document pane counts).
-    static func shouldShowPaneTabs(compactActive: Bool, paneCount: Int) -> Bool {
-        compactActive && paneCount > 1
+    /// Pane tab strip: in compact, or while the Browser is shown (the Terminal
+    /// column's Tab mode), with 2+ panes.
+    static func shouldShowPaneTabs(compactActive: Bool, browserVisible: Bool = false,
+                                   paneCount: Int) -> Bool {
+        (compactActive || browserVisible) && paneCount > 1
+    }
+
+    /// Which strip the terminal header carries for that presentation.
+    static func headerStripMode(compactActive: Bool, showsPaneTabs: Bool) -> HeaderStripMode {
+        guard showsPaneTabs else { return .none }
+        return compactActive ? .terminalOnly : .paneTabsKeepingShare
     }
 }
 
@@ -34,4 +42,8 @@ enum HeaderStripMode: Equatable {
     case none
     /// Compact: the pane tab strip, full header width.
     case terminalOnly
+    /// Browser shown in a wide window: the pane tab strip after the share
+    /// button, which stays — there is room for it, and the focused pane is on
+    /// screen to be shared.
+    case paneTabsKeepingShare
 }

@@ -58,11 +58,16 @@ final class TerminalHeaderView: NSView {
     private var stripConstraints: [NSLayoutConstraint] = []
     private var stripLeadingCollapsed: NSLayoutConstraint?
     private var stripLeadingExpanded: NSLayoutConstraint?
+    private var stripLeadingAfterShare: NSLayoutConstraint?
 
     private var isCollapsed = false
     /// Bumped per collapse animation so a superseded one's completion is a no-op.
     private var collapseGeneration = 0
     private var collapsedConstraints: [NSLayoutConstraint] = []
+    /// The trailing control's distance from the edge, one per collapse state.
+    /// Widened while the window's Browser toggle sits over this header's corner.
+    private var forkTrailingExpanded: NSLayoutConstraint!
+    private var expandTrailingCollapsed: NSLayoutConstraint!
     private var expandedConstraints: [NSLayoutConstraint] = []
     private var colorSchemeObserver: NSObjectProtocol?
 
@@ -139,7 +144,7 @@ final class TerminalHeaderView: NSView {
     private func applyMemoryText() {
         // Collapsed puts traffic lights, icons and the title on this row already;
         // there is no leading space left to hold a number steady.
-        guard !isCollapsed, let bytes = firstMateMode ? firstMateMemoryBytes : paneMemoryBytes, bytes > 0 else {
+        guard !isCollapsed, !hasHoistedStrips, let bytes = firstMateMode ? firstMateMemoryBytes : paneMemoryBytes, bytes > 0 else {
             memoryLabel.isHidden = true
             return
         }
@@ -154,6 +159,13 @@ final class TerminalHeaderView: NSView {
         guard isCollapsed != collapsed else { return }
         isCollapsed = collapsed
         applyCollapsedState(animated: animated)
+    }
+
+    /// Extra room kept clear at the trailing edge (the Browser toggle's, while
+    /// this header is the rightmost one).
+    func setTrailingReserve(_ reserve: CGFloat) {
+        forkTrailingExpanded.constant = -8 - reserve
+        expandTrailingCollapsed.constant = -8 - reserve
     }
 
     func setActivePane(_ pane: ChromeLeftPane?) {
@@ -240,6 +252,9 @@ final class TerminalHeaderView: NSView {
         configureShareButton()
         addSubview(shareButton)
 
+        forkTrailingExpanded = forkButton.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8)
+        expandTrailingCollapsed = expandButton.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8)
+
         // Expanded: true horizontal center in the terminal column. Share, then
         // the memory readout, sit at the leading edge and the title's
         // minimum-leading clears them, so a long title is truncated rather than
@@ -255,7 +270,7 @@ final class TerminalHeaderView: NSView {
             titleLabel.centerYAnchor.constraint(equalTo: centerYAnchor),
             titleLabel.leadingAnchor.constraint(greaterThanOrEqualTo: memoryLabel.trailingAnchor, constant: 8),
             titleLabel.trailingAnchor.constraint(lessThanOrEqualTo: forkedBadge.leadingAnchor, constant: -8),
-            forkButton.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
+            forkTrailingExpanded,
         ]
 
         collapsedConstraints = [
@@ -276,7 +291,7 @@ final class TerminalHeaderView: NSView {
 
             forkButton.trailingAnchor.constraint(equalTo: expandButton.leadingAnchor, constant: -4),
 
-            expandButton.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
+            expandTrailingCollapsed,
             expandButton.centerYAnchor.constraint(equalTo: centerYAnchor),
         ]
 
@@ -297,6 +312,8 @@ final class TerminalHeaderView: NSView {
             equalTo: collapsedLeadingStack.trailingAnchor, constant: 10)
         stripLeadingExpanded = paneStrip.leadingAnchor.constraint(
             equalTo: leadingAnchor, constant: 12)
+        stripLeadingAfterShare = paneStrip.leadingAnchor.constraint(
+            equalTo: shareButton.trailingAnchor, constant: 8)
 
         stripConstraints = [
             paneStrip.centerYAnchor.constraint(equalTo: centerYAnchor),
@@ -333,7 +350,7 @@ final class TerminalHeaderView: NSView {
     /// stays in the constraint graph either way; hiding it is enough because
     /// those rows deactivate the expanded anchors or cover them with strips.
     private func applyShareVisibility() {
-        shareButton.isHidden = isCollapsed || hasHoistedStrips || firstMateMode
+        shareButton.isHidden = isCollapsed || stripMode == .terminalOnly || firstMateMode
     }
 
     @objc private func shareClicked() {
@@ -395,8 +412,7 @@ final class TerminalHeaderView: NSView {
     }
 
     private func applyCollapsedState(animated: Bool = false) {
-        stripLeadingCollapsed?.isActive = isCollapsed
-        stripLeadingExpanded?.isActive = !isCollapsed
+        applyStripLeading()
         applyMemoryText()
         if isCollapsed {
             NSLayoutConstraint.deactivate(expandedConstraints)
@@ -551,7 +567,26 @@ final class TerminalHeaderView: NSView {
         guard mode != stripMode else { return }
         stripMode = mode
         paneStrip.isHidden = mode == .none
+        applyStripLeading()
+        applyMemoryText()
         applyTitleText()
+    }
+
+    /// Collapsed: after the leading icons. Expanded: at the edge, or after the
+    /// share button when it stays. Deactivate before activating — two leading
+    /// anchors live at once would fight.
+    private func applyStripLeading() {
+        let afterShare = !isCollapsed && stripMode == .paneTabsKeepingShare
+        stripLeadingCollapsed?.isActive = false
+        stripLeadingExpanded?.isActive = false
+        stripLeadingAfterShare?.isActive = false
+        if isCollapsed {
+            stripLeadingCollapsed?.isActive = true
+        } else if afterShare {
+            stripLeadingAfterShare?.isActive = true
+        } else {
+            stripLeadingExpanded?.isActive = true
+        }
     }
 
     private var hasHoistedStrips: Bool {
@@ -589,6 +624,9 @@ final class TerminalHeaderView: NSView {
     var titleLineBreakModeForTesting: NSLineBreakMode { titleLabel.lineBreakMode }
     var titleToolTipForTesting: String? { titleLabel.toolTip }
     var isTitleHiddenForTesting: Bool { titleLabel.isHidden }
+    var shareButtonIsVisibleForTesting: Bool { !shareButton.isHidden }
+    var paneStripFrameForTesting: NSRect { paneStrip.frame }
+    var shareButtonFrameForTesting: NSRect { shareButton.frame }
 
     @objc private func expandClicked() {
         delegate?.chromeDidToggleSidebar()

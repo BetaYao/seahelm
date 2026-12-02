@@ -185,6 +185,10 @@ impl Workspace {
     }
 
     pub(super) fn toggle_zoom(&mut self, cx: &mut Context<Self>) {
+        // Beside the Browser the panes are tabs already: zoom is refused.
+        if self.browser_docked() {
+            return;
+        }
         let Some(id) = self.selected.clone() else { return };
         let Some(panes) = self.panes.get(&id) else { return };
         let focused = panes.tree.focused;
