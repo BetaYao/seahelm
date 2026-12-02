@@ -1,4 +1,4 @@
-import Foundation
+import AppKit
 
 /// Bridges the control API to seahelm's live state: Fleet for pane inventory
 /// and StationRegistry for terminal reads.
@@ -17,6 +17,10 @@ final class SeahelmControlDataSource: ControlDataSource {
     /// `app.update`: (install, done) on the main thread; `UpdateCoordinator.runUnattended`.
     /// Static, so the window's updater can plug in whenever it is set up.
     static var updateHandler: ((Bool, @escaping (UpdateRunOutcome) -> Void) -> Void)?
+    /// `canvas.open`: show a canvas file in the Browser of the worktree it is
+    /// in (main thread), answering that worktree, nil when no worktree the
+    /// window shows holds it. Set by the window.
+    static var canvasOpenHandler: ((String) -> String?)?
     /// Close a pane by station id (main thread). Returns whether it was closed.
     var closeHandler: ((String) -> Bool)?
     /// (stationId, worktreePath) -> moved. Re-files a live pane under another
@@ -290,6 +294,89 @@ final class SeahelmControlDataSource: ControlDataSource {
         case .busy: return .failure(.busy)
         case .failed(let why): return .failure(.failed(why))
         }
+    }
+
+    // MARK: Canvas
+
+    func canvasOpen(path: String) -> Result<[String: Any], ControlCanvasError> {
+        onMain(timeout: 10) { done in
+            guard let open = Self.canvasOpenHandler else { return done(.failure(.unavailable)) }
+            if !FileManager.default.fileExists(atPath: path) {
+                do {
+                    try FileManager.default.createDirectory(
+                        atPath: (path as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
+                    try CanvasFile.emptyScene.write(toFile: path, atomically: true, encoding: .utf8)
+                } catch {
+                    return done(.failure(.failed("cannot create \(path): \(error.localizedDescription)")))
+                }
+            }
+            guard let worktree = open(path) else { return done(.failure(.notInWorktree(path))) }
+            done(.success(["opened": true, "path": path, "worktree_path": worktree]))
+        }
+    }
+
+    func canvasAdd(path: String, input: CanvasRenderer.Input, open: Bool, timeout: TimeInterval)
+        -> Result<[String: Any], ControlCanvasError> {
+        let added: Result<[String: Any], ControlCanvasError> = onMain(timeout: timeout) { done in
+            CanvasRenderer.shared.add(input, to: path) { result in
+                done(result.map { ["added": $0, "path": path] }.mapError { .failed($0.message) })
+            }
+        }
+        guard open, case .success(var reply) = added else { return added }
+        switch canvasOpen(path: path) {
+        case .success(let opened): reply["worktree_path"] = opened["worktree_path"]; reply["opened"] = true
+        case .failure(let e): reply["opened"] = false; reply["open_error"] = e.message
+        }
+        return .success(reply)
+    }
+
+    func canvasPNG(path: String, out: String, scale: Double, dark: Bool, timeout: TimeInterval)
+        -> Result<[String: Any], ControlCanvasError> {
+        onMain(timeout: timeout) { done in
+            CanvasRenderer.shared.png(of: path, scale: scale, dark: dark) { result in
+                switch result {
+                case .failure(let f):
+                    done(.failure(.failed(f.message)))
+                case .success(let data):
+                    do {
+                        try FileManager.default.createDirectory(
+                            atPath: (out as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
+                        try data.write(to: URL(fileURLWithPath: out), options: .atomic)
+                    } catch {
+                        return done(.failure(.failed("cannot write \(out): \(error.localizedDescription)")))
+                    }
+                    var reply: [String: Any] = ["path": out, "bytes": data.count]
+                    if let rep = NSBitmapImageRep(data: data) {
+                        reply["width"] = rep.pixelsWide
+                        reply["height"] = rep.pixelsHigh
+                    }
+                    done(.success(reply))
+                }
+            }
+        }
+    }
+
+    /// Run `work` on the main thread and wait for its one answer.
+    private func onMain<T>(timeout: TimeInterval,
+                           _ work: @escaping (@escaping (Result<T, ControlCanvasError>) -> Void) -> Void)
+        -> Result<T, ControlCanvasError> {
+        guard !Thread.isMainThread else { return .failure(.unavailable) }
+        let done = DispatchSemaphore(value: 0)
+        let lock = NSLock()
+        var outcome: Result<T, ControlCanvasError>?
+        DispatchQueue.main.async {
+            work { result in
+                lock.lock()
+                defer { lock.unlock() }
+                guard outcome == nil else { return }
+                outcome = result
+                done.signal()
+            }
+        }
+        guard done.wait(timeout: .now() + timeout) == .success else { return .failure(.timedOut) }
+        lock.lock()
+        defer { lock.unlock() }
+        return outcome ?? .failure(.unavailable)
     }
 
     func messageSnapshot(paneId: String?) -> [[String: Any]] {

@@ -28,13 +28,34 @@ final class EditTabStripView: NSView {
     private var selectedId: String?
     private var scrollTrailingToEdge: NSLayoutConstraint?
     private var scrollTrailingToOverflow: NSLayoutConstraint?
+    private var colorSchemeObserver: NSObjectProtocol?
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         setup()
+        // The chrome colours move when Ghostty's palette does, which lands
+        // after the appearance change: an appearance change alone would leave
+        // the strip in the old theme.
+        colorSchemeObserver = NotificationCenter.default.addObserver(
+            forName: .ghosttyColorSchemeDidChange, object: nil, queue: .main
+        ) { [weak self] _ in
+            self?.refreshColors()
+        }
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
+
+    deinit {
+        colorSchemeObserver.map(NotificationCenter.default.removeObserver)
+    }
+
+    /// Repaint in the current chrome colours: the strip, its overflow button
+    /// and every tab.
+    func refreshColors() {
+        refreshBackground()
+        refreshOverflowAppearance()
+        for case let tab as TabButton in stack.arrangedSubviews { tab.refreshAppearance() }
+    }
 
     private func setup() {
         wantsLayer = true
@@ -404,7 +425,7 @@ private final class TabButton: NSView {
         refreshAppearance()
     }
 
-    private func refreshAppearance() {
+    func refreshAppearance() {
         let fg = GhosttyBridge.shared.terminalChromeForeground
         if isSelectedTab {
             layer?.backgroundColor = fg.withAlphaComponent(0.16).cgColor

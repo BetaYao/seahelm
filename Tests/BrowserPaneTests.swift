@@ -100,19 +100,76 @@ final class BrowserPaneTests: XCTestCase {
         XCTAssertEqual(pane.recent.count, 2, "one page, one recent entry")
     }
 
-    func testABlankTabIsAWebTabWithNoPage() {
+    func testANewTabIsTheStartPage() {
         let pane = BrowserPaneView()
-        pane.openBlankWebTab()
+        pane.openNewTab()
         let key = try! XCTUnwrap(pane.activeKey)
-        XCTAssertTrue(key.hasPrefix("web:"))
+        XCTAssertTrue(key.hasPrefix("start:"))
         XCTAssertEqual(pane.title, "New Tab")
-        let web = try! XCTUnwrap(pane.contentForTesting(key) as? BrowserWebView)
-        XCTAssertTrue(web.isBlank)
-        XCTAssertTrue(web.blankShownForTesting)
-        XCTAssertTrue(pane.recent.isEmpty, "a blank tab is nothing to reopen")
+        XCTAssertTrue(pane.contentForTesting(key) is BrowserEmptyView, "the same page as no tab at all")
+        XCTAssertTrue(pane.recent.isEmpty, "a new tab is nothing to reopen")
 
-        pane.openBlankWebTab()
+        pane.openNewTab()
         XCTAssertEqual(pane.itemsForTesting.count, 2, "each + is a tab of its own")
+    }
+
+    func testAnAddressTypedInANewTabTakesItsPlace() throws {
+        let pane = BrowserPaneView()
+        pane.open(a); pane.open(b)
+        pane.select(a.key)
+        pane.openNewTab()
+        let page = try XCTUnwrap(pane.contentForTesting(XCTUnwrap(pane.activeKey)) as? BrowserEmptyView)
+        page.onSubmitAddress?("localhost:5173")
+        XCTAssertEqual(pane.itemsForTesting.count, 3, "no tab left over")
+        XCTAssertEqual(pane.itemsForTesting[1].webURL?.absoluteString, "http://localhost:5173", "where the new tab was")
+        XCTAssertEqual(pane.activeItemForTesting, pane.itemsForTesting[1])
+    }
+
+    func testARecentItemPickedInANewTabTakesItsPlaceOrIsSelected() throws {
+        let pane = BrowserPaneView()
+        pane.open(a); pane.open(b)
+        pane.close(a.key)
+        pane.openNewTab()
+        var page = try XCTUnwrap(pane.contentForTesting(XCTUnwrap(pane.activeKey)) as? BrowserEmptyView)
+        page.onPick?(a.key)
+        XCTAssertEqual(pane.itemsForTesting, [b, a])
+
+        pane.openNewTab()
+        page = try XCTUnwrap(pane.contentForTesting(XCTUnwrap(pane.activeKey)) as? BrowserEmptyView)
+        page.onPick?(b.key)
+        XCTAssertEqual(pane.itemsForTesting, [b, a], "an open item is selected, the new tab goes")
+        XCTAssertEqual(pane.activeItemForTesting, b)
+    }
+
+    func testNewCanvasMakesAFileAtTheTopOfTheWorktreeInTheNewTabsPlace() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("wt-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let pane = BrowserPaneView()
+        pane.worktreePath = dir.path
+        pane.openNewTab()
+        let page = try XCTUnwrap(pane.contentForTesting(XCTUnwrap(pane.activeKey)) as? BrowserEmptyView)
+        page.clickNewCanvasForTesting()
+
+        let path = dir.appendingPathComponent("untitled.excalidraw").path
+        XCTAssertEqual(pane.itemsForTesting, [.file(path: path)])
+        XCTAssertEqual(try String(contentsOfFile: path, encoding: .utf8), CanvasFile.emptyScene)
+
+        pane.newCanvas(replacing: nil)
+        XCTAssertEqual(pane.activeItemForTesting, .file(path: dir.appendingPathComponent("untitled-2.excalidraw").path),
+                       "never over an existing file")
+    }
+
+    func testNoWorktreeNoCanvas() {
+        let pane = BrowserPaneView()
+        XCTAssertNil(pane.newCanvas(replacing: nil))
+        XCTAssertTrue(pane.isEmpty)
+    }
+
+    func testRecentItemsAreMarkedByKind() {
+        XCTAssertEqual(BrowserPaneView.Item.file(path: "/w/a.excalidraw").symbol, "scribble.variable")
+        XCTAssertEqual(BrowserPaneView.Item.file(path: "/w/a.swift").symbol, "doc.text")
+        XCTAssertEqual(BrowserPaneView.Item.web(URL(string: "http://localhost")!).symbol, "globe")
     }
 
     func testTypingAnAddressOnTheEmptyPageOpensAWebTab() {

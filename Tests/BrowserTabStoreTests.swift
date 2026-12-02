@@ -89,7 +89,7 @@ final class BrowserTabStoreTests: XCTestCase {
         let a = BrowserPaneView.Item.file(path: "/w/a")
         let b = BrowserPaneView.Item.change(worktreePath: "/w", path: "b")
         pane.open(a)
-        pane.openBlankWebTab()
+        pane.openNewTab()
         pane.open(b)
         let state = pane.persistedState
         XCTAssertEqual(state.tabs.compactMap(\.item), [a, b])

@@ -104,7 +104,14 @@ It sits on seahelm's dark surface and plain elements are already styled: set no 
 use the variables --sh-fg, --sh-muted, --sh-accent, --sh-panel, --sh-border if you need them, class `card` for a \
 panel and `button.primary` for the main action. \
 Update it with `seahelm card update <id> --state JSON`, end it with `seahelm card close <id>`. An action \
-on a page is not approval to delete, send, merge or pay: ask in the conversation for those.";
+on a page is not approval to delete, send, merge or pay: ask in the conversation for those.\n\n\
+When a diagram would explain better than prose (architecture, a flow, a plan to sketch together), draw it on \
+a canvas: an `.excalidraw` file in the worktree, which the user sees and edits in seahelm's Browser. \
+`seahelm canvas add <file> --mermaid -` (Mermaid on stdin; flowcharts convert best) or `--elements -` (an \
+array of Excalidraw element skeletons, e.g. `{\"type\":\"rectangle\",\"x\":0,\"y\":0,\"label\":{\"text\":\"API\"}}`, \
+arrows bound by `start`/`end` `{\"id\":…}`) adds below what is there, `--open` shows it; \
+`seahelm canvas text <file>` outlines what is on it and `seahelm canvas png <file>` draws it to a PNG you \
+can look at, for what the user drew.";
 
 /// What a SessionStart hook prints so `source`'s agent reads [`GUIDANCE`]:
 /// each agent's own shape for added context. None for agents that take no

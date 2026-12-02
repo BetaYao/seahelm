@@ -378,6 +378,12 @@ class MainWindowController: NSWindowController {
             guard let self else { done(.unavailable); return }
             self.updateCoordinator.runUnattended(install: install, done: done)
         }
+        SeahelmControlDataSource.canvasOpenHandler = { [weak self] path in
+            guard let self, let dashboard = self.tabCoordinator.dashboardVC else { return nil }
+            guard let opened = dashboard.openForAgent(.file(path: path)) else { return nil }
+            if opened.onScreen { self.showBrowser() }
+            return opened.worktree
+        }
         normalizeBackendAvailabilityIfNeeded()
         tabCoordinator.loadWorkspaces()
 

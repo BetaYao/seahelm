@@ -1,0 +1,21 @@
+{
+  "name": "seahelm-canvas",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "description": "The Excalidraw page the macOS app's Browser shows for .excalidraw files. `npm run build` writes Resources/canvas, which is committed so an app build needs no node.",
+  "scripts": {
+    "build": "vite build && node scripts/copy-fonts.mjs && node scripts/collect-licenses.mjs",
+    "dev": "vite"
+  },
+  "dependencies": {
+    "@excalidraw/excalidraw": "0.18.1",
+    "@excalidraw/mermaid-to-excalidraw": "2.2.2",
+    "react": "18.3.1",
+    "react-dom": "18.3.1"
+  },
+  "devDependencies": {
+    "@vitejs/plugin-react": "6.3.0",
+    "vite": "8.4.0"
+  }
+}

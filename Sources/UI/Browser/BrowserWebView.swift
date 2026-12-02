@@ -6,28 +6,23 @@ import WebKit
 /// persistent data store, so a sign-in on a dev server holds across tabs and
 /// relaunches. A link in the page navigates this tab, `target=_blank` and
 /// `window.open` included; a link to something that is not a web page
-/// (mailto:, an app scheme) goes to the system.
-///
-/// Blank (no URL yet) it shows the worktree's recently opened items under the
-/// address bar, which takes the keyboard.
+/// (mailto:, an app scheme) goes to the system. A new tab is the Browser's
+/// start page, not a page-less web tab: a web tab always has an address.
 final class BrowserWebView: NSView, WKNavigationDelegate, WKUIDelegate, NSTextFieldDelegate {
 
     /// The page's title or address changed: the tab redraws.
     var onChange: (() -> Void)?
-    /// A recent item was picked on the blank page: its key.
-    var onPickRecent: ((String) -> Void)?
 
     let webView: WKWebView
     let addressField = NSTextField()
     private let backButton = NSButton()
     private let forwardButton = NSButton()
     private let reloadButton = NSButton()
-    private let blankView = BrowserEmptyView(title: nil, showsAddress: false)
     private var observations: [NSKeyValueObservation] = []
     /// On screen is our page saying `currentURL` failed to load, not the page.
     private var showingError = false
 
-    /// What the tab shows (or is loading), nil while blank.
+    /// What the tab shows (or is loading).
     private(set) var currentURL: URL?
 
     var pageTitle: String? {
@@ -71,13 +66,9 @@ final class BrowserWebView: NSView, WKNavigationDelegate, WKUIDelegate, NSTextFi
         separator.boxType = .separator
         separator.translatesAutoresizingMaskIntoConstraints = false
 
-        blankView.translatesAutoresizingMaskIntoConstraints = false
-        blankView.onPick = { [weak self] key in self?.onPickRecent?(key) }
-
         addSubview(bar)
         addSubview(separator)
         addSubview(webView)
-        addSubview(blankView)
         NSLayoutConstraint.activate([
             bar.topAnchor.constraint(equalTo: topAnchor),
             bar.leadingAnchor.constraint(equalTo: leadingAnchor),
@@ -90,10 +81,6 @@ final class BrowserWebView: NSView, WKNavigationDelegate, WKUIDelegate, NSTextFi
             webView.leadingAnchor.constraint(equalTo: leadingAnchor),
             webView.trailingAnchor.constraint(equalTo: trailingAnchor),
             webView.bottomAnchor.constraint(equalTo: bottomAnchor),
-            blankView.topAnchor.constraint(equalTo: separator.bottomAnchor),
-            blankView.leadingAnchor.constraint(equalTo: leadingAnchor),
-            blankView.trailingAnchor.constraint(equalTo: trailingAnchor),
-            blankView.bottomAnchor.constraint(equalTo: bottomAnchor),
         ])
 
         observations = [
@@ -108,7 +95,7 @@ final class BrowserWebView: NSView, WKNavigationDelegate, WKUIDelegate, NSTextFi
             webView.observe(\.isLoading) { [weak self] _, _ in self?.refreshButtons() },
         ]
 
-        if let url { load(url) } else { refreshBlank() }
+        if let url { load(url) }
         refreshButtons()
     }
 
@@ -130,10 +117,6 @@ final class BrowserWebView: NSView, WKNavigationDelegate, WKUIDelegate, NSTextFi
             webView.load(URLRequest(url: url))
         }
         changed()
-    }
-
-    func setRecent(_ items: [(key: String, title: String)]) {
-        blankView.setRecent(items)
     }
 
     var isBlank: Bool { currentURL == nil }
@@ -172,7 +155,6 @@ final class BrowserWebView: NSView, WKNavigationDelegate, WKUIDelegate, NSTextFi
         }
     }
 
-    var blankShownForTesting: Bool { !blankView.isHidden }
     func submitAddressForTesting(_ text: String) { submit(text) }
 
     // MARK: Address bar
@@ -288,13 +270,7 @@ final class BrowserWebView: NSView, WKNavigationDelegate, WKUIDelegate, NSTextFi
         if addressField.currentEditor() == nil {
             addressField.stringValue = currentURL?.absoluteString ?? ""
         }
-        refreshBlank()
         refreshButtons()
         onChange?()
-    }
-
-    private func refreshBlank() {
-        blankView.isHidden = !isBlank
-        webView.isHidden = isBlank
     }
 }

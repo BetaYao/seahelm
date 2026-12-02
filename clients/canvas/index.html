@@ -1,0 +1,17 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta http-equiv="Content-Security-Policy"
+          content="default-src 'self' seahelm-canvas:; img-src 'self' seahelm-canvas: data: blob:; font-src 'self' seahelm-canvas: data:; style-src 'self' seahelm-canvas: 'unsafe-inline'; script-src 'self' seahelm-canvas: 'unsafe-eval'; worker-src 'self' seahelm-canvas: blob:; connect-src 'self' seahelm-canvas: data: blob:" />
+    <title>Canvas</title>
+    <style>
+      html, body, #root { margin: 0; height: 100%; overflow: hidden; }
+    </style>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="./src/main.jsx"></script>
+  </body>
+</html>

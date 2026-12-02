@@ -43,6 +43,9 @@ struct BrowserTabRecord: Codable, Equatable {
             self.init(kind: "prs", owner: owner, repo: repo)
         case .pullRequest(let owner, let repo, let number):
             self.init(kind: "pr", owner: owner, repo: repo, number: number)
+        case .start:
+            // Never written (`persistedState` leaves start pages out); reads as nothing.
+            self.init(kind: "start")
         }
     }
 

@@ -156,6 +156,39 @@ protocol ControlDataSource: AnyObject {
     /// and relaunch, unattended. Blocks until the outcome is known — never
     /// call it on the main thread.
     func runUpdate(install: Bool, timeout: TimeInterval) -> Result<[String: Any], ControlUpdateError>
+    /// `seahelm canvas`: show a canvas file in its worktree's Browser, add
+    /// Mermaid or element skeletons to one, draw one as a PNG. Block —
+    /// never call them on the main thread.
+    func canvasOpen(path: String) -> Result<[String: Any], ControlCanvasError>
+    func canvasAdd(path: String, input: CanvasRenderer.Input, open: Bool, timeout: TimeInterval)
+        -> Result<[String: Any], ControlCanvasError>
+    func canvasPNG(path: String, out: String, scale: Double, dark: Bool, timeout: TimeInterval)
+        -> Result<[String: Any], ControlCanvasError>
+}
+
+/// Why a `canvas.*` call did nothing.
+enum ControlCanvasError: Error, Equatable {
+    case unavailable
+    case notInWorktree(String)
+    case failed(String)
+    case timedOut
+
+    var code: Int {
+        switch self {
+        case .unavailable, .notInWorktree: return ControlError.notFound
+        case .failed: return ControlError.invalidRequest
+        case .timedOut: return ControlError.timedOut
+        }
+    }
+
+    var message: String {
+        switch self {
+        case .unavailable: return "canvas unavailable"
+        case .notInWorktree(let path): return "\(path) is in no worktree this window shows"
+        case .failed(let why): return why
+        case .timedOut: return "the canvas did not answer in time"
+        }
+    }
 }
 
 /// Why `app.update` could not answer.
@@ -203,6 +236,11 @@ extension ControlDataSource {
         .failure(.unknownPane)
     }
     func notePresence(callerPaneId: String, targetPaneId: String, note: String?) {}
+    func canvasOpen(path: String) -> Result<[String: Any], ControlCanvasError> { .failure(.unavailable) }
+    func canvasAdd(path: String, input: CanvasRenderer.Input, open: Bool, timeout: TimeInterval)
+        -> Result<[String: Any], ControlCanvasError> { .failure(.unavailable) }
+    func canvasPNG(path: String, out: String, scale: Double, dark: Bool, timeout: TimeInterval)
+        -> Result<[String: Any], ControlCanvasError> { .failure(.unavailable) }
     func execInPane(paneId: String, command: String, timeout: TimeInterval) -> Result<[String: Any], PaneExecError> {
         .failure(.unavailable)
     }
@@ -326,6 +364,54 @@ final class ControlRouter {
             dataSource?.notePresence(callerPaneId: caller, targetPaneId: newPane, note: note)
         }
         return result
+    }
+
+    /// Mermaid source or skeleton JSON past this is refused.
+    static let maxCanvasInputBytes = 512 * 1024
+
+    private func canvas(method: String, params: [String: Any]) -> ControlResult {
+        guard let given = params["path"] as? String, given.hasPrefix("/") else {
+            return .error(code: ControlError.invalidParams, message: "path required (absolute)")
+        }
+        let path = (given as NSString).standardizingPath
+        guard CanvasFile.isCanvas(path) else {
+            return .error(code: ControlError.invalidParams, message: "path must name an .excalidraw file")
+        }
+        let wait = params["timeout_ms"] == nil ? 60 : timeout(from: params)
+        let result: Result<[String: Any], ControlCanvasError>?
+        switch method {
+        case "canvas.open":
+            result = dataSource?.canvasOpen(path: path)
+        case "canvas.add":
+            let input: CanvasRenderer.Input
+            if let mermaid = params["mermaid"] as? String {
+                guard mermaid.utf8.count <= Self.maxCanvasInputBytes else {
+                    return .error(code: ControlError.invalidParams, message: "mermaid source too large")
+                }
+                input = .mermaid(mermaid)
+            } else if let elements = params["elements"] as? [Any] {
+                let size = (try? JSONSerialization.data(withJSONObject: elements).count) ?? Int.max
+                guard size <= Self.maxCanvasInputBytes else {
+                    return .error(code: ControlError.invalidParams, message: "elements too large")
+                }
+                input = .elements(elements)
+            } else {
+                return .error(code: ControlError.invalidParams, message: "mermaid or elements required")
+            }
+            result = dataSource?.canvasAdd(path: path, input: input, open: params["open"] as? Bool ?? false,
+                                           timeout: wait)
+        default:
+            guard let out = params["out"] as? String, out.hasPrefix("/"), out.lowercased().hasSuffix(".png") else {
+                return .error(code: ControlError.invalidParams, message: "out required (an absolute .png path)")
+            }
+            let scale = min(max((params["scale"] as? Double) ?? 2, 0.5), 4)
+            result = dataSource?.canvasPNG(path: path, out: (out as NSString).standardizingPath, scale: scale,
+                                           dark: params["dark"] as? Bool ?? false, timeout: wait)
+        }
+        switch result ?? .failure(.unavailable) {
+        case .success(let reply): return .ok(reply)
+        case .failure(let e): return .error(code: e.code, message: e.message)
+        }
     }
 
     private func dispatch(method: String, params: [String: Any]) -> ControlResult {
@@ -603,6 +689,9 @@ final class ControlRouter {
 
         case "pane.wait_agent_status", "wait.agent_status":
             return waitAgentStatus(params: params)
+
+        case "canvas.open", "canvas.add", "canvas.png":
+            return canvas(method: method, params: params)
 
         default:
             return .error(code: ControlError.methodNotFound, message: "unknown method: \(method)")
