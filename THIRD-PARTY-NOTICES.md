@@ -23,6 +23,7 @@ Seahelm's own source is licensed separately under the MIT License; see [`LICENSE
 | [TextStory](https://github.com/ChimeHQ/TextStory) | 0.9.2 | BSD-3-Clause |
 | [TextFormation](https://github.com/ChimeHQ/TextFormation) | 0.9.0 | BSD-3-Clause |
 | [swift-collections](https://github.com/apple/swift-collections) | 1.6.0 | Apache-2.0 |
+| [Excalidraw](https://github.com/excalidraw/excalidraw) (the canvas page, `Contents/Resources/canvas`) and the npm packages it bundles | 0.18.1 | MIT; fonts SIL OFL 1.1 / MIT — each listed with its text in `Contents/Resources/canvas/licenses.txt` |
 
 Build-time only, not distributed: SwiftLintPlugin (lint phase), XcodeGen.
 
@@ -741,6 +742,37 @@ Apache License
     limitations under the License.
 
 
+
+### Excalidraw
+
+The canvas page also bundles React and Excalidraw's own dependencies (Mermaid,
+KaTeX, Cytoscape and others) and Excalidraw's fonts. `scripts/build-canvas.sh`
+writes every one of them, with the license text its package ships, to
+`Contents/Resources/canvas/licenses.txt`.
+
+```
+MIT License
+
+Copyright (c) 2020 Excalidraw
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
 
 ## Runtime Library Exception to the Apache 2.0 License: ##
 

@@ -156,6 +156,13 @@ targets:
           RES="${CODESIGNING_FOLDER_PATH}/Contents/Resources"
           rm -rf "${RES}/terminfo"
           cp -R "${RES}/ghostty/terminfo" "${RES}/terminfo"
+      # The Excalidraw page the Browser shows for .excalidraw files
+      # (clients/canvas, built by npm and cached per source hash).
+      - name: "Bundle canvas page"
+        basedOnDependencyAnalysis: false
+        script: |
+          set -euo pipefail
+          "${SRCROOT}/scripts/build-canvas.sh" "${CODESIGNING_FOLDER_PATH}/Contents/Resources/canvas"
       # seahelm-gateway serves this directory at `/`, same origin as `/ws`.
       # Copied by script rather than as a folder reference because devbroker/ is
       # a 17MB dev-only MQTT harness that has no business in the shipped bundle.

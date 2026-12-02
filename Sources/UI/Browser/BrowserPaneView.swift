@@ -261,6 +261,10 @@ final class BrowserPaneView: NSView {
             web.focus()
             return
         }
+        if let canvas = Self.find(CanvasView.self, in: content) {
+            canvas.focus()
+            return
+        }
         if let editor = Self.find(CodeEditorView.self, in: content) {
             editor.focusText()
             return
@@ -349,6 +353,7 @@ final class BrowserPaneView: NSView {
     /// is not held up by it.
     private func retire(_ view: NSView) {
         (view as? BrowserWebView)?.stop()
+        Self.find(CanvasView.self, in: view)?.flush()
         view.removeFromSuperview()
         DispatchQueue.main.async { _ = view }
     }
@@ -408,6 +413,9 @@ final class BrowserPaneView: NSView {
             return CenterOverlayView(content: DiffReviewView(worktreePath: worktreePath, selectedPath: path),
                                      embedded: true, onClose: onClose)
         case .file(let path):
+            if CanvasFile.isCanvas(path) {
+                return CenterOverlayView(content: CanvasView(path: path), embedded: true, onClose: onClose)
+            }
             if let media = MediaPreviewView.make(path: path) {
                 return CenterOverlayView(content: media, embedded: true, onClose: onClose)
             }

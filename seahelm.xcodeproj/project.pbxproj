@@ -23,6 +23,7 @@
 		07D61705F36F11CF9B8CF316 /* ProcessRunner.swift in Sources */ = {isa = PBXBuildFile; fileRef = CCA00190FE1317EED4BDFA0D /* ProcessRunner.swift */; };
 		0828C3010E294CFD37CFFE70 /* EventHubTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 911314F4B91E512511E3FC21 /* EventHubTests.swift */; };
 		085D40690A4B00AC13036C2D /* TerminalLinkOpener.swift in Sources */ = {isa = PBXBuildFile; fileRef = FF5F2FDB1192CD6A1E031DD1 /* TerminalLinkOpener.swift */; };
+		08D042EFE4CED9790C5EFFEB /* CanvasView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 25C75C29F21FB0E2D02360A2 /* CanvasView.swift */; };
 		0B0D0AC01DE8A435A7BF742D /* SessionLabel.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1F8F0872016D6CEB27B9039 /* SessionLabel.swift */; };
 		0B486DC8922CD428C8D48A90 /* CursorSessionTitleLookupTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 201D21B0CA40F70C2EDF3073 /* CursorSessionTitleLookupTests.swift */; };
 		0C553E03E27CDC10711D9EDD /* NewBranchDialog.swift in Sources */ = {isa = PBXBuildFile; fileRef = C1768F75790892B5D280CBC0 /* NewBranchDialog.swift */; };
@@ -194,6 +195,7 @@
 		73AD1B9CB4727CC7D40DB028 /* PaneInfo.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7C3D3984EB87D6ED65A3312A /* PaneInfo.swift */; };
 		73B16CF9CCB46AADB3214B8F /* WorktreeSidePanelViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0C2BF20167E8DC36DDF09077 /* WorktreeSidePanelViewController.swift */; };
 		73F49C74243F62BBA37A2D6B /* ChromeTitlebarRegionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 75EE0AFE306266CD4A4EE940 /* ChromeTitlebarRegionTests.swift */; };
+		74B6E75ABF2429D436B729DF /* CanvasViewTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 29BC2B4FD499A6048B848E78 /* CanvasViewTests.swift */; };
 		755733276437DE72C0E582EB /* PaneAwayIndicator.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9CBCE792D382F99F0D8104DE /* PaneAwayIndicator.swift */; };
 		756AC63650FCD59FB6D44243 /* JetBrainsMono-Medium.ttf in Resources */ = {isa = PBXBuildFile; fileRef = F5C834279572F6B0C73A94B6 /* JetBrainsMono-Medium.ttf */; };
 		75772A087B197B7F7050BC43 /* WorktreeShellActions.swift in Sources */ = {isa = PBXBuildFile; fileRef = E1FA2EB699654E9A701124D1 /* WorktreeShellActions.swift */; };
@@ -513,6 +515,7 @@
 		22DBAC51DE05D73135AD2889 /* WorktreeDiscoveryTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorktreeDiscoveryTests.swift; sourceTree = "<group>"; };
 		23B112FAA14CF6135A4F7202 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		24FA210B040689FDAD15DD71 /* UntrustedURL.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UntrustedURL.swift; sourceTree = "<group>"; };
+		25C75C29F21FB0E2D02360A2 /* CanvasView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CanvasView.swift; sourceTree = "<group>"; };
 		26B91DC57FC93DE36F017EA1 /* CoreLinkTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CoreLinkTests.swift; sourceTree = "<group>"; };
 		26EFCABEFB8EEA92A8B6FA13 /* ClaudeStatuslineBridgeInstaller.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClaudeStatuslineBridgeInstaller.swift; sourceTree = "<group>"; };
 		27117C2D2A6DF78BFACD7E05 /* Array+SafeIndex.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Array+SafeIndex.swift"; sourceTree = "<group>"; };
@@ -526,6 +529,7 @@
 		295944779C17E43F062F7829 /* MessageConfig.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MessageConfig.swift; sourceTree = "<group>"; };
 		29A07652F0DCD0488FA748B2 /* UpdateBanner.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UpdateBanner.swift; sourceTree = "<group>"; };
 		29A4C276F3BE94AAAFAB8D11 /* PaneExecTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PaneExecTests.swift; sourceTree = "<group>"; };
+		29BC2B4FD499A6048B848E78 /* CanvasViewTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CanvasViewTests.swift; sourceTree = "<group>"; };
 		2A6A5C9293E818E242111A82 /* MergedPRLookupTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MergedPRLookupTests.swift; sourceTree = "<group>"; };
 		2A7D0D0FB11B64D9267C857F /* MergedPRLookup.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MergedPRLookup.swift; sourceTree = "<group>"; };
 		2B92ECCC907FDC0093E3CE92 /* BrowserHeaderView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BrowserHeaderView.swift; sourceTree = "<group>"; };
@@ -1225,6 +1229,7 @@
 				DCF2E35E1F8E2C0A845D7A09 /* BrowserPaneView.swift */,
 				52B89AC66EEC4B9B79C85D59 /* BrowserTabStore.swift */,
 				161668D5E9A47453FAB4192A /* BrowserWebView.swift */,
+				25C75C29F21FB0E2D02360A2 /* CanvasView.swift */,
 			);
 			path = Browser;
 			sourceTree = "<group>";
@@ -1332,6 +1337,7 @@
 				A3C0B7840715EEDF0008D31E /* BrowserFitTests.swift */,
 				CEF325C9622172DB7CAAED1A /* BrowserPaneTests.swift */,
 				151525ACB5C1A44977C86E69 /* BrowserTabStoreTests.swift */,
+				29BC2B4FD499A6048B848E78 /* CanvasViewTests.swift */,
 				C9EA5F0F2FE9033AEA7CD980 /* CardDeckAnswerTests.swift */,
 				40D968BCC97595B18597F6F9 /* CardDetailsTests.swift */,
 				5E88C517CE4270179492479E /* ChoiceOptionParserTests.swift */,
@@ -1679,6 +1685,7 @@
 				21283461340CBF88A3E68FC9 /* Resources */,
 				B903EB00832368C62C8A20D8 /* Frameworks */,
 				05920B5863E0906DAF2B66D4 /* Mirror terminfo beside ghostty resources */,
+				18C1694AEE277CBB97203206 /* Bundle canvas page */,
 				A1B7C31390E40E55B8E529C7 /* Bundle seahelm-web client */,
 			);
 			buildRules = (
@@ -1830,6 +1837,25 @@
 			shellPath = /bin/sh;
 			shellScript = "set -euo pipefail\nRES=\"${CODESIGNING_FOLDER_PATH}/Contents/Resources\"\nrm -rf \"${RES}/terminfo\"\ncp -R \"${RES}/ghostty/terminfo\" \"${RES}/terminfo\"\n";
 		};
+		18C1694AEE277CBB97203206 /* Bundle canvas page */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputFileListPaths = (
+			);
+			inputPaths = (
+			);
+			name = "Bundle canvas page";
+			outputFileListPaths = (
+			);
+			outputPaths = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "set -euo pipefail\n\"${SRCROOT}/scripts/build-canvas.sh\" \"${CODESIGNING_FOLDER_PATH}/Contents/Resources/canvas\"\n";
+		};
 		A1B7C31390E40E55B8E529C7 /* Bundle seahelm-web client */ = {
 			isa = PBXShellScriptBuildPhase;
 			alwaysOutOfDate = 1;
@@ -1887,6 +1913,7 @@
 				32B29F0894290DDF02F252D8 /* BrowserFitTests.swift in Sources */,
 				0F5D30E75177DF0346BC4607 /* BrowserPaneTests.swift in Sources */,
 				BA4118C1CC12837B6C3FC95C /* BrowserTabStoreTests.swift in Sources */,
+				74B6E75ABF2429D436B729DF /* CanvasViewTests.swift in Sources */,
 				B523443E628DFECA7B11264A /* CardDeckAnswerTests.swift in Sources */,
 				238DD92F81ABD4F4AA91AC1F /* CardDetailsTests.swift in Sources */,
 				9F3608916964651FE502DAD3 /* ChoiceOptionParserTests.swift in Sources */,
@@ -2093,6 +2120,7 @@
 				BC3FA644467715BFA1CEE704 /* BrowserPaneView.swift in Sources */,
 				C3AFEC8E36635F3C83630BE4 /* BrowserTabStore.swift in Sources */,
 				2607C8338060D3AA11D84612 /* BrowserWebView.swift in Sources */,
+				08D042EFE4CED9790C5EFFEB /* CanvasView.swift in Sources */,
 				0EDB86A483663133BAAA622B /* Card.swift in Sources */,
 				7BDCC195CBE9B564845BB8D3 /* CenterOverlayView.swift in Sources */,
 				72EA963BA7948ECBF5DABF5C /* ChoiceOptionParser.swift in Sources */,

@@ -601,13 +601,9 @@ final class FileTreeOutlineController: NSObject, NSOutlineViewDataSource, NSOutl
 
         // The directory new items are created in: the clicked dir, the clicked
         // file's parent, or the tree root.
-        if node?.isDirectory ?? true {
-            menu.addItem(makeItem("New File", #selector(newFileAction)))
-            menu.addItem(makeItem("New Folder", #selector(newFolderAction)))
-        } else {
-            menu.addItem(makeItem("New File", #selector(newFileAction)))
-            menu.addItem(makeItem("New Folder", #selector(newFolderAction)))
-        }
+        menu.addItem(makeItem("New File", #selector(newFileAction)))
+        menu.addItem(makeItem("New Canvas", #selector(newCanvasAction)))
+        menu.addItem(makeItem("New Folder", #selector(newFolderAction)))
 
         if node != nil {
             menu.addItem(.separator())
@@ -651,6 +647,25 @@ final class FileTreeOutlineController: NSObject, NSOutlineViewDataSource, NSOutl
         do {
             try Data().write(to: dest)
             refreshDirectory(dir)
+        } catch {
+            presentError(error.localizedDescription)
+        }
+    }
+
+    /// An empty `.excalidraw` file, opened in the Browser as a canvas.
+    @objc private func newCanvasAction() {
+        guard let dir = targetDirectoryURL() else { return }
+        guard var name = promptForName(title: "New Canvas", placeholder: "untitled.excalidraw") else { return }
+        if !CanvasFile.isCanvas(name) { name += ".excalidraw" }
+        let dest = dir.appendingPathComponent(name)
+        if FileManager.default.fileExists(atPath: dest.path) {
+            presentError("“\(name)” already exists.")
+            return
+        }
+        do {
+            try CanvasFile.emptyScene.write(to: dest, atomically: true, encoding: .utf8)
+            refreshDirectory(dir)
+            onSelectFile?(dest.path)
         } catch {
             presentError(error.localizedDescription)
         }
