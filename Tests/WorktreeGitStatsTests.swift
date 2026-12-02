@@ -76,7 +76,129 @@ final class WorktreeGitStatsTests: XCTestCase {
         XCTAssertTrue(stats.isEmpty)
     }
 
+    // MARK: - committed work not yet in the base
+
+    /// A clean worktree whose branch has commits main lacks still has work to
+    /// put in a PR; the row used to read empty.
+    func testCommittedBranchWorkCounts() throws {
+        let repo = try makeRepo()
+        let wt = try addWorktree(repo, branch: "feat/x", from: "main")
+        try "1\n2\n3\n4\n".write(toFile: wt + "/new.txt", atomically: true, encoding: .utf8)
+        try "a\nc\n".write(toFile: wt + "/tracked.txt", atomically: true, encoding: .utf8)
+        commitAll(in: wt, message: "work")
+
+        let stats = WorktreeGitStatsProvider.stats(worktreePath: wt, recordedBase: "main")
+        XCTAssertEqual(stats.added, 4)
+        XCTAssertEqual(stats.removed, 1)
+    }
+
+    /// Committed and uncommitted work add up.
+    func testCommittedAndUncommittedAddUp() throws {
+        let repo = try makeRepo()
+        let wt = try addWorktree(repo, branch: "feat/x", from: "main")
+        try "1\n2\n".write(toFile: wt + "/committed.txt", atomically: true, encoding: .utf8)
+        commitAll(in: wt, message: "work")
+        try "3\n4\n5\n".write(toFile: wt + "/draft.txt", atomically: true, encoding: .utf8)
+
+        XCTAssertEqual(WorktreeGitStatsProvider.stats(worktreePath: wt, recordedBase: "main").added, 5)
+    }
+
+    /// Squash merged: main holds the same content without the branch's commit,
+    /// so nothing is outstanding.
+    func testSquashMergedWorkCountsNothing() throws {
+        let repo = try makeRepo()
+        let wt = try addWorktree(repo, branch: "feat/x", from: "main")
+        try "1\n2\n".write(toFile: wt + "/new.txt", atomically: true, encoding: .utf8)
+        commitAll(in: wt, message: "work")
+        try "1\n2\n".write(toFile: repo + "/new.txt", atomically: true, encoding: .utf8)
+        commitAll(in: repo, message: "squash feat/x")
+
+        XCTAssertTrue(WorktreeGitStatsProvider.stats(worktreePath: wt, recordedBase: "main").isEmpty)
+    }
+
+    /// A merged PR's head is the record of what went in: only later work counts.
+    func testWorkAfterAMergedPRHeadOnlyCounts() throws {
+        let repo = try makeRepo()
+        let wt = try addWorktree(repo, branch: "feat/x", from: "main")
+        try "1\n2\n".write(toFile: wt + "/merged.txt", atomically: true, encoding: .utf8)
+        commitAll(in: wt, message: "merged work")
+        let head = gitOutput(["rev-parse", "HEAD"], in: wt)
+        try "3\n".write(toFile: wt + "/later.txt", atomically: true, encoding: .utf8)
+        commitAll(in: wt, message: "later work")
+
+        let stats = WorktreeGitStatsProvider.stats(
+            worktreePath: wt, recordedBase: "main",
+            mergedPRs: { _, _, _ in [MergedPRHead(number: 1, headSHA: head)] })
+        XCTAssertEqual(stats.added, 1)
+    }
+
+    /// The root checkout has not pulled: local main is behind origin/main and
+    /// the branch was cut from origin/main. Others' merged work is not its own.
+    func testStaleLocalMainIsNotTheBase() throws {
+        let repo = try makeRepo()
+        let oldMain = gitOutput(["rev-parse", "main"], in: repo)
+        try "x\ny\nz\n".write(toFile: repo + "/others.txt", atomically: true, encoding: .utf8)
+        commitAll(in: repo, message: "someone else's merged PR")
+        runGit(["update-ref", "refs/remotes/origin/main", "main"], in: repo)
+        let wt = try addWorktree(repo, branch: "feat/x", from: "origin/main")
+        try "1\n".write(toFile: wt + "/mine.txt", atomically: true, encoding: .utf8)
+        commitAll(in: wt, message: "my work")
+        runGit(["update-ref", "refs/heads/main", oldMain], in: repo)
+
+        XCTAssertEqual(GitDiff.freshestTrunk("main", worktreePath: wt), "origin/main")
+        XCTAssertEqual(WorktreeGitStatsProvider.stats(worktreePath: wt, recordedBase: "main").added, 1)
+    }
+
+    /// Local main strictly ahead of origin (unpushed trunk commits) is the base.
+    func testLocalMainAheadOfOriginIsTheBase() throws {
+        let repo = try makeRepo()
+        runGit(["update-ref", "refs/remotes/origin/main", "main"], in: repo)
+        try "x\n".write(toFile: repo + "/unpushed.txt", atomically: true, encoding: .utf8)
+        commitAll(in: repo, message: "unpushed")
+
+        XCTAssertEqual(GitDiff.freshestTrunk("main", worktreePath: repo), "main")
+    }
+
+    func testDivergedTrunkPrefersOrigin() throws {
+        let repo = try makeRepo()
+        runGit(["checkout", "-b", "other"], in: repo)
+        try "o\n".write(toFile: repo + "/o.txt", atomically: true, encoding: .utf8)
+        commitAll(in: repo, message: "origin side")
+        runGit(["update-ref", "refs/remotes/origin/main", "other"], in: repo)
+        runGit(["checkout", "main"], in: repo)
+        try "l\n".write(toFile: repo + "/l.txt", atomically: true, encoding: .utf8)
+        commitAll(in: repo, message: "local side")
+
+        XCTAssertEqual(GitDiff.freshestTrunk("main", worktreePath: repo), "origin/main")
+    }
+
     // MARK: - helpers
+
+    private func addWorktree(_ repo: String, branch: String, from base: String) throws -> String {
+        let path = tempDir.appendingPathComponent("wt-\(UUID().uuidString.prefix(8))").path
+        runGit(["worktree", "add", path, "-b", branch, base], in: repo)
+        return path
+    }
+
+    private func commitAll(in dir: String, message: String) {
+        runGit(["add", "-A"], in: dir)
+        runGit(["-c", "user.name=Test", "-c", "user.email=test@example.com",
+                "commit", "-m", message], in: dir)
+    }
+
+    private func gitOutput(_ args: [String], in directory: String) -> String {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/git")
+        process.arguments = args
+        process.currentDirectoryURL = URL(fileURLWithPath: directory)
+        let out = Pipe()
+        process.standardOutput = out
+        process.standardError = Pipe()
+        try? process.run()
+        let data = out.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        return String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    }
 
     private func makeRepo() throws -> String {
         tempDir = FileManager.default.temporaryDirectory

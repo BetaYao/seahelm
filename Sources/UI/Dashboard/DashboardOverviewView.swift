@@ -1225,7 +1225,8 @@ final class DashboardOverviewView: NSView {
         /// Path the pending set matches against after a rebuild.
         var worktreePathForPending: String { path }
 
-        /// Compact git summary "+adds −dels  ↑ahead↓behind", colored. Empty when
+        /// Compact git summary "+adds −dels  ↑ahead↓behind" (lines still to go into a
+        /// PR: uncommitted plus committed-not-in-base), colored. Empty when
         /// there are no changes and no divergence (or stats not yet resolved).
         /// Built once: `AppFont.mono` constructs a descriptor and resolves a font
         /// each call, and this ran per row per repaint.
