@@ -25,9 +25,10 @@
 //! `browser_visible` / `browser_width` are the macOS app's keys in
 //! config.json; each worktree's tabs are kept in `browser_store`.
 
-use gpui::{div, prelude::*, px, ClickEvent, Context, FocusHandle, FontWeight, MouseButton, MouseDownEvent, SharedString, Window};
+use gpui::{div, prelude::*, px, svg, ClickEvent, Context, FocusHandle, FontWeight, MouseButton, MouseDownEvent, SharedString, Window};
 
 use super::{caption_buttons, chrome_icon, drag_area, Workspace, HEADER_H};
+use crate::assets::icon;
 use crate::browser_store::{self, Record, State};
 use crate::side_panel::{code_lines, OpenItem};
 use crate::theme;
@@ -41,6 +42,8 @@ pub const DEFAULT_BROWSER: f32 = 520.0;
 pub const MIN_BROWSER: f32 = 360.0;
 /// Recently opened items kept per worktree.
 const RECENT_MAX: usize = 10;
+/// The start page's column, the macOS one's width.
+const EMPTY_COLUMN_W: f32 = 320.0;
 
 /// The column's width for a preferred one: Terminal gives way to
 /// `MIN_TERMINAL` first, then Browser to `MIN_BROWSER`.
@@ -589,33 +592,56 @@ impl Workspace {
     /// No tab open: what was opened here lately.
     fn browser_empty_page(&self, worktree: Option<&str>, cx: &mut Context<Self>) -> gpui::AnyElement {
         let recent = worktree.and_then(|wt| self.browsers.get(wt)).map(|p| p.recent.clone()).unwrap_or_default();
-        let mut page = div()
-            .id("browser-empty")
-            .flex_1()
+        // One column of a fixed width, every row on its left edge, as the
+        // macOS start page lays it out.
+        let mut column = div()
+            .w(px(EMPTY_COLUMN_W))
+            .max_w_full()
             .flex()
             .flex_col()
-            .items_center()
-            .justify_center()
-            .gap(px(6.))
-            .font_family(SYSTEM)
-            .text_size(px(12.))
-            .child(div().text_color(tokens::ink_dim()).child("Nothing open"));
+            .child(div().px(px(8.)).text_size(px(13.)).text_color(tokens::ink_dim()).child("Nothing open"));
         if !recent.is_empty() {
-            page = page.child(div().mt(px(10.)).text_size(px(11.)).font_weight(FontWeight::SEMIBOLD).text_color(tokens::ink_faint()).child("Recently opened"));
+            column = column.child(
+                div()
+                    .mt(px(24.))
+                    .mb(px(6.))
+                    .px(px(8.))
+                    .text_size(px(11.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(tokens::ink_faint())
+                    .child("Recently opened"),
+            );
             for (i, r) in recent.into_iter().enumerate() {
-                let title = title_of(&r);
-                page = page.child(
+                let name = r.path.rsplit('/').next().unwrap_or(&r.path).to_string();
+                let symbol = if r.kind == "change" { "diff" } else { "file-text" };
+                column = column.child(
                     div()
                         .id(("browser-recent", i))
+                        .h(px(26.))
+                        .px(px(8.))
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(8.))
+                        .rounded(px(6.))
                         .cursor_pointer()
-                        .text_color(tokens::accent())
-                        .hover(|s| s.underline())
-                        .child(title)
+                        .hover(|s| s.bg(tokens::alpha(tokens::ink(), 0.08)))
+                        .child(svg().path(icon(symbol)).size(px(14.)).flex_none().text_color(tokens::ink_faint()))
+                        .child(div().flex_1().min_w_0().truncate().text_size(px(13.)).text_color(tokens::ink()).child(name))
                         .on_click(cx.listener(move |w, _: &ClickEvent, _, cx| w.open_record(r.clone(), None, cx))),
                 );
             }
         }
-        page.into_any_element()
+        div()
+            .id("browser-empty")
+            .flex_1()
+            .flex()
+            .items_center()
+            .justify_center()
+            .px(px(16.))
+            .font_family(SYSTEM)
+            .child(column)
+            .into_any_element()
     }
 
     /// The column's divider: a 16pt strip over its left edge.
