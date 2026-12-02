@@ -1154,7 +1154,10 @@ final class DashboardOverviewView: NSView {
             gitLabel.attributedStringValue = Self.gitInfoAttributed(pane.gitStats)
             gitLabel.translatesAutoresizingMaskIntoConstraints = false
             gitLabel.setContentHuggingPriority(.defaultLow, for: .horizontal)
-            gitLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+            // Above the branch name (which truncates first) and the PR badge:
+            // at the branch's own priority the stack squeezed the numbers to
+            // nothing on any row whose branch name filled the line.
+            gitLabel.setContentCompressionResistancePriority(.defaultLow + 2, for: .horizontal)
             paneCountLabel.setContentHuggingPriority(.required, for: .horizontal)
 
             let line2 = NSStackView()
