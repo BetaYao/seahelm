@@ -8,6 +8,8 @@
 //   {type: "change", json}          the scene, serialized as a file
 //   {type: "error", message}        a file this page cannot read
 //   {type: "openLink", url}         a link on an element was clicked
+// Opened with `?headless` it draws nothing and only offers
+// `window.seahelmCanvasTools` (src/tools.js) to the app.
 import "./asset-path.js";
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
@@ -15,21 +17,13 @@ import {
   Excalidraw,
   MainMenu,
   CaptureUpdateAction,
-  restore,
   serializeAsJSON,
   convertToExcalidrawElements,
 } from "@excalidraw/excalidraw";
 import "@excalidraw/excalidraw/index.css";
+import { compose, parseScene, png } from "./tools.js";
 
 const post = (message) => window.webkit?.messageHandlers?.seahelmCanvas?.postMessage(message);
-
-/** A file's text as a scene; an empty file is an empty canvas. */
-function parseScene(text) {
-  if (!text || !text.trim()) return { elements: [], appState: {}, files: {} };
-  const data = JSON.parse(text);
-  if (data.type && data.type !== "excalidraw") throw new Error(`not an Excalidraw file (type "${data.type}")`);
-  return restore(data, null, null);
-}
 
 function serialize(api) {
   return serializeAsJSON(api.getSceneElementsIncludingDeleted(), api.getAppState(), api.getFiles(), "local");
@@ -183,4 +177,10 @@ function App() {
   return <Canvas initial={state.initial} theme={state.theme} langCode={state.langCode} bridge={bridge} />;
 }
 
-createRoot(document.getElementById("root")).render(<App />);
+window.seahelmCanvasTools = { compose, png };
+
+if (new URLSearchParams(location.search).has("headless")) {
+  post({ type: "ready", headless: true });
+} else {
+  createRoot(document.getElementById("root")).render(<App />);
+}

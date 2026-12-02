@@ -1530,6 +1530,27 @@ extension DashboardViewController {
         DispatchQueue.main.async { pane.focusContent() }
     }
 
+    /// Something an agent asked to show (`seahelm canvas open`): a tab in the
+    /// Browser of the worktree the file is in — the deepest one the fleet
+    /// shows. It never takes the keyboard and never changes the selection;
+    /// `onScreen` says whether that worktree's Browser is the one in the
+    /// column. Nil when no worktree here holds the file.
+    func openForAgent(_ item: BrowserPaneView.Item) -> (worktree: String, onScreen: Bool)? {
+        guard case .file(let path) = item,
+              let wt = Self.worktree(holding: path, among: agents.map(\.worktreePath)) else { return nil }
+        let pane = browserPane(for: wt)
+        pane.open(item)
+        let onScreen = wt == currentWorktreePath
+        if onScreen { syncBrowserToSelection() }
+        return (wt, onScreen)
+    }
+
+    static func worktree(holding path: String, among worktrees: [String]) -> String? {
+        worktrees
+            .filter { path.hasPrefix($0.hasSuffix("/") ? $0 : $0 + "/") }
+            .max { $0.count < $1.count }
+    }
+
     /// A web page from the terminal (a local link) in the selected worktree's
     /// Browser — the panes on screen are that worktree's. False with no
     /// worktree selected: the system browser takes it.

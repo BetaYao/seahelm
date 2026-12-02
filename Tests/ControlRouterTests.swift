@@ -74,6 +74,20 @@ private final class FakeDataSource: ControlDataSource {
     func runUpdate(install: Bool, timeout: TimeInterval) -> Result<[String: Any], ControlUpdateError> {
         updates.append((install, timeout)); return updateResult
     }
+    var canvasCalls: [String] = []
+    var canvasInputs: [CanvasRenderer.Input] = []
+    func canvasOpen(path: String) -> Result<[String: Any], ControlCanvasError> {
+        canvasCalls.append("open \(path)"); return .success(["opened": true])
+    }
+    func canvasAdd(path: String, input: CanvasRenderer.Input, open: Bool, timeout: TimeInterval)
+        -> Result<[String: Any], ControlCanvasError> {
+        canvasCalls.append("add \(path) open=\(open)"); canvasInputs.append(input)
+        return .success(["added": 3])
+    }
+    func canvasPNG(path: String, out: String, scale: Double, dark: Bool, timeout: TimeInterval)
+        -> Result<[String: Any], ControlCanvasError> {
+        canvasCalls.append("png \(path) \(out) \(scale) \(dark)"); return .success(["path": out])
+    }
 }
 
 final class ControlRouterTests: XCTestCase {
@@ -96,6 +110,49 @@ final class ControlRouterTests: XCTestCase {
         guard case .ok = r.handle(method: "app.update", params: ["install": true, "timeout_ms": 5000.0]) else { return XCTFail() }
         XCTAssertEqual(ds.updates.map(\.install), [false, true])
         XCTAssertEqual(ds.updates.map(\.timeout), [60, 5])
+    }
+
+    func testCanvasCallsNameAnExcalidrawFileByAbsolutePath() {
+        let (r, ds) = router()
+        for bad: [String: Any] in [[:], ["path": "rel/a.excalidraw"], ["path": "/w/notes.md"]] {
+            guard case .error(let code, _) = r.handle(method: "canvas.open", params: bad) else { return XCTFail("\(bad)") }
+            XCTAssertEqual(code, ControlError.invalidParams)
+        }
+        guard case .ok = r.handle(method: "canvas.open", params: ["path": "/w/x/../a.excalidraw"]) else { return XCTFail() }
+        XCTAssertEqual(ds.canvasCalls, ["open /w/a.excalidraw"], "the path is standardized")
+    }
+
+    func testCanvasAddTakesMermaidOrElementsWithinALimit() {
+        let (r, ds) = router()
+        guard case .error = r.handle(method: "canvas.add", params: ["path": "/w/a.excalidraw"]) else { return XCTFail() }
+        guard case .ok(let reply) = r.handle(method: "canvas.add",
+                                             params: ["path": "/w/a.excalidraw", "mermaid": "flowchart LR\nA-->B", "open": true])
+        else { return XCTFail() }
+        XCTAssertEqual(reply["added"] as? Int, 3)
+        guard case .ok = r.handle(method: "canvas.add", params: ["path": "/w/a.excalidraw", "elements": [["type": "ellipse"]]])
+        else { return XCTFail() }
+        XCTAssertEqual(ds.canvasCalls, ["add /w/a.excalidraw open=true", "add /w/a.excalidraw open=false"])
+        let huge = String(repeating: "x", count: ControlRouter.maxCanvasInputBytes + 1)
+        guard case .error(let code, _) = r.handle(method: "canvas.add", params: ["path": "/w/a.excalidraw", "mermaid": huge])
+        else { return XCTFail() }
+        XCTAssertEqual(code, ControlError.invalidParams)
+    }
+
+    func testCanvasPNGWantsAnAbsolutePNGPathAndKeepsTheScaleSane() {
+        let (r, ds) = router()
+        guard case .error = r.handle(method: "canvas.png", params: ["path": "/w/a.excalidraw", "out": "a.png"]) else { return XCTFail() }
+        guard case .error = r.handle(method: "canvas.png", params: ["path": "/w/a.excalidraw", "out": "/tmp/a.jpg"]) else { return XCTFail() }
+        guard case .ok = r.handle(method: "canvas.png", params: ["path": "/w/a.excalidraw", "out": "/tmp/a.png", "scale": 40.0, "dark": true])
+        else { return XCTFail() }
+        XCTAssertEqual(ds.canvasCalls, ["png /w/a.excalidraw /tmp/a.png 4.0 true"])
+    }
+
+    func testTheFileGoesToTheDeepestWorktreeHoldingIt() {
+        let worktrees = ["/r", "/r/.claude/worktrees/x", "/other"]
+        XCTAssertEqual(DashboardViewController.worktree(holding: "/r/.claude/worktrees/x/a.excalidraw", among: worktrees),
+                       "/r/.claude/worktrees/x")
+        XCTAssertEqual(DashboardViewController.worktree(holding: "/r/docs/a.excalidraw", among: worktrees), "/r")
+        XCTAssertNil(DashboardViewController.worktree(holding: "/rx/a.excalidraw", among: worktrees), "a prefix is not a parent")
     }
 
     func testAppUpdateFailuresKeepTheirMessage() {

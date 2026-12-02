@@ -5,7 +5,7 @@ import Foundation
 /// multiplexer via the `seahelm` CLI. The first rule is the SEAHELM_ENV guard:
 /// an agent must not touch the CLI unless it is actually inside a seahelm pane.
 enum SeahelmSkillInstaller {
-    private static let versionMarker = "<!-- seahelm-skill v14 -->"
+    private static let versionMarker = "<!-- seahelm-skill v15 -->"
 
     static func skillContents() -> String {
         return """
@@ -97,6 +97,15 @@ enum SeahelmSkillInstaller {
         seahelm card update <id> [--state JSON] [--file page.html]   # push new state (or HTML) to it
         seahelm card wait <id> [--timeout SECS]  # block for the user's next actions on it (JSON; 124 = timed out)
         seahelm card close <id>                  # take it down
+        seahelm canvas add <file.excalidraw> --mermaid FILE|- [--open]
+                                                 # a diagram from Mermaid, added below what is on the canvas
+                                                 # (the file is made if missing; --open shows it)
+        seahelm canvas add <file.excalidraw> --elements FILE|- [--open]
+                                                 # the same from Excalidraw element skeletons (JSON array)
+        seahelm canvas open <file.excalidraw>    # show it in the Browser of the worktree it is in
+        seahelm canvas text <file.excalidraw>    # outline: shapes and their words, what each arrow joins
+        seahelm canvas png <file.excalidraw> [-o OUT.png] [--scale N] [--dark]
+                                                 # draw it as a PNG (prints the path) to look at
         seahelm update [--check]                 # --check: is a newer Seahelm out? Without it: download,
                                                  # install and relaunch the app, then wait for the new
                                                  # version (panes keep running). Only when the user asks.
@@ -146,6 +155,48 @@ enum SeahelmSkillInstaller {
         stderr as rendered). A timeout stops the waiting, not the command.
         It needs a zsh pane opened by this version of seahelm; use `pane run`
         for anything else, and for typing into an agent.
+
+        ## Canvas
+
+        A canvas is an `.excalidraw` file in the worktree: the user sees and
+        edits it in seahelm's Browser (its tab picks up your changes within a
+        second, and the user can undo them), and it goes into git like any
+        file. Use one when a picture explains better than prose — an
+        architecture, a flow, a plan to sketch together — and put it where the
+        project keeps docs (or the worktree's top).
+
+        Mermaid is quickest; flowcharts convert into real, editable shapes and
+        arrows, sequence and class diagrams partly, other kinds only as a
+        picture:
+
+        ```sh
+        seahelm canvas add docs/flow.excalidraw --open --mermaid - <<'EOF'
+        flowchart LR
+          A[Client] -->|HTTPS| B[API] --> C[(Postgres)]
+        EOF
+        ```
+
+        For a layout of your own, give element skeletons. Each needs `type`
+        (`rectangle`, `ellipse`, `diamond`, `text`, `arrow`, `line`), `x`, `y`;
+        shapes take `width`, `height` and `label: {text}`; text takes `text`
+        and `fontSize`; an arrow takes `width`/`height` (its extent) or `points`
+        and joins shapes with `start: {id}` / `end: {id}` (give those shapes an
+        `id`) and a `label`. Colours: `strokeColor`, `backgroundColor` (with
+        `fillStyle: "solid"`). Whatever you add goes below what is already
+        there, so it never covers the user's drawing:
+
+        ```sh
+        seahelm canvas add plan.excalidraw --elements - <<'EOF'
+        [{"type":"rectangle","id":"a","x":0,"y":0,"width":180,"height":70,"label":{"text":"Now"}},
+         {"type":"rectangle","id":"b","x":320,"y":0,"width":180,"height":70,"label":{"text":"Next"}},
+         {"type":"arrow","x":180,"y":35,"width":140,"height":0,"start":{"id":"a"},"end":{"id":"b"}}]
+        EOF
+        ```
+
+        `add` only adds: to change what is there, edit the file's JSON (each
+        element's `x`, `y`, `text`…) — the open tab redraws it. To read what the
+        user drew, `canvas text` first (cheap); `canvas png` and look at the
+        image when it is a sketch, freehand, or layout that matters.
 
         ## Keys
 

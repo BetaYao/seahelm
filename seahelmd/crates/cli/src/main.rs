@@ -13,6 +13,9 @@
 //!   `~/.config/seahelm/gateway.sock`, a named pipe on Windows) sends to
 //!   the user's Telegram: `telegram send`.
 //!
+//! `canvas` is the app's too (it draws with the canvas page), except
+//! `canvas text`, which reads the file here.
+//!
 //! A core verb goes to the app when the core cannot be reached, or does not
 //! know the pane yet (one split a moment ago); worktree create/delete and
 //! close go to the app first and to the core without one. A call that
@@ -25,6 +28,8 @@
 //! otherwise.
 
 use std::process::exit;
+
+mod canvas;
 
 use serde_json::{json, Map, Value};
 
@@ -39,7 +44,7 @@ fn main() {
         args.drain(..2);
     }
     let Some((group, rest)) = args.split_first() else {
-        die("usage: seahelm <ping|memory|session|pane|card|wait|events|layout|worktree|habit|schedule|telegram|update> ...", 2)
+        die("usage: seahelm <ping|memory|session|pane|card|canvas|wait|events|layout|worktree|habit|schedule|telegram|update> ...", 2)
     };
     let cli = Cli { note };
     cli.run(group, rest);
@@ -89,6 +94,7 @@ impl Cli {
             }
             "pane" => self.pane(a),
             "card" => self.card(a),
+            "canvas" => self.canvas(a),
             "telegram" => self.telegram(a),
             "update" => self.update(a),
             other => die(&format!("unknown command: {other}"), 2),
@@ -131,6 +137,74 @@ impl Cli {
         let r = self.call("telegram.send", params, 330.0, &[]);
         let n = r["message_ids"].as_array().map_or(0, Vec::len);
         eprintln!("sent {n} message(s) to {}", r["chat"].as_str().unwrap_or("?"));
+    }
+
+    /// `canvas open|add|png|text`: an `.excalidraw` file, shown in the
+    /// Browser of the worktree it is in. `add` turns Mermaid or Excalidraw
+    /// element skeletons into elements below what is there; `png` draws the
+    /// canvas to look at; `text` outlines it. The app does all but `text`.
+    fn canvas(&self, a: &[String]) {
+        const USAGE: &str = "usage: seahelm canvas open <file.excalidraw>\n       seahelm canvas add <file.excalidraw> (--mermaid FILE|- | --elements FILE|-) [--open]\n       seahelm canvas png <file.excalidraw> [-o OUT.png] [--scale N] [--dark]\n       seahelm canvas text <file.excalidraw>";
+        let (Some(verb), Some(file)) = (first(a), a.get(1)) else { die(USAGE, 2) };
+        let path = absolute(file);
+        if !path.to_lowercase().ends_with(".excalidraw") {
+            die(&format!("{file}: not an .excalidraw file\n{USAGE}"), 2);
+        }
+        let rest = &a[2..];
+        let read = |source: &str| -> String {
+            if source == "-" {
+                read_stdin()
+            } else {
+                std::fs::read_to_string(source).unwrap_or_else(|e| die(&format!("{source}: {e}"), 2))
+            }
+        };
+        match verb {
+            "open" => {
+                let r = self.call("canvas.open", json!({"path": path}), 40.0, &[]);
+                println!("opened {path} in {}", r["worktree_path"].as_str().unwrap_or("?"));
+            }
+            "add" => {
+                let mut params = json!({"path": path, "open": has(rest, "--open")});
+                match (opt(rest, "--mermaid"), opt(rest, "--elements")) {
+                    (Some(m), None) => params["mermaid"] = json!(read(&m)),
+                    (None, Some(e)) => {
+                        let raw = read(&e);
+                        let value: Value = serde_json::from_str(&raw)
+                            .unwrap_or_else(|err| die(&format!("elements are not JSON: {err}"), 2));
+                        // A bare array, or a whole file's worth.
+                        let elements = if value.is_array() { value } else { value["elements"].clone() };
+                        if !elements.is_array() {
+                            die("--elements wants a JSON array of element skeletons", 2);
+                        }
+                        params["elements"] = elements;
+                    }
+                    _ => die(&format!("give --mermaid or --elements\n{USAGE}"), 2),
+                }
+                let r = self.call("canvas.add", params, 70.0, &[]);
+                println!("added {} element(s) to {path}", r["added"].as_u64().unwrap_or(0));
+                if let Some(e) = r["open_error"].as_str() {
+                    eprintln!("seahelm: not opened: {e}");
+                }
+            }
+            "png" => {
+                let out = opt(rest, "-o").or_else(|| opt(rest, "--out")).map(|o| absolute(&o)).unwrap_or_else(|| {
+                    let stem = std::path::Path::new(&path).file_stem().and_then(|s| s.to_str()).unwrap_or("canvas");
+                    std::env::temp_dir().join("seahelm-canvas").join(format!("{stem}.png")).to_string_lossy().into_owned()
+                });
+                let mut params = json!({"path": path, "out": out, "dark": has(rest, "--dark")});
+                if let Some(scale) = opt(rest, "--scale") {
+                    params["scale"] = json!(scale.parse::<f64>().unwrap_or_else(|_| die(&format!("not a number: {scale}"), 2)));
+                }
+                let r = self.call("canvas.png", params, 70.0, &[]);
+                println!("{}", r["path"].as_str().unwrap_or(&out));
+            }
+            "text" => {
+                let json = std::fs::read_to_string(&path).unwrap_or_else(|e| die(&format!("{path}: {e}"), 2));
+                let name = std::path::Path::new(&path).file_name().and_then(|n| n.to_str()).unwrap_or(file);
+                print!("{}", canvas::outline(name, &json).unwrap_or_else(|e| die(&format!("{path}: {e}"), 2)));
+            }
+            _ => die(USAGE, 2),
+        }
     }
 
     /// `card show|update|close|wait`: a page card, drawn by the agent in
