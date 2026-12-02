@@ -112,4 +112,57 @@ final class ChromeBrowserColumnTests: XCTestCase {
         chrome.setBrowserDrawerOpen(true)
         XCTAssertFalse(chrome.browserDrawerOpen)
     }
+
+    // MARK: Filling the window
+
+    private var maximizeButton: NSView { find("chrome.icon.browserMaximize")! }
+
+    func testMaximizeButtonOnlyWhileTheColumnIsLaidOut() {
+        apply(browserVisible: false)
+        XCTAssertTrue(maximizeButton.isHidden)
+        apply(browserVisible: true)
+        XCTAssertFalse(maximizeButton.isHidden)
+        XCTAssertEqual(maximizeButton.frame.maxX, toggle.frame.minX - 2, accuracy: 0.5)
+    }
+
+    func testFilledBrowserTakesTerminalsRoomAndLeavesFleetAlone() {
+        apply(browserVisible: true)
+        let terminalWidth = terminal.frame.width
+        chrome.setBrowserMaximized(true)
+        chrome.view.layoutSubtreeIfNeeded()
+        XCTAssertTrue(chrome.browserMaximized)
+        XCTAssertTrue(terminal.isHidden)
+        XCTAssertEqual(browser.frame.minX, 300, accuracy: 0.5, "Fleet keeps its width")
+        XCTAssertEqual(browser.frame.maxX, chrome.view.bounds.maxX, accuracy: 0.5)
+        XCTAssertEqual(terminal.frame.width, terminalWidth, accuracy: 0.5,
+                       "Terminal is held at its width, so its grids never reflow")
+        XCTAssertEqual(maximizeButton.accessibilityValue() as? String, "filled")
+
+        // Fleet collapsed: the Browser fills the whole window.
+        apply(browserVisible: true, collapsed: true)
+        XCTAssertTrue(chrome.browserMaximized)
+        XCTAssertEqual(browser.frame.minX, 0, accuracy: 0.5)
+
+        chrome.setBrowserMaximized(false)
+        apply(browserVisible: true)
+        XCTAssertFalse(terminal.isHidden)
+        XCTAssertEqual(terminal.frame.width, terminalWidth, accuracy: 0.5)
+        XCTAssertEqual(browser.frame.width, 520, accuracy: 0.5, "the preferred width is untouched")
+    }
+
+    func testHidingTheBrowserOrGoingCompactEndsFilling() {
+        apply(browserVisible: true)
+        chrome.setBrowserMaximized(true)
+        apply(browserVisible: false)
+        XCTAssertFalse(chrome.browserMaximized)
+        XCTAssertFalse(terminal.isHidden)
+
+        apply(browserVisible: true)
+        XCTAssertFalse(chrome.browserMaximized, "showing it again is the plain three columns")
+        chrome.setBrowserMaximized(true)
+        chrome.setFloatsSidebarOverTerminal(true)
+        XCTAssertFalse(chrome.browserMaximized)
+        chrome.setBrowserMaximized(true)
+        XCTAssertFalse(chrome.browserMaximized, "compact offers no filling")
+    }
 }

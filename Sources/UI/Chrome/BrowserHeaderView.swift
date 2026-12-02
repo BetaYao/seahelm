@@ -13,6 +13,8 @@ final class BrowserHeaderView: NSView {
     /// "+": a blank web tab in the worktree on screen.
     var onNewTab: (() -> Void)?
     private let newTabButton = NSButton()
+    private var titleLeading: NSLayoutConstraint!
+    private var tabsLeading: NSLayoutConstraint!
     private var colorSchemeObserver: NSObjectProtocol?
 
     override init(frame frameRect: NSRect) {
@@ -60,18 +62,21 @@ final class BrowserHeaderView: NSView {
         newTabButton.setAccessibilityIdentifier("browser.newTab")
         addSubview(newTabButton)
 
-        let trailingClear = ChromeLayoutMetrics.browserToggleSize
+        // The toggle and, left of it, the maximize button.
+        let trailingClear = ChromeLayoutMetrics.browserToggleSize * 2 + 2
             + ChromeLayoutMetrics.browserToggleInset * 2
+        titleLeading = titleLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12)
+        tabsLeading = tabStrip.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 6)
         NSLayoutConstraint.activate([
             heightAnchor.constraint(equalToConstant: ChromeLayoutMetrics.headerHeight),
-            titleLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
+            titleLeading,
             titleLabel.centerYAnchor.constraint(equalTo: centerYAnchor),
             titleLabel.trailingAnchor.constraint(lessThanOrEqualTo: newTabButton.leadingAnchor, constant: -6),
             newTabButton.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -trailingClear),
             newTabButton.centerYAnchor.constraint(equalTo: centerYAnchor),
             newTabButton.widthAnchor.constraint(equalToConstant: 22),
             newTabButton.heightAnchor.constraint(equalToConstant: 22),
-            tabStrip.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 6),
+            tabsLeading,
             tabStrip.centerYAnchor.constraint(equalTo: centerYAnchor),
             tabStrip.trailingAnchor.constraint(equalTo: newTabButton.leadingAnchor, constant: -4),
         ])
@@ -82,6 +87,13 @@ final class BrowserHeaderView: NSView {
             self?.refreshImmersion()
         }
         refreshImmersion()
+    }
+
+    /// Room kept at the leading end (the traffic lights, while the Browser
+    /// fills the window with no fleet beside it).
+    func setLeadingInset(_ inset: CGFloat) {
+        titleLeading.constant = 12 + inset
+        tabsLeading.constant = 6 + inset
     }
 
     func apply(items: [EditTabStripView.Item], selectedId: String?) {

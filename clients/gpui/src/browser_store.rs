@@ -120,10 +120,11 @@ pub fn load() -> HashMap<String, State> {
     }
 }
 
-/// Written beside and moved over, off the UI thread.
+/// Written beside and moved over, off the UI thread, in the order saved
+/// (`user_config::later`'s one worker).
 pub fn save(states: &HashMap<String, State>) {
     let Ok(text) = serde_json::to_string_pretty(states) else { return };
-    std::thread::spawn(move || {
+    crate::user_config::later(move || {
         let p = path();
         let _ = std::fs::create_dir_all(crate::platform::config_dir());
         let tmp = p.with_extension("json.tmp");

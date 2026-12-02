@@ -17,6 +17,11 @@
 //! the worktree's panes as tabs (the compact presentation) and zoom is
 //! refused; the split tree itself never changes.
 //!
+//! The column can also fill the window (the button left of the toggle, or
+//! the zoom key with the keyboard in the Browser): the terminal is hidden —
+//! its sessions run on — and the fleet keeps its own toggle. Hiding the
+//! Browser or going compact ends it, and it is not kept across launches.
+//!
 //! `browser_visible` / `browser_width` are the macOS app's keys in
 //! config.json; each worktree's tabs are kept in `browser_store`.
 
@@ -196,6 +201,36 @@ impl Workspace {
         self.browser_drawer_open && self.compact_active
     }
 
+    /// The column fills the window in the terminal's place.
+    pub(super) fn browser_fills(&self) -> bool {
+        self.browser_docked() && self.browser_maximized && !self.settings_open && !self.first_mate_open
+    }
+
+    /// Fill the window with the Browser, or give the terminal its room back.
+    /// Filling hands the Browser the keyboard: the terminal is out of sight.
+    pub(super) fn toggle_browser_maximized(&mut self, cx: &mut Context<Self>) {
+        if !self.browser_docked() {
+            return;
+        }
+        self.browser_maximized = !self.browser_maximized;
+        if self.browser_maximized {
+            self.browser_wants_focus = true;
+        }
+        crate::notify::log("browser.maximize", serde_json::json!({"on": self.browser_maximized}));
+        cx.notify();
+    }
+
+    /// The zoom key with the keyboard in the docked Browser fills the window
+    /// with it (zoom itself is off beside the Browser). False elsewhere.
+    pub(super) fn zoom_browser(&mut self, window: &Window, cx: &mut Context<Self>) -> bool {
+        let in_browser = self.browser_worktree().and_then(|wt| self.browsers.get(&wt)).is_some_and(|p| p.focus.contains_focused(window, cx));
+        if !self.browser_docked() || !in_browser {
+            return false;
+        }
+        self.toggle_browser_maximized(cx);
+        true
+    }
+
     fn browser_on_screen(&self) -> bool {
         self.browser_docked() || self.browser_drawer()
     }
@@ -320,11 +355,15 @@ impl Workspace {
         }
         let Some(wt) = self.browser_worktree() else { return false };
         let Some(pane) = self.browsers.get(&wt) else { return false };
-        if !pane.focus.contains_focused(window, cx) || pane.tabs.is_empty() {
+        if !pane.focus.contains_focused(window, cx) {
             return false;
         }
-        let at = pane.active;
-        self.close_browser_tab(&wt, at, cx);
+        // The keyboard is here: ⌘W is the Browser's, even with no tab left
+        // to close — it must never fall through to a terminal pane.
+        if !pane.tabs.is_empty() {
+            let at = pane.active;
+            self.close_browser_tab(&wt, at, cx);
+        }
         true
     }
 
@@ -340,11 +379,10 @@ impl Workspace {
 
     fn set_browser_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
         self.browser_visible = visible;
-        std::thread::spawn(move || {
-            if let Err(e) = user_config::set("browser_visible", serde_json::json!(visible)) {
-                eprintln!("seahelm-gpui: browser_visible: {e}");
-            }
-        });
+        user_config::set_later("browser_visible", serde_json::json!(visible));
+        if !visible {
+            self.browser_maximized = false;
+        }
         cx.notify();
     }
 
@@ -390,11 +428,17 @@ impl Workspace {
 
     pub(super) fn end_browser_drag(&mut self) {
         let width = self.browser_width;
-        std::thread::spawn(move || {
-            if let Err(e) = user_config::set("browser_width", serde_json::json!(width)) {
-                eprintln!("seahelm-gpui: browser_width: {e}");
-            }
-        });
+        user_config::set_later("browser_width", serde_json::json!(width));
+    }
+
+    /// Left of the toggle: fill the window with the Browser, or restore.
+    fn browser_maximize_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let filled = self.browser_maximized;
+        div().mr(px(2.)).child(
+            chrome_icon(if filled { "minimize-2" } else { "maximize-2" }, filled)
+                .id("maximize-browser")
+                .on_click(cx.listener(|w, _: &ClickEvent, _, cx| w.toggle_browser_maximized(cx))),
+        )
     }
 
     /// The window's top-right toggle.
@@ -478,10 +522,14 @@ impl Workspace {
             .border_b_1()
             .border_color(tokens::hairline())
             .child(drag_area())
+            // In the terminal's place with no fleet beside it: clear of the
+            // traffic lights, as the terminal header keeps.
+            .when(crate::platform::MAC && self.browser_fills() && !self.sidebar_docked(), |d| d.pl(px(74.)))
             .when(!has_tabs, |d| {
                 d.child(div().ml(px(14.)).flex_1().font_family(SYSTEM).text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).text_color(tokens::ink()).child("Browser"))
             })
             .when(has_tabs, |d| d.child(div().ml(px(8.)).mr(px(6.)).h_full().flex_1().min_w_0().child(tabs)))
+            .when(self.browser_docked(), |d| d.child(self.browser_maximize_button(cx)))
             .child(self.browser_toggle(cx))
             .when(!crate::platform::MAC && self.browser_docked(), |d| d.child(caption_buttons(maximized)));
 

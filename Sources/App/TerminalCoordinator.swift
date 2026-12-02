@@ -23,9 +23,9 @@ class TerminalCoordinator {
     /// Closure to access the active SplitContainerView for split pane operations.
     /// Provided by MainWindowController via DashboardViewController.
     var activeSplitContainer: () -> SplitContainerView?
-    /// True while the Terminal column is in Tab mode, which owns the zoom:
-    /// `pane.zoom` and Pane ▸ Zoom Pane are refused then.
-    var refusesZoom: () -> Bool = { false }
+    /// Why zoom is refused right now, or nil: the Terminal column in Tab
+    /// mode owns the zoom, so `pane.zoom` and Pane ▸ Zoom Pane are refused.
+    var refusesZoom: () -> String? = { nil }
 
     init(config: Config, activeSplitContainer: @escaping () -> SplitContainerView?) {
         self.config = config
@@ -288,8 +288,8 @@ class TerminalCoordinator {
         } else {
             leafId = tree.focusedId
         }
-        guard !refusesZoom() else {
-            return .refused("zoom is off while the Browser is shown: the panes are tabs (hide the Browser with ⇧⌘B)")
+        if let reason = refusesZoom() {
+            return .refused(reason)
         }
         let on: Bool? = mode == "on" ? true : (mode == "off" ? false : nil)
         return .zoomed(container.setZoom(leafId: leafId, on: on))

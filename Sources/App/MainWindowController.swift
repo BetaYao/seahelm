@@ -258,7 +258,10 @@ class MainWindowController: NSWindowController {
         tc.runtimeBackend = runtimeBackend
         // Tab mode shows one pane at a time through the zoom already.
         tc.refusesZoom = { [weak self] in
-            self?.tabCoordinator.dashboardVC?.wantsPaneTabFocus == true
+            guard let dashboard = self?.tabCoordinator.dashboardVC, dashboard.wantsPaneTabFocus else { return nil }
+            return dashboard.isCompactActive
+                ? "zoom is off in a narrow window: the panes are tabs"
+                : "zoom is off while the Browser is shown: the panes are tabs (hide the Browser with ⇧⌘B)"
         }
         return tc
     }()
@@ -525,7 +528,28 @@ class MainWindowController: NSWindowController {
     @objc func selectNextWorktree() { selectAdjacentWorktree(forward: true) }
     @objc func selectPreviousWorktree() { selectAdjacentWorktree(forward: false) }
     /// Pane ▸ Zoom Pane: the focused pane full-bleed in its worktree, or back.
-    @objc func toggleZoomFocusedPane() { _ = terminalCoordinator.zoomPane(targetStationId: nil, mode: "toggle") }
+    /// ⇧⌘↩: zoom the focused pane — or, with the keyboard in the docked
+    /// Browser (where zoom is off), fill the window with the Browser.
+    @objc func toggleZoomFocusedPane() {
+        if browserTakesZoomKey {
+            toggleBrowserMaximized()
+            return
+        }
+        _ = terminalCoordinator.zoomPane(targetStationId: nil, mode: "toggle")
+    }
+
+    /// The zoom key is the Browser's: it is laid out and has the keyboard.
+    private var browserTakesZoomKey: Bool {
+        guard let chrome = windowChrome, !compactActive, chromeState.browserVisible else { return false }
+        return chrome.browserMaximized || dashboardVC?.keyboardIsInBrowser == true
+    }
+
+    /// The Browser fills the window in Terminal's place, or gives it back.
+    /// Filling hands the Browser the keyboard: the terminal is out of sight.
+    @objc func toggleBrowserMaximized() {
+        guard let chrome = windowChrome, !compactActive, chromeState.browserVisible else { return }
+        chrome.setBrowserMaximized(!chrome.browserMaximized)
+    }
     @objc func reportIssue() { openGitHubIssue(title: "") }
 
     @objc func splitHorizontal() { splitFocusedPane(axis: .horizontal) }
@@ -1337,6 +1361,10 @@ dashboard.stationManager = terminalCoordinator.stationManager
             chrome.onBrowserShownChange = { [weak self] shown in
                 self?.dashboardVC?.setBrowserVisible(shown)
             }
+            chrome.onToggleBrowserMaximized = { [weak self] in self?.toggleBrowserMaximized() }
+            chrome.onBrowserMaximizedChange = { [weak self] maximized in
+                self?.dashboardVC?.setBrowserMaximized(maximized)
+            }
             chrome.headerDelegate = self
             chrome.paneSharing = self
             chrome.onForkPane = { [weak self] in self?.forkOfferedPane() }
@@ -1683,10 +1711,13 @@ dashboard.stationManager = terminalCoordinator.stationManager
     }
 
     func moveFocus(_ axis: SplitAxis, positive: Bool) {
-        // Tab mode (compact, or Browser shown) presents the panes as a row of
-        // tabs: ⌘⌥←/→ walk the row, ⌘⌥↑/↓ have nowhere to go.
+        // Tab mode presents the panes as a row of tabs. Beside the Browser
+        // ⌘⌥←/→ walk the row and ⌘⌥↑/↓ have nowhere to go; compact, as
+        // before the Browser, walks it with either axis.
         if let dashboard = tabCoordinator.dashboardVC, dashboard.wantsPaneTabFocus {
-            if axis == .horizontal { dashboard.cyclePaneTab(forward: positive) }
+            if axis == .horizontal || dashboard.isCompactActive {
+                dashboard.cyclePaneTab(forward: positive)
+            }
             return
         }
         terminalCoordinator.moveFocus(axis, positive: positive)
@@ -2532,6 +2563,11 @@ extension MainWindowController: NSMenuItemValidation {
             return updateCoordinator.validateMenuItem(item)
         }
         if item.action == #selector(toggleZoomFocusedPane) {
+            if browserTakesZoomKey {
+                item.title = windowChrome?.browserMaximized == true ? "Restore Terminal" : "Fill Window with Browser"
+                return true
+            }
+            item.title = "Zoom Pane"
             return dashboardVC?.wantsPaneTabFocus != true
         }
         if item.action == #selector(toggleBrowser) {

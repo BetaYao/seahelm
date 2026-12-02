@@ -273,6 +273,25 @@ class DashboardViewController: NSViewController {
         }
     }
 
+    /// The Browser fills the window in Terminal's place (`WindowChromeController
+    /// .browserMaximized`). Filling takes the keyboard into the Browser; the
+    /// terminal it was in is out of sight. Giving the room back leaves it there.
+    private(set) var isBrowserMaximized = false
+
+    func setBrowserMaximized(_ maximized: Bool) {
+        guard isBrowserMaximized != maximized else { return }
+        isBrowserMaximized = maximized
+        if maximized, !keyboardIsInBrowser, let wt = currentWorktreePath {
+            browserPane(for: wt).focusContent()
+        }
+    }
+
+    /// The keyboard is somewhere in the Browser column.
+    var keyboardIsInBrowser: Bool {
+        guard let responder = view.window?.firstResponder as? NSView else { return false }
+        return responder.isDescendant(of: browserHostView)
+    }
+
     /// Re-apply zoom / pane tab strip after split, close, or focus changes.
     func refreshCompactPresentationIfNeeded() {
         if let split = activeSplitContainer {
@@ -1038,6 +1057,15 @@ class DashboardViewController: NSViewController {
     /// Make the active split leaf's Ghostty view first responder (immediate +
     /// deferred attempt, in case the hierarchy hasn't settled yet).
     private func focusActiveTerminalLeaf(tree: SplitTree? = nil) {
+        // The Browser fills the window: the terminal is out of sight, so the
+        // keyboard goes to the worktree's Browser instead.
+        if isBrowserMaximized {
+            if let wt = currentWorktreePath {
+                let pane = browserPane(for: wt)
+                DispatchQueue.main.async { pane.focusContent() }
+            }
+            return
+        }
         guard let tree = tree ?? activeSplitContainer?.tree else { return }
         let leafToFocus = tree.allLeaves.first(where: { $0.id == tree.focusedId }) ?? tree.allLeaves.first
         if let leaf = leafToFocus,

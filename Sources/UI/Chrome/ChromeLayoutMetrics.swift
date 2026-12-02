@@ -13,6 +13,9 @@ enum ChromeLayoutMetrics {
     static let browserToggleSize: CGFloat = 26
     static let browserToggleInset: CGFloat = 8
     static let headerHeight: CGFloat = 40
+    /// A header leading the window keeps this clear for the traffic lights
+    /// (`TerminalHeaderView.trafficLightSlot`: 12 + 70, and 8 after).
+    static let trafficLightClearance: CGFloat = 90
     /// Idle hairline.
     static let dividerVisualWidth: CGFloat = 1
     /// Hover / drag accent stroke (still centered in the hit strip).

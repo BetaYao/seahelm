@@ -44,7 +44,18 @@ final class WindowChromeController: NSViewController {
     private let browserContentHost = NSView()
     private let browserDivider = ChromeDividerView()
     private let browserToggle = ChromeIconButton()
+    /// Left of the toggle while the column is laid out: fill the window.
+    private let browserMaximizeButton = ChromeIconButton()
     private var browserWidthConstraint: NSLayoutConstraint!
+    /// The column fills the window in Terminal's place. Not persisted; ends
+    /// when the Browser is hidden or the window goes compact.
+    private(set) var browserMaximized = false
+    /// The maximize button (or ⇧⌘↩ with the keyboard in the Browser).
+    var onToggleBrowserMaximized: (() -> Void)?
+    /// Holds Terminal at the width it had while the Browser fills the window:
+    /// hidden, its grids keep their size, so nothing reflows (or SIGWINCHes)
+    /// on the way in or out.
+    private var terminalFrozenWidth: NSLayoutConstraint!
     /// Terminal ends where Browser begins (a hidden Browser is 0 wide)…
     private var terminalTrailingToBrowser: NSLayoutConstraint!
     /// …except while the compact drawer floats over it.
@@ -58,6 +69,9 @@ final class WindowChromeController: NSViewController {
     /// Terminal column switches between tabs and its split layout on this.
     var onBrowserShownChange: ((Bool) -> Void)?
     private var lastReportedBrowserShown: Bool?
+    /// The Browser started or stopped filling the window.
+    var onBrowserMaximizedChange: ((Bool) -> Void)?
+    private var lastReportedBrowserMaximized = false
 
     private var sidebarWidthConstraint: NSLayoutConstraint!
     /// Push layout: terminal leads off the sidebar's trailing edge.
@@ -345,6 +359,7 @@ final class WindowChromeController: NSViewController {
         view.addSubview(divider)
         view.addSubview(browserDivider)
         view.addSubview(browserToggle)
+        view.addSubview(browserMaximizeButton)
 
         browserColumn.addSubview(browserHeader)
         browserColumn.addSubview(browserContentHost)
@@ -385,6 +400,7 @@ final class WindowChromeController: NSViewController {
         terminalTrailingFullBleed = terminalColumn.trailingAnchor.constraint(
             equalTo: view.trailingAnchor)
         terminalTrailingFullBleed.isActive = false
+        terminalFrozenWidth = terminalColumn.widthAnchor.constraint(equalToConstant: 0)
 
         NSLayoutConstraint.activate([
             sidebarColumn.leadingAnchor.constraint(equalTo: view.leadingAnchor),
@@ -450,6 +466,9 @@ final class WindowChromeController: NSViewController {
                 equalTo: view.trailingAnchor, constant: -ChromeLayoutMetrics.browserToggleInset),
             browserToggle.centerYAnchor.constraint(
                 equalTo: view.topAnchor, constant: ChromeLayoutMetrics.headerHeight / 2),
+            browserMaximizeButton.trailingAnchor.constraint(
+                equalTo: browserToggle.leadingAnchor, constant: -2),
+            browserMaximizeButton.centerYAnchor.constraint(equalTo: browserToggle.centerYAnchor),
         ])
     }
 
@@ -477,10 +496,55 @@ final class WindowChromeController: NSViewController {
             browserToggle.heightAnchor.constraint(equalToConstant: ChromeLayoutMetrics.browserToggleSize),
         ])
         refreshBrowserToggleTint()
+
+        browserMaximizeButton.bezelStyle = .recessed
+        browserMaximizeButton.isBordered = false
+        browserMaximizeButton.imagePosition = .imageOnly
+        browserMaximizeButton.target = self
+        browserMaximizeButton.action = #selector(browserMaximizeClicked)
+        browserMaximizeButton.translatesAutoresizingMaskIntoConstraints = false
+        browserMaximizeButton.setAccessibilityIdentifier("chrome.icon.browserMaximize")
+        browserMaximizeButton.wantsLayer = true
+        browserMaximizeButton.layer?.cornerRadius = 7
+        browserMaximizeButton.isHidden = true
+        NSLayoutConstraint.activate([
+            browserMaximizeButton.widthAnchor.constraint(equalToConstant: ChromeLayoutMetrics.browserToggleSize),
+            browserMaximizeButton.heightAnchor.constraint(equalToConstant: ChromeLayoutMetrics.browserToggleSize),
+        ])
+        refreshBrowserMaximizeButton()
     }
 
     @objc private func browserToggleClicked() {
         onToggleBrowser?()
+    }
+
+    @objc private func browserMaximizeClicked() {
+        onToggleBrowserMaximized?()
+    }
+
+    private func refreshBrowserMaximizeButton() {
+        let symbol = browserMaximized
+            ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right"
+        let label = browserMaximized ? "Restore Terminal" : "Fill the Window with the Browser"
+        let config = NSImage.SymbolConfiguration(pointSize: 11, weight: .medium)
+        browserMaximizeButton.image = NSImage(systemSymbolName: symbol, accessibilityDescription: label)?
+            .withSymbolConfiguration(config)
+        browserMaximizeButton.setAccessibilityLabel(label)
+        browserMaximizeButton.setAccessibilityValue(browserMaximized ? "filled" : "column")
+        browserMaximizeButton.toolTip = browserMaximized
+            ? "Bring the Terminal back (⇧⌘↩)" : "Fill the window with the Browser (⇧⌘↩)"
+        browserMaximizeButton.contentTintColor = browserMaximized
+            ? SemanticColors.accent
+            : GhosttyBridge.shared.terminalChromeForeground.withAlphaComponent(0.55)
+    }
+
+    /// Fill the window with the docked Browser column, or give Terminal its
+    /// room back. Only while the column is laid out (shown, not compact).
+    func setBrowserMaximized(_ maximized: Bool) {
+        let maximized = maximized && state.browserVisible && !floatsSidebarOverTerminal
+        guard browserMaximized != maximized else { return }
+        browserMaximized = maximized
+        layoutBrowser(resync: true)
     }
 
     private func refreshBrowserToggleTint() {
@@ -505,6 +569,9 @@ final class WindowChromeController: NSViewController {
             return BrowserFit.drawerWidth(preferred: state.browserWidth, windowWidth: windowWidth)
         }
         guard state.browserVisible else { return 0 }
+        if browserMaximized {
+            return max(windowWidth - fleetWidthForBrowser, ChromeLayoutMetrics.minBrowserWidth)
+        }
         return BrowserFit.columnWidth(preferred: state.browserWidth, windowWidth: windowWidth,
                                       fleetWidth: fleetWidthForBrowser)
     }
@@ -513,19 +580,40 @@ final class WindowChromeController: NSViewController {
     /// re-sizes the terminal grids when Terminal's width moved; a window
     /// resize does that on its own and passes false.
     private func layoutBrowser(resync: Bool, settlesDim: Bool = true) {
+        // Filling the window only holds while the column is laid out.
+        if browserMaximized && (!state.browserVisible || floatsSidebarOverTerminal) {
+            browserMaximized = false
+        }
         let drawer = floatsSidebarOverTerminal && browserDrawerOpen
+        if browserMaximized && !terminalFrozenWidth.isActive {
+            terminalFrozenWidth.constant = max(terminalColumn.frame.width, ChromeLayoutMetrics.minTerminalWidth)
+        }
         let width = browserTargetWidth()
         let widthChanged = abs(browserWidthConstraint.constant - width) > 0.5
-        if drawer {
+        if browserMaximized {
+            terminalTrailingToBrowser.isActive = false
+            terminalTrailingFullBleed.isActive = false
+            terminalFrozenWidth.isActive = true
+        } else if drawer {
+            terminalFrozenWidth.isActive = false
             terminalTrailingToBrowser.isActive = false
             terminalTrailingFullBleed.isActive = true
         } else {
+            terminalFrozenWidth.isActive = false
             terminalTrailingFullBleed.isActive = false
             terminalTrailingToBrowser.isActive = true
         }
+        terminalColumn.isHidden = browserMaximized
+        let docked = width > 0 && !drawer
+        browserMaximizeButton.isHidden = !docked
+        // With no fleet beside it, the filling column keeps clear of the
+        // traffic lights, as the terminal header does.
+        browserHeader.setLeadingInset(browserMaximized && fleetWidthForBrowser == 0
+            ? ChromeLayoutMetrics.trafficLightClearance : 0)
+        refreshBrowserMaximizeButton()
         browserWidthConstraint.constant = width
         browserColumn.isHidden = width == 0
-        browserDivider.isHidden = width == 0 || drawer
+        browserDivider.isHidden = width == 0 || drawer || browserMaximized
         if drawer {
             browserColumn.shadow?.shadowColor = NSColor.black.withAlphaComponent(0.35)
             browserColumn.shadow?.shadowBlurRadius = 18
@@ -546,7 +634,12 @@ final class WindowChromeController: NSViewController {
             lastReportedBrowserShown = isBrowserShown
             onBrowserShownChange?(isBrowserShown)
         }
-        guard resync, widthChanged, !drawer else { return }
+        if lastReportedBrowserMaximized != browserMaximized {
+            lastReportedBrowserMaximized = browserMaximized
+            onBrowserMaximizedChange?(browserMaximized)
+        }
+        // Terminal's width is held while the Browser fills the window.
+        guard resync, widthChanged, !drawer, !browserMaximized else { return }
         view.layoutSubtreeIfNeeded()
         GhosttyBridge.shared.resyncAfterWindowResize()
     }

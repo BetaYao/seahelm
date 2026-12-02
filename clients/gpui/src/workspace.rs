@@ -274,6 +274,8 @@ pub struct Workspace {
     browser_wants_focus: bool,
     dragging_browser: bool,
     browser_divider_hover: bool,
+    /// The Browser fills the window in the terminal's place (not kept).
+    browser_maximized: bool,
 }
 
 
@@ -355,6 +357,7 @@ impl Workspace {
             browser_wants_focus: false,
             dragging_browser: false,
             browser_divider_hover: false,
+            browser_maximized: false,
         };
         Self::poll_pane_facts(cx);
         Self::poll_core(cx);
@@ -1313,6 +1316,11 @@ impl Workspace {
         self.settings_open = false;
         self.selected = Some(id.clone());
         self.close_drawer();
+        // Filling the window, the Browser keeps the keyboard: the terminal
+        // it would go to is out of sight.
+        if self.browser_fills() {
+            self.browser_wants_focus = true;
+        }
         self.side_follow(cx);
         // On screen in a frontmost window: a turn that ends here is seen.
         self.report_visible(window.is_window_active(), cx);
@@ -1877,6 +1885,13 @@ impl Workspace {
             self.sidebar_visible = false;
         } else if exited {
             self.sidebar_visible = self.user_sidebar_visible;
+            // The drawer is compact's: it does not come back by itself the
+            // next time the window narrows.
+            self.browser_drawer_open = false;
+        }
+        if entered {
+            // Compact lays no column out, so nothing to fill the window with.
+            self.browser_maximized = false;
         }
     }
 
@@ -2099,7 +2114,11 @@ impl Render for Workspace {
             .on_action(cx.listener(|w, _: &FocusPaneRight, window, cx| w.focus_pane(Direction::Right, window, cx)))
             .on_action(cx.listener(|w, _: &FocusPaneUp, window, cx| w.focus_pane(Direction::Up, window, cx)))
             .on_action(cx.listener(|w, _: &FocusPaneDown, window, cx| w.focus_pane(Direction::Down, window, cx)))
-            .on_action(cx.listener(|w, _: &ZoomPane, _, cx| w.toggle_zoom(cx)))
+            .on_action(cx.listener(|w, _: &ZoomPane, window, cx| {
+                if !w.zoom_browser(window, cx) {
+                    w.toggle_zoom(cx)
+                }
+            }))
             .on_action(cx.listener(|w, _: &ResizePaneLeft, _, cx| w.resize_pane(Axis::Horizontal, -0.05, cx)))
             .on_action(cx.listener(|w, _: &ResizePaneRight, _, cx| w.resize_pane(Axis::Horizontal, 0.05, cx)))
             .on_action(cx.listener(|w, _: &ResizePaneUp, _, cx| w.resize_pane(Axis::Vertical, -0.05, cx)))
@@ -2168,9 +2187,16 @@ impl Render for Workspace {
                 .size_0(),
             );
         }
-        root = root.child(self.terminal_column(title, pane_tabs, cards, body, window.is_maximized(), cx));
         let viewport = f32::from(window.viewport_size().width);
-        if self.browser_docked() {
+        if self.browser_fills() {
+            // The terminal is left out (its sessions run on); the Browser
+            // takes everything right of the fleet.
+            let fleet = if self.sidebar_docked() { width } else { 0.0 };
+            root = root.child(self.browser_column((viewport - fleet).max(browser::MIN_BROWSER), window.is_maximized(), cx));
+        } else {
+            root = root.child(self.terminal_column(title, pane_tabs, cards, body, window.is_maximized(), cx));
+        }
+        if self.browser_docked() && !self.browser_fills() {
             let browser_w = self.browser_column_width(viewport);
             root = root.child(self.browser_column(browser_w, window.is_maximized(), cx));
             root = root.child(self.browser_divider(browser_w, cx));
