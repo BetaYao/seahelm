@@ -117,6 +117,10 @@ final class WindowChromeController: NSViewController {
             guard let self else { return }
             self.view.layoutSubtreeIfNeeded()
             GhosttyBridge.shared.endLiveResize()
+            // Unlike the sidebar drag, this one reflows the terminals once it
+            // ends: Browser moves by hundreds of points, and a grid left at the
+            // old width shows half a column of nothing (or cuts lines off).
+            GhosttyBridge.shared.resyncAfterWindowResize()
             self.onStateChange?(self.state)
         }
         colorSchemeObserver = NotificationCenter.default.addObserver(
