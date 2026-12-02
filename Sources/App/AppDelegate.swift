@@ -166,7 +166,12 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         // Covers Cmd+Q and the menu item. The close-button path also lands here,
         // but QuitConfirmation has already latched the answer by then.
-        return QuitConfirmation.shouldQuit(for: mainWindowController?.window) ? .terminateNow : .terminateCancel
+        guard QuitConfirmation.shouldQuit(for: mainWindowController?.window) else { return .terminateCancel }
+        // A canvas writes an edit 300 ms after the last stroke; one made just
+        // before quitting is written out first.
+        guard CanvasView.anyLive else { return .terminateNow }
+        CanvasView.flushAll { sender.reply(toApplicationShouldTerminate: true) }
+        return .terminateLater
     }
 
     func applicationWillTerminate(_ notification: Notification) {

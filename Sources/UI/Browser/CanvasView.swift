@@ -14,6 +14,10 @@ import WebKit
 /// goes to the system.
 final class CanvasView: NSView, WKNavigationDelegate, WKUIDelegate {
 
+    /// Every canvas built and not yet freed, so quitting can write out what
+    /// each has not posted yet.
+    private static let live = NSHashTable<CanvasView>.weakObjects()
+
     let file: CanvasFile
     let webView: WKWebView
     private var pageReady = false
@@ -30,6 +34,7 @@ final class CanvasView: NSView, WKNavigationDelegate, WKUIDelegate {
         webView = WKWebView(frame: .zero, configuration: config)
         super.init(frame: .zero)
         proxy.target = self
+        Self.live.add(self)
         setAccessibilityIdentifier("browser.canvas")
 
         webView.navigationDelegate = self
@@ -68,12 +73,38 @@ final class CanvasView: NSView, WKNavigationDelegate, WKUIDelegate {
     /// Write out an edit the page has not posted yet (it waits 300 ms for the
     /// user to stop). The view stays alive until the page has answered, so a
     /// tab closed right after a stroke keeps the stroke.
-    func flush() {
-        guard pageReady else { return }
+    func flush(then done: (() -> Void)? = nil) {
+        guard pageReady else { done?(); return }
         webView.evaluateJavaScript("seahelmCanvas.flush()") { [self] result, _ in
-            if let json = result as? String { file.save(json) }
-            _ = self
+            if let json = result as? String {
+                file.save(json, then: done)
+            } else {
+                done?()
+            }
         }
+    }
+
+    /// Whether any canvas is built, so quitting has something to wait for.
+    static var anyLive: Bool { live.count > 0 }
+
+    /// Write out every canvas's unposted edit, then `done` on the main
+    /// thread: once all are on disk, or after `timeout` (a page that never
+    /// answers does not hold up quitting).
+    static func flushAll(timeout: TimeInterval = 1.5, then done: @escaping () -> Void) {
+        let views = live.allObjects
+        var finished = false
+        let finish = {
+            guard !finished else { return }
+            finished = true
+            done()
+        }
+        let group = DispatchGroup()
+        for view in views {
+            group.enter()
+            view.flush { group.leave() }
+        }
+        group.notify(queue: .main, execute: finish)
+        DispatchQueue.main.asyncAfter(deadline: .now() + timeout, execute: finish)
     }
 
     // MARK: Page messages
@@ -239,8 +270,9 @@ final class CanvasFile {
 
     /// Write `text`, unless it is what the file already says. In order, off
     /// the caller's thread.
-    func save(_ text: String) {
+    func save(_ text: String, then done: (() -> Void)? = nil) {
         queue.async { [self] in
+            defer { if let done { DispatchQueue.main.async(execute: done) } }
             // Known before it lands, so a poll in between reads the new
             // text as this side's own.
             lock.lock()
