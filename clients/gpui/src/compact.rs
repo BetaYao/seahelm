@@ -16,9 +16,9 @@ pub fn should_be_active(width: f32, currently_active: bool) -> bool {
     }
 }
 
-/// Pane tab strip: compact only with 2+ leaves (edit/preview is separate).
-pub fn should_show_pane_tabs(compact_active: bool, leaf_count: usize) -> bool {
-    compact_active && leaf_count > 1
+/// Pane tab strip: in compact, or beside the Browser column, with 2+ leaves.
+pub fn should_show_pane_tabs(compact_active: bool, browser_docked: bool, leaf_count: usize) -> bool {
+    (compact_active || browser_docked) && leaf_count > 1
 }
 
 #[cfg(test)]
@@ -50,9 +50,11 @@ mod tests {
     }
 
     #[test]
-    fn pane_tabs_need_compact_and_multiple_leaves() {
-        assert!(!should_show_pane_tabs(true, 1));
-        assert!(should_show_pane_tabs(true, 2));
-        assert!(!should_show_pane_tabs(false, 2));
+    fn pane_tabs_need_compact_or_the_browser_and_multiple_leaves() {
+        assert!(!should_show_pane_tabs(true, false, 1));
+        assert!(should_show_pane_tabs(true, false, 2));
+        assert!(!should_show_pane_tabs(false, false, 2));
+        assert!(should_show_pane_tabs(false, true, 2));
+        assert!(!should_show_pane_tabs(false, true, 1));
     }
 }
