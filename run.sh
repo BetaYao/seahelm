@@ -3,7 +3,6 @@ set -euo pipefail
 
 BUILD_DIR="$(pwd)/.build"
 CLEAN_RESTART=0
-APP_ARGS=()
 
 usage() {
   echo "Usage: $0 [--clean-restart]"
@@ -76,13 +75,25 @@ echo "==> Killing existing Seahelm..."
 # `SessionManager.cleanupOrphanSeahelmdClients` does it at app startup instead, where
 # `seahelmd list` identifies the session daemons that must survive. See #44.
 killall Seahelm seahelm 2>/dev/null || true
-sleep 1
+# `open` would only bring a still-quitting instance forward, so wait it out.
+for _ in $(seq 1 50); do
+  pgrep -x Seahelm >/dev/null || pgrep -x seahelm >/dev/null || break
+  sleep 0.1
+done
 
-echo "==> Launching Seahelm (Ctrl+C to quit)..."
-# Executable follows PRODUCT_NAME (Seahelm); keep the historical `seahelm`
-# path working on case-insensitive APFS via the same bundle.
-if [[ -x "$APP/Contents/MacOS/Seahelm" ]]; then
-  "$APP/Contents/MacOS/Seahelm" "${APP_ARGS[@]+"${APP_ARGS[@]}"}"
-else
-  "$APP/Contents/MacOS/seahelm" "${APP_ARGS[@]+"${APP_ARGS[@]}"}"
-fi
+# Launch through LaunchServices, not as a child of this shell. Run from a
+# terminal, the app's responsible process would be the terminal: macOS would
+# apply the terminal's TCC grants (Screen Recording, Accessibility) instead of
+# Seahelm's own, and memory views that sum by responsible process would count
+# Seahelm and every pane's agent tree (tsc, rustc, …) under the terminal too.
+# `open` hands the app this shell's environment, as the direct launch did;
+# main.swift scrubs the pane context it may carry (SEAHELM_PANE_ID, …).
+#
+# The log stays off the checkout: launchd opens it, and `open` fails with
+# -10810 when that path is on an external volume (no TCC grant there).
+LOG="$HOME/Library/Logs/Seahelm/run.log"
+mkdir -p "$(dirname "$LOG")"
+: > "$LOG"
+
+echo "==> Launching Seahelm (log: $LOG)..."
+open "$APP" --stdout "$LOG" --stderr "$LOG"
