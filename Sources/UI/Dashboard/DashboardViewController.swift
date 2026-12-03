@@ -235,6 +235,9 @@ class DashboardViewController: NSViewController {
     private var browserHeaderWired = false
     /// Something was opened while the Browser was off screen: show it.
     var onRequestShowBrowser: (() -> Void)?
+    /// The selection moved to another worktree: show or hide the Browser
+    /// column as that worktree last had it.
+    var onSelectedBrowserVisibility: ((Bool) -> Void)?
     /// A GitHub client for a repository's PR tabs, nil without a token.
     var prServiceProvider: ((_ owner: String, _ repo: String) -> GitHubPRService?)?
     /// Where each worktree's tabs are kept across launches.
@@ -1583,7 +1586,8 @@ extension DashboardViewController {
     /// header.
     func syncBrowserToSelection() {
         let path = currentWorktreePath
-        if path != shownBrowserPath || browserHostView.subviews.isEmpty {
+        let worktreeChanged = path != shownBrowserPath
+        if worktreeChanged || browserHostView.subviews.isEmpty {
             shownBrowserPath = path
             browserHostView.subviews.forEach { $0.removeFromSuperview() }
             if let path {
@@ -1599,6 +1603,19 @@ extension DashboardViewController {
             }
         }
         refreshBrowserTabs()
+        if worktreeChanged { onSelectedBrowserVisibility?(selectedBrowserVisible) }
+    }
+
+    /// Whether the Browser column is shown for the selected worktree — each
+    /// worktree keeps its own; one never toggled has it hidden.
+    var selectedBrowserVisible: Bool {
+        currentWorktreePath.map(browserTabStore.isVisible) ?? false
+    }
+
+    /// The user showed or hid the docked column: the selected worktree keeps it.
+    func recordBrowserVisible(_ visible: Bool) {
+        guard let wt = currentWorktreePath else { return }
+        browserTabStore.setVisible(visible, for: wt)
     }
 
     /// Forget the Browsers of worktrees that are gone from disk.

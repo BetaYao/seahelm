@@ -6,6 +6,17 @@ struct BrowserTabsState: Codable, Equatable {
     /// Index into `tabs` of the one on show.
     var active: Int?
     var recent: [BrowserTabRecord]
+    /// The Browser column is shown while this worktree is selected. Kept by
+    /// the store, not the pane (`BrowserPaneView.persistedState` leaves it
+    /// nil): absent reads as hidden.
+    var visible: Bool?
+
+    init(tabs: [BrowserTabRecord], active: Int?, recent: [BrowserTabRecord], visible: Bool? = nil) {
+        self.tabs = tabs
+        self.active = active
+        self.recent = recent
+        self.visible = visible
+    }
 }
 
 /// A Browser item on disk: `kind` plus the fields that kind needs. A record
@@ -71,7 +82,7 @@ struct BrowserTabRecord: Codable, Equatable {
     }
 }
 
-/// Every worktree's Browser tabs, in `~/.config/seahelm/browser-tabs.json`
+/// Every worktree's Browser tabs, and whether its Browser is shown, in `~/.config/seahelm/browser-tabs.json`
 /// rather than config.json: they change with every tab opened, and config.json
 /// is written by three copies of `Config` in this app and by other programs,
 /// where a stale copy saving later would put old tabs back.
@@ -99,9 +110,26 @@ final class BrowserTabStore {
 
     func state(for worktree: String) -> BrowserTabsState? { states[worktree] }
 
-    /// Keep `state` for `worktree` (an empty Browser keeps no entry).
+    /// Keep `state`'s tabs for `worktree`; whether its Browser is shown stays
+    /// as `setVisible` left it. An empty, hidden Browser keeps no entry.
     func set(_ state: BrowserTabsState, for worktree: String) {
-        let next: BrowserTabsState? = state.tabs.isEmpty && state.recent.isEmpty ? nil : state
+        var state = state
+        state.visible = states[worktree]?.visible
+        store(state, for: worktree)
+    }
+
+    /// Whether the Browser column is shown while `worktree` is selected.
+    func isVisible(_ worktree: String) -> Bool { states[worktree]?.visible == true }
+
+    func setVisible(_ visible: Bool, for worktree: String) {
+        var state = states[worktree] ?? BrowserTabsState(tabs: [], active: nil, recent: [])
+        state.visible = visible ? true : nil
+        store(state, for: worktree)
+    }
+
+    private func store(_ state: BrowserTabsState, for worktree: String) {
+        let empty = state.tabs.isEmpty && state.recent.isEmpty && state.visible != true
+        let next: BrowserTabsState? = empty ? nil : state
         guard states[worktree] != next else { return }
         states[worktree] = next
         scheduleSave()

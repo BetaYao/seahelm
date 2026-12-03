@@ -15,8 +15,9 @@ struct ChromeLayoutState: Equatable {
     var width: CGFloat
     private(set) var isCollapsed: Bool
     private(set) var activePane: ChromeLeftPane?
-    /// The Browser column (third column), shown or hidden window-wide. In
-    /// compact it is kept but not laid out; the drawer stands in for it.
+    /// The Browser column (third column) is shown: the selected worktree's
+    /// setting (`BrowserTabStore.isVisible`), adopted on every selection
+    /// change. In compact it is kept but not laid out; the drawer stands in.
     var browserVisible: Bool
     /// The Browser column's preferred width; the laid-out width may be less
     /// when the window cannot fit it (`BrowserFit.columnWidth`).

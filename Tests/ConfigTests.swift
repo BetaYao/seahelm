@@ -394,23 +394,31 @@ final class ConfigTests: XCTestCase {
 
     func testBrowserLayoutDefaults() throws {
         let config = try JSONDecoder().decode(Config.self, from: Data("{}".utf8))
-        XCTAssertFalse(config.browserVisible)
         XCTAssertEqual(config.browserWidth, ChromeLayoutMetrics.defaultBrowserWidth)
     }
 
     func testBrowserLayoutRoundTrips() throws {
         var config = Config()
-        config.browserVisible = true
         config.browserWidth = 640
         let decoded = try JSONDecoder().decode(Config.self, from: JSONEncoder().encode(config))
-        XCTAssertTrue(decoded.browserVisible)
         XCTAssertEqual(decoded.browserWidth, 640)
+    }
+
+    func testSaveKeepsTheGPUIClientsBrowserVisible() throws {
+        // browser_visible is the GPUI client's alone now (the macOS app keeps
+        // it per worktree in browser-tabs.json): a save leaves it as it is.
+        let existing = Data(#"{"browser_visible": true, "browser_width": 520}"#.utf8)
+        var config = Config()
+        config.browserWidth = 640
+        let merged = Config.merged(try JSONEncoder().encode(config), existing: existing, base: nil)
+        let object = try XCTUnwrap(JSONSerialization.jsonObject(with: merged) as? [String: Any])
+        XCTAssertEqual(object["browser_visible"] as? Bool, true)
+        XCTAssertEqual(object["browser_width"] as? Double, 640)
     }
 
     func testBrowserLayoutWrongTypesFallBack() throws {
         let json = #"{"browser_visible": "yes", "browser_width": "wide", "sidebar_width": 280}"#
         let config = try JSONDecoder().decode(Config.self, from: Data(json.utf8))
-        XCTAssertFalse(config.browserVisible)
         XCTAssertEqual(config.browserWidth, ChromeLayoutMetrics.defaultBrowserWidth)
         XCTAssertEqual(config.sidebarWidth, 280)
     }
