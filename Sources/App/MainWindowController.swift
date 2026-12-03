@@ -435,14 +435,12 @@ class MainWindowController: NSWindowController {
         tabCoordinator.config.sidebarWidth = config.sidebarWidth
         tabCoordinator.config.sidebarCollapsed = config.sidebarCollapsed
         tabCoordinator.config.sidebarActivePane = config.sidebarActivePane
-        tabCoordinator.config.browserVisible = config.browserVisible
         tabCoordinator.config.browserWidth = config.browserWidth
         // The terminal coordinator saves its own copy on every split; one
         // still holding launch-time chrome values would write them back.
         terminalCoordinator.config.sidebarWidth = config.sidebarWidth
         terminalCoordinator.config.sidebarCollapsed = config.sidebarCollapsed
         terminalCoordinator.config.sidebarActivePane = config.sidebarActivePane
-        terminalCoordinator.config.browserVisible = config.browserVisible
         terminalCoordinator.config.browserWidth = config.browserWidth
         config.save()
     }
@@ -561,7 +559,8 @@ class MainWindowController: NSWindowController {
     @objc func splitHorizontal() { splitFocusedPane(axis: .horizontal) }
     @objc func splitVertical() { splitFocusedPane(axis: .vertical) }
 
-    /// ⇧⌘B and the window's top-right toggle: show or hide the Browser column.
+    /// ⇧⌘B and the window's top-right toggle: show or hide the Browser column
+    /// for the selected worktree (each keeps its own, `BrowserTabStore`).
     /// In compact the column is not laid out, so this opens or closes the
     /// drawer instead and leaves the stored preference alone. Showing it never
     /// moves the keyboard: the terminal keeps focus.
@@ -572,7 +571,18 @@ class MainWindowController: NSWindowController {
             return
         }
         chromeState.toggleBrowser()
+        dashboardVC?.recordBrowserVisible(chromeState.browserVisible)
         if chromeState.browserVisible { growWindowForBrowser() }
+        applyChromeState(animated: false)
+    }
+
+    /// The selected worktree changed: its own Browser setting takes the
+    /// column. Unlike the toggle this never grows the window — the column
+    /// takes its room from Terminal (`BrowserFit.columnWidth`). In compact the
+    /// column is not laid out; the stored state waits for a wide window.
+    private func adoptSelectedBrowserVisibility(_ visible: Bool) {
+        guard chromeState.browserVisible != visible else { return }
+        chromeState.browserVisible = visible
         applyChromeState(animated: false)
     }
 
@@ -685,10 +695,6 @@ class MainWindowController: NSWindowController {
         }
         if let pane = chromeState.activePane, config.sidebarActivePane != pane.rawValue {
             config.sidebarActivePane = pane.rawValue
-            changed = true
-        }
-        if config.browserVisible != chromeState.browserVisible {
-            config.browserVisible = chromeState.browserVisible
             changed = true
         }
         if abs(config.browserWidth - chromeState.browserWidth) > 0.5 {
@@ -1359,7 +1365,7 @@ dashboard.stationManager = terminalCoordinator.stationManager
                 width: config.sidebarWidth,
                 collapsed: config.sidebarCollapsed,
                 activePane: ChromeLeftPane(rawValue: config.sidebarActivePane) ?? .firstMate,
-                browserVisible: config.browserVisible,
+                browserVisible: false,
                 browserWidth: config.browserWidth
             )
             chrome.applyState(chromeState, animated: false)
@@ -1404,6 +1410,10 @@ dashboard.stationManager = terminalCoordinator.stationManager
         chrome.setBrowserContent(dashboard.browserHostView)
         dashboard.browserHeaderProvider = { [weak chrome] in chrome?.browserTabsHeader }
         dashboard.onRequestShowBrowser = { [weak self] in self?.showBrowser() }
+        dashboard.onSelectedBrowserVisibility = { [weak self] visible in
+            self?.adoptSelectedBrowserVisibility(visible)
+        }
+        adoptSelectedBrowserVisibility(dashboard.selectedBrowserVisible)
         dashboard.prServiceProvider = { [weak self] owner, repo in
             guard let token = self?.resolvedGitHubToken, !token.isEmpty else { return nil }
             return GitHubPRService(token: token, owner: owner, repo: repo)
@@ -1848,7 +1858,6 @@ extension MainWindowController: NSWindowDelegate {
         if let pane = chromeState.activePane {
             config.sidebarActivePane = pane.rawValue
         }
-        config.browserVisible = chromeState.browserVisible
         config.browserWidth = chromeState.browserWidth
         // Capture the latest per-pane titles before tearing down the stations,
         // so restored panes show their real titles instead of the branch name.

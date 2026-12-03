@@ -61,6 +61,33 @@ final class BrowserTabStoreTests: XCTestCase {
         XCTAssertNil(store.state(for: "/w"))
     }
 
+    func testVisibilityIsKeptPerWorktree() {
+        let store = BrowserTabStore(fileURL: nil)
+        XCTAssertFalse(store.isVisible("/w/a"), "a worktree never toggled has it hidden")
+        store.setVisible(true, for: "/w/a")
+        XCTAssertTrue(store.isVisible("/w/a"))
+        XCTAssertFalse(store.isVisible("/w/b"))
+        store.setVisible(false, for: "/w/a")
+        XCTAssertNil(store.state(for: "/w/a"), "hidden and empty keeps no entry")
+    }
+
+    func testTabChangesKeepTheVisibility() {
+        let store = BrowserTabStore(fileURL: nil)
+        store.setVisible(true, for: "/w")
+        // The pane's own state never carries visibility.
+        store.set(BrowserTabsState(tabs: [BrowserTabRecord(.file(path: "/w/a"))], active: 0, recent: []), for: "/w")
+        XCTAssertTrue(store.isVisible("/w"))
+        store.set(BrowserTabsState(tabs: [], active: nil, recent: []), for: "/w")
+        XCTAssertTrue(store.isVisible("/w"), "closing the last tab leaves the column shown")
+    }
+
+    func testVisibilityIsReadByTheNextLaunch() {
+        let store = BrowserTabStore(fileURL: file, delay: 0)
+        store.setVisible(true, for: dir.path)
+        store.flush()
+        XCTAssertTrue(BrowserTabStore(fileURL: file).isVisible(dir.path))
+    }
+
     func testOnlyWorktreesGoneFromAMountedDiskAreForgotten() {
         let store = BrowserTabStore(fileURL: nil)
         let state = BrowserTabsState(tabs: [BrowserTabRecord(.file(path: "/a"))], active: 0, recent: [])

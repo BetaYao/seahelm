@@ -43,8 +43,6 @@ struct Config: Codable {
     var sidebarCollapsed: Bool
     /// Last chrome left pane (`ChromeLeftPane.rawValue`). Default First Mate.
     var sidebarActivePane: String
-    /// Whether the Browser column (the window's third column) is shown.
-    var browserVisible: Bool
     /// The Browser column's preferred width.
     var browserWidth: CGFloat
     /// First-launch marker. New installs start `false`; the first launch picks
@@ -94,7 +92,6 @@ struct Config: Codable {
         case sidebarWidth = "sidebar_width"
         case sidebarCollapsed = "sidebar_collapsed"
         case sidebarActivePane = "sidebar_active_pane"
-        case browserVisible = "browser_visible"
         case browserWidth = "browser_width"
         case onboardingCompleted = "onboarding_completed"
         case defaultAgent = "default_agent"
@@ -132,7 +129,6 @@ struct Config: Codable {
         sidebarWidth = 300
         sidebarCollapsed = false
         sidebarActivePane = ChromeLeftPane.firstMate.rawValue
-        browserVisible = false
         browserWidth = ChromeLayoutMetrics.defaultBrowserWidth
         onboardingCompleted = false
         defaultAgent = AgentType.claudeCode.rawValue
@@ -182,7 +178,6 @@ struct Config: Codable {
         let pane = container.lenient(String.self, forKey: .sidebarActivePane)
         sidebarActivePane = ChromeLeftPane(rawValue: pane ?? "")?.rawValue
             ?? ChromeLeftPane.firstMate.rawValue
-        browserVisible = container.lenient(Bool.self, forKey: .browserVisible) ?? false
         browserWidth = container.lenient(CGFloat.self, forKey: .browserWidth)
             ?? ChromeLayoutMetrics.defaultBrowserWidth
         // Missing key = legacy install → already launched. Explicit false = fresh.
