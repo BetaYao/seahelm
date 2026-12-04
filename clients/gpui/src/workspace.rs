@@ -2556,31 +2556,17 @@ impl Workspace {
             .when_some(pane_tabs, |d, tabs| d.child(div().ml(px(10.)).mr(px(8.)).h_full().flex_1().min_w_0().child(tabs)))
             .child(div().flex_1())
             .when(self.settings_open, |d| {
-                d.child(
-                    div()
-                        .id("close-settings")
-                        .mr(px(12.))
-                        .px(px(6.))
-                        .cursor_pointer()
-                        .text_size(px(14.))
-                        .text_color(tokens::alpha(fg, 0.55))
-                        .hover(|s| s.text_color(fg))
-                        .child("×")
-                        .on_click(cx.listener(Self::toggle_settings)),
-                )
+                // A glyph in a toolbar button, as the icons beside it: a
+                // "×" character drew a size smaller than they are.
+                d.child(div().mr(px(8.)).child(chrome_icon("x", false).id("close-settings").on_click(cx.listener(Self::toggle_settings))))
             })
             .when(self.first_mate_open && !self.settings_open, |d| {
                 d.child(
-                    div()
-                        .id("close-first-mate")
-                        .mr(px(12.))
-                        .px(px(6.))
-                        .cursor_pointer()
-                        .text_size(px(14.))
-                        .text_color(tokens::alpha(fg, 0.55))
-                        .hover(|s| s.text_color(fg))
-                        .child("×")
-                        .on_click(cx.listener(|w, _: &ClickEvent, window, cx| w.toggle_first_mate(window, cx))),
+                    div().mr(px(8.)).child(
+                        chrome_icon("x", false)
+                            .id("close-first-mate")
+                            .on_click(cx.listener(|w, _: &ClickEvent, window, cx| w.toggle_first_mate(window, cx))),
+                    ),
                 )
             })
             // Expand fleet when collapsed (compact or ⌘B), as the macOS terminal header does.
@@ -2593,7 +2579,8 @@ impl Workspace {
                     ),
                 )
             })
-            .when(!self.browser_docked(), |d| d.child(self.browser_toggle(cx)))
+            // Settings is a page of its own: no Browser to show beside it.
+            .when(!self.browser_docked() && !self.settings_open, |d| d.child(self.browser_toggle(cx)))
             .when(!platform::MAC && !self.browser_docked(), |d| d.child(caption_buttons(maximized)));
         let body = match body {
             Some(b) => b,
