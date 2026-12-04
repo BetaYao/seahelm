@@ -240,8 +240,6 @@ class DashboardViewController: NSViewController {
     /// The selection moved to another worktree: show or hide the Browser
     /// column as that worktree last had it.
     var onSelectedBrowserVisibility: ((Bool) -> Void)?
-    /// A GitHub client for a repository's PR tabs, nil without a token.
-    var prServiceProvider: ((_ owner: String, _ repo: String) -> GitHubPRService?)?
     /// Where each worktree's tabs are kept across launches.
     var browserTabStore: BrowserTabStore = .shared
 
@@ -1572,7 +1570,6 @@ extension DashboardViewController {
         if let pane = browserPanes[wt] { return pane }
         let pane = BrowserPaneView()
         pane.worktreePath = wt
-        pane.prService = { [weak self] owner, repo in self?.prServiceProvider?(owner, repo) }
         if let kept = browserTabStore.state(for: wt) { pane.restore(kept) }
         pane.onTabsChange = { [weak self, weak pane] in
             guard let self, let pane else { return }

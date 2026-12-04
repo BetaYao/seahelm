@@ -1422,10 +1422,6 @@ dashboard.stationManager = terminalCoordinator.stationManager
             self?.adoptSelectedBrowserVisibility(visible)
         }
         adoptSelectedBrowserVisibility(dashboard.selectedBrowserVisible)
-        dashboard.prServiceProvider = { [weak self] owner, repo in
-            guard let token = self?.resolvedGitHubToken, !token.isEmpty else { return nil }
-            return GitHubPRService(token: token, owner: owner, repo: repo)
-        }
         TerminalLinkOpener.browserRouter = { [weak dashboard] url in
             dashboard?.openWebInBrowser(url) ?? false
         }
@@ -2094,26 +2090,6 @@ extension MainWindowController: SplitContainerDelegate {
 
     func splitContainer(_ view: SplitContainerView, didRequestPreview url: URL) {
         dashboardVC?.openFile(path: url.path)
-    }
-
-    func splitContainer(_ view: SplitContainerView, didRequestPRPreview owner: String, repo: String, number: Int) {
-        guard let dashboardVC else { return }
-        let token = resolvedGitHubToken
-        if token.isEmpty {
-            let alert = NSAlert()
-            alert.alertStyle = .informational
-            alert.messageText = "GitHub Token Required"
-            alert.informativeText = "No GitHub token found. Options:\n\n"
-                + "1. Add to project .env file:\n   GITHUB_TOKEN=ghp_xxx\n\n"
-                + "2. Set local git config:\n   cd <repo> && git config github.token ghp_xxx\n\n"
-                + "3. Install gh CLI and login:\n   brew install gh && gh auth login\n\n"
-                + "4. Store in system keychain:\n   git credential-store store <<EOF\n   protocol=https\n   host=github.com\n   username=token\n   password=ghp_xxx\n   EOF\n\n"
-                + "5. Set environment variable:\n   export GITHUB_TOKEN=ghp_xxx"
-            alert.addButton(withTitle: "OK")
-            alert.runModal()
-            return
-        }
-        dashboardVC.openInBrowser(.pullRequest(owner: owner, repo: repo, number: number))
     }
 
     func splitContainerDidChangeLayout(_ view: SplitContainerView) {

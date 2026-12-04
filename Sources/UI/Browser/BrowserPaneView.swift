@@ -19,9 +19,6 @@ final class BrowserPaneView: NSView {
         /// A web tab: its own id (it navigates, so its address is no name for
         /// it) and the page it shows, nil while blank.
         case web(id: String, url: URL?)
-        /// A repository's open pull requests, and one of them.
-        case pullRequests(owner: String, repo: String)
-        case pullRequest(owner: String, repo: String, number: Int)
         /// A new tab: the start page, until something is picked on it, which
         /// then takes this tab's place. Never kept across launches.
         case start(id: String)
@@ -35,8 +32,6 @@ final class BrowserPaneView: NSView {
             case .file(let path): return "file:\(path)"
             case .change(_, let path): return "change:\(path)"
             case .web(let id, _): return "web:\(id)"
-            case .pullRequests(let owner, let repo): return "prs:\(owner)/\(repo)"
-            case .pullRequest(let owner, let repo, let number): return "pr:\(owner)/\(repo)#\(number)"
             case .start(let id): return "start:\(id)"
             }
         }
@@ -64,10 +59,6 @@ final class BrowserPaneView: NSView {
                     return url.port.map { "\(host):\($0)" } ?? host
                 }
                 return url.absoluteString
-            case .pullRequests:
-                return "Pull Requests"
-            case .pullRequest(_, _, let number):
-                return "PR #\(number)"
             case .start:
                 return "New Tab"
             }
@@ -79,8 +70,6 @@ final class BrowserPaneView: NSView {
             case .file(let path): return CanvasFile.isCanvas(path) ? "scribble.variable" : "doc.text"
             case .change: return "plusminus"
             case .web: return "globe"
-            case .pullRequests: return "list.bullet"
-            case .pullRequest: return "arrow.triangle.pull"
             case .start: return "plus"
             }
         }
@@ -109,10 +98,6 @@ final class BrowserPaneView: NSView {
 
         var title: String { pageTitle ?? item.title }
     }
-
-    /// The GitHub client for a repository's PR tabs, nil without a token.
-    /// Set by the dashboard.
-    var prService: ((_ owner: String, _ repo: String) -> GitHubPRService?)?
 
     /// Tabs opened, closed or switched: the header's strip redraws.
     var onTabsChange: (() -> Void)?
@@ -184,15 +169,15 @@ final class BrowserPaneView: NSView {
     // MARK: Tabs
 
     /// Show `item`, opening a tab for it unless it has one — right of the tab
-    /// on screen. A change, a PR or a PR list is read again when reopened
-    /// (they move on, and a token may have turned up since); a file keeps its editor, and with it unsaved edits; a page already on
+    /// on screen. A change is read again when reopened
+    /// (it moves on); a file keeps its editor, and with it unsaved edits; a page already on
     /// show in a tab is that tab.
     func open(_ item: Item) {
         let key: String
         if let i = existingIndex(for: item) {
             key = tabs[i].item.key
             switch item {
-            case .change, .pullRequest, .pullRequests:
+            case .change:
                 let old = tabs[i].content
                 tabs[i].content = makeContent(item)
                 tabs[i].pageTitle = nil
@@ -481,27 +466,6 @@ final class BrowserPaneView: NSView {
             page.setRecent(recentEntries)
             wireStartPage(page, replacing: key)
             return page
-        case .pullRequests(let owner, let repo):
-            guard let service = prService?(owner, repo) else { return Self.noToken(onClose: onClose) }
-            let list = PRListView(service: service)
-            list.onSelectPR = { [weak self] pr in
-                self?.open(.pullRequest(owner: owner, repo: repo, number: pr.number))
-                self?.focusContent()
-            }
-            return CenterOverlayView(content: list, embedded: true, onClose: onClose)
-        case .pullRequest(let owner, let repo, let number):
-            guard let service = prService?(owner, repo) else { return Self.noToken(onClose: onClose) }
-            let diff = PRDiffView(service: service, number: number)
-            diff.onTitle = { [weak self] title in
-                guard let self, let i = self.tabs.firstIndex(where: { $0.item.key == key }) else { return }
-                self.tabs[i].pageTitle = title
-                self.onTabsChange?()
-            }
-            diff.onShowList = { [weak self] in
-                self?.open(.pullRequests(owner: owner, repo: repo))
-                self?.focusContent()
-            }
-            return CenterOverlayView(content: diff, embedded: true, onClose: onClose)
         case .change(let worktreePath, let path):
             return CenterOverlayView(content: DiffReviewView(worktreePath: worktreePath, selectedPath: path),
                                      embedded: true, onClose: onClose)
@@ -534,14 +498,6 @@ final class BrowserPaneView: NSView {
             }
             return loading
         }
-    }
-
-    private static func noToken(onClose: @escaping () -> Void) -> NSView {
-        let label = NSTextField(wrappingLabelWithString:
-            "No GitHub token: set GITHUB_TOKEN, `git config github.token`, or sign in with `gh auth login`.")
-        label.textColor = Theme.textSecondary
-        label.alignment = .center
-        return CenterOverlayView(content: label, embedded: true, onClose: onClose)
     }
 
     /// The editor (with Save / Preview) for text, else a read-only fallback.

@@ -17,13 +17,24 @@ final class BrowserTabStoreTests: XCTestCase {
 
     private var file: URL { dir.appendingPathComponent("browser-tabs.json") }
 
+    /// Pull-request tabs are gone: one kept by an older build reads as
+    /// nothing, and the rest of the file still loads.
+    func testAPullRequestTabFromAnOlderBuildIsSkipped() throws {
+        let json = #"""
+        {"tabs": [{"kind": "pr", "owner": "o", "repo": "r", "number": 9},
+                  {"kind": "file", "path": "/w/a"}],
+         "active": 1, "recent": [{"kind": "prs", "owner": "o", "repo": "r"}]}
+        """#
+        let state = try JSONDecoder().decode(BrowserTabsState.self, from: Data(json.utf8))
+        XCTAssertEqual(state.tabs.compactMap(\.item), [.file(path: "/w/a")])
+        XCTAssertEqual(state.recent.compactMap(\.item), [])
+    }
+
     func testEveryKindOfItemRoundTrips() {
         let items: [BrowserPaneView.Item] = [
             .file(path: "/w/a.swift"),
             .change(worktreePath: "/w", path: "b.swift"),
             .web(URL(string: "http://localhost:3000/x")!),
-            .pullRequests(owner: "o", repo: "r"),
-            .pullRequest(owner: "o", repo: "r", number: 9),
         ]
         for item in items {
             let back = BrowserTabRecord(item).item
@@ -127,7 +138,7 @@ final class BrowserTabStoreTests: XCTestCase {
     func testRestoringBuildsOnlyTheTabOnShow() {
         let a = BrowserPaneView.Item.file(path: "/w/a")
         let b = BrowserPaneView.Item.change(worktreePath: "/w", path: "b")
-        let c = BrowserPaneView.Item.pullRequests(owner: "o", repo: "r")
+        let c = BrowserPaneView.Item.file(path: "/w/c")
         let state = BrowserTabsState(tabs: [a, b, c].map(BrowserTabRecord.init), active: 1,
                                      recent: [BrowserTabRecord(a)])
         let pane = BrowserPaneView()
