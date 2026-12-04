@@ -114,11 +114,19 @@ jobs:
 
       # The committed project must be what project.yml generates: a source
       # file added without `xcodegen generate` builds locally (Xcode picked it
-      # up) and is missing for everyone else.
+      # up) and is missing for everyone else. Pinned to the xcodegen the
+      # project is generated with: each release writes the files a little
+      # differently (2.49 adds `buildArchitectures` to every scheme), so the
+      # latest from Homebrew fails a project that is up to date. Raise this
+      # together with regenerating the project.
       - name: Check the Xcode project is generated
+        env:
+          XCODEGEN_VERSION: "2.46.0"
         run: |
-          brew install xcodegen >/dev/null
-          xcodegen generate --quiet
+          curl -fsSL -o "$RUNNER_TEMP/xcodegen.zip" \
+            "https://github.com/yonaskolb/XcodeGen/releases/download/${XCODEGEN_VERSION}/xcodegen.zip"
+          unzip -q "$RUNNER_TEMP/xcodegen.zip" -d "$RUNNER_TEMP"
+          "$RUNNER_TEMP/xcodegen/bin/xcodegen" generate --quiet
           git diff --exit-code -- seahelm.xcodeproj || {
             echo "::error::seahelm.xcodeproj is out of date: run \`xcodegen generate\` and commit it"
             exit 1
