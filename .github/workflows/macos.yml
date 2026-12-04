@@ -1,14 +1,15 @@
 name: macOS
 
-# The macOS app and its unit tests, compiled on every pull request that can
-# change them. Before this, a Swift-only PR ran no checks at all: CI covered
+# The macOS app and its unit tests, built and run on every pull request that
+# can change them. Before this, a Swift-only PR ran no checks at all: CI covered
 # the Rust workspace (windows.yml) and the site, and the app was first built
 # by a release.
 #
-# Compiles only (`build-for-testing`): the app, the seahelm-core / seahelmd
-# binaries its "Embed and sign seahelmd" phase builds, the canvas page, and
-# the seahelmTests bundle. Unsigned, as package_release.sh builds before it
-# signs.
+# `build-for-testing` compiles the app, the seahelm-core / seahelmd binaries
+# its "Embed and sign seahelmd" phase builds, the canvas page, and the
+# seahelmTests bundle, unsigned, as package_release.sh builds before it signs;
+# `test-without-building` then runs the unit tests (not the UI tests, which
+# need run_ui_tests.sh's scratch daemons).
 
 on:
   push:
@@ -36,7 +37,7 @@ concurrency:
 
 jobs:
   build:
-    name: Build app and unit tests
+    name: Build app and run unit tests
     runs-on: macos-15
     timeout-minutes: 60
     steps:
@@ -151,9 +152,31 @@ jobs:
             | grep -E "error:|\*\* .* (SUCCEEDED|FAILED) \*\*" || true
           grep -q "\*\* TEST BUILD SUCCEEDED \*\*" "$RUNNER_TEMP/xcodebuild.log"
 
-      - name: Upload build log
+      - name: Run unit tests
+        timeout-minutes: 30
+        run: |
+          set -o pipefail
+          xcodebuild \
+            -project seahelm.xcodeproj \
+            -scheme seahelmTests \
+            -configuration Debug \
+            -derivedDataPath .build \
+            -destination "platform=macOS,arch=arm64" \
+            -resultBundlePath "$RUNNER_TEMP/UnitTests.xcresult" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            test-without-building \
+            | tee "$RUNNER_TEMP/xcodebuild-test.log" \
+            | grep -E "error:|' failed|Executed [0-9]+ tests|\*\* .* (SUCCEEDED|FAILED) \*\*" || true
+          grep -q "\*\* TEST EXECUTE SUCCEEDED \*\*" "$RUNNER_TEMP/xcodebuild-test.log"
+
+      - name: Upload logs and test results
         if: failure()
         uses: actions/upload-artifact@v6
         with:
-          name: xcodebuild-log
-          path: ${{ runner.temp }}/xcodebuild.log
+          name: xcodebuild-logs
+          path: |
+            ${{ runner.temp }}/xcodebuild.log
+            ${{ runner.temp }}/xcodebuild-test.log
+            ${{ runner.temp }}/UnitTests.xcresult
