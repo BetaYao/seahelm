@@ -1,0 +1,159 @@
+name: macOS
+
+# The macOS app and its unit tests, compiled on every pull request that can
+# change them. Before this, a Swift-only PR ran no checks at all: CI covered
+# the Rust workspace (windows.yml) and the site, and the app was first built
+# by a release.
+#
+# Compiles only (`build-for-testing`): the app, the seahelm-core / seahelmd
+# binaries its "Embed and sign seahelmd" phase builds, the canvas page, and
+# the seahelmTests bundle. Unsigned, as package_release.sh builds before it
+# signs.
+
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - "**.md"
+      - "docs/**"
+      - "site/**"
+      - "clients/gpui/**"
+      - ".github/workflows/windows.yml"
+      - ".github/workflows/deploy-site.yml"
+  pull_request:
+    paths-ignore:
+      - "**.md"
+      - "docs/**"
+      - "site/**"
+      - "clients/gpui/**"
+      - ".github/workflows/windows.yml"
+      - ".github/workflows/deploy-site.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: macos-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build app and unit tests
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+        with:
+          submodules: recursive
+
+      # Same Xcode as the release: what compiles here is what ships.
+      - name: Select Xcode
+        uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: "16.1"
+
+      # GhosttyKit: the cache warm-ghostty-cache.yml keeps on main (readable
+      # from every ref), keyed as the release keys it. Built here only on a
+      # miss, i.e. a PR that bumps the submodule or a patch.
+      - name: Resolve Ghostty commit
+        id: ghostty
+        run: echo "sha=$(git ls-tree HEAD ghostty | awk '{print $3}')-$(cat scripts/ghostty-patches/*.patch 2>/dev/null | shasum -a 256 | cut -c1-12)" >> "$GITHUB_OUTPUT"
+
+      - name: Cache GhosttyKit.xcframework
+        id: ghosttycache
+        uses: actions/cache@v5
+        with:
+          path: ~/.cache/seahelm/ghosttykit
+          key: ghosttykit-${{ steps.ghostty.outputs.sha }}
+          restore-keys: ghosttykit-
+
+      - name: Resolve required Zig version
+        id: zigver
+        if: steps.ghosttycache.outputs.cache-hit != 'true'
+        run: |
+          v=$(sed -n 's/.*minimum_zig_version = "\([^"]*\)".*/\1/p' ghostty/build.zig.zon | head -1)
+          [ -n "$v" ] || { echo "no minimum_zig_version in ghostty/build.zig.zon" >&2; exit 1; }
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+
+      - name: Install Zig
+        if: steps.ghosttycache.outputs.cache-hit != 'true'
+        uses: mlugg/setup-zig@v2
+        with:
+          version: ${{ steps.zigver.outputs.version }}
+
+      # With the cache populated this only links the xcframework into the
+      # checkout and syncs ghostty.h.
+      - name: Set up GhosttyKit
+        run: ./scripts/setup.sh
+
+      # libghostty-vt for seahelmd, fetched by build-seahelmd.sh (the official
+      # XCFramework, no Zig) and keyed as the release keys it.
+      - name: Cache libghostty-vt
+        uses: actions/cache@v5
+        with:
+          path: ~/.cache/seahelm/libghostty-vt
+          key: libghostty-vt-arm64-${{ hashFiles('seahelmd/vendor/build-vt.sh') }}
+
+      # build-seahelmd.sh builds into seahelmd/target whatever the shell says.
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: seahelmd -> target
+
+      - name: Cache canvas page
+        uses: actions/cache@v5
+        with:
+          path: ~/.cache/seahelm/canvas
+          key: canvas-${{ hashFiles('clients/canvas/package-lock.json', 'clients/canvas/src/**', 'clients/canvas/scripts/**', 'clients/canvas/index.html', 'clients/canvas/vite.config.js') }}
+
+      - name: Cache SwiftPM dependencies
+        uses: actions/cache@v5
+        with:
+          path: ~/Library/Caches/org.swift.swiftpm
+          key: spm-${{ hashFiles('**/Package.resolved', 'project.yml') }}
+          restore-keys: spm-
+
+      # The committed project must be what project.yml generates: a source
+      # file added without `xcodegen generate` builds locally (Xcode picked it
+      # up) and is missing for everyone else. Pinned to the xcodegen the
+      # project is generated with: each release writes the files a little
+      # differently (2.49 adds `buildArchitectures` to every scheme), so the
+      # latest from Homebrew fails a project that is up to date. Raise this
+      # together with regenerating the project.
+      - name: Check the Xcode project is generated
+        env:
+          XCODEGEN_VERSION: "2.46.0"
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/xcodegen.zip" \
+            "https://github.com/yonaskolb/XcodeGen/releases/download/${XCODEGEN_VERSION}/xcodegen.zip"
+          unzip -q "$RUNNER_TEMP/xcodegen.zip" -d "$RUNNER_TEMP"
+          "$RUNNER_TEMP/xcodegen/bin/xcodegen" generate --quiet
+          git diff --exit-code -- seahelm.xcodeproj || {
+            echo "::error::seahelm.xcodeproj is out of date: run \`xcodegen generate\` and commit it"
+            exit 1
+          }
+
+      - name: Build app and unit tests
+        run: |
+          set -o pipefail
+          xcodebuild \
+            -project seahelm.xcodeproj \
+            -scheme seahelmTests \
+            -configuration Debug \
+            -derivedDataPath .build \
+            -destination "platform=macOS,arch=arm64" \
+            -skipPackagePluginValidation \
+            -skipMacroValidation \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build-for-testing \
+            | tee "$RUNNER_TEMP/xcodebuild.log" \
+            | grep -E "error:|\*\* .* (SUCCEEDED|FAILED) \*\*" || true
+          grep -q "\*\* TEST BUILD SUCCEEDED \*\*" "$RUNNER_TEMP/xcodebuild.log"
+
+      - name: Upload build log
+        if: failure()
+        uses: actions/upload-artifact@v6
+        with:
+          name: xcodebuild-log
+          path: ${{ runner.temp }}/xcodebuild.log
