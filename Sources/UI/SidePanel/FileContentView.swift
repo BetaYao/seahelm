@@ -7,6 +7,12 @@ final class FileContentView: NSView {
     /// Returns the file's text if it is valid UTF-8 and its byte size is ≤ maxBytes; otherwise nil.
     /// Checks file size via FileManager before reading to avoid loading oversized files.
     static func readContent(at path: String, maxBytes: Int = 1_048_576) -> String? {
+        // seahelm-core's read when it answers (`CoreGit`); the disk here otherwise.
+        switch CoreGit.read(path: path, maxBytes: maxBytes) {
+        case .text(let text): return text
+        case .unreadable: return nil
+        case nil: break
+        }
         let fm = FileManager.default
         guard let attrs = try? fm.attributesOfItem(atPath: path),
               let fileSize = attrs[.size] as? Int,

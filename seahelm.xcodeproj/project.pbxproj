@@ -215,6 +215,7 @@
 		7D09CC05B794C0D59CA4146B /* WindowChromeController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0105E0FAF9CFF482771DB785 /* WindowChromeController.swift */; };
 		7DCD8971DE8D081747EA3A9A /* TerminalTranscriptTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 52BC82FB2BA068E9AAA2C118 /* TerminalTranscriptTests.swift */; };
 		7DD2666A7F2FE0E895A38F8B /* WorktreeTaskStoreTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = DF2F9EA56DB31E6555203E06 /* WorktreeTaskStoreTests.swift */; };
+		7DFB41E3C6FDF13DDADAA979 /* CoreGit.swift in Sources */ = {isa = PBXBuildFile; fileRef = B0736F970AA0747562E44B4C /* CoreGit.swift */; };
 		7E4CF1EE17A0339C8570B80F /* TerminalLinkPolicyTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 964F34F7086821A02793C06D /* TerminalLinkPolicyTests.swift */; };
 		7E73C1FAA15054E71BDFDEF8 /* GitHubReturnPRClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7E584B1D165D21C28521196B /* GitHubReturnPRClient.swift */; };
 		7ED2875B97C74F9DF0DF3F79 /* PaneWorkingDirectory.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC5DCCDD64708BEB08D20C0A /* PaneWorkingDirectory.swift */; };
@@ -401,6 +402,7 @@
 		DBC71AE11E16638FD7EE341D /* DashboardViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = BCEC0119082025691BCED456 /* DashboardViewController.swift */; };
 		DCD355D8BE1EF13AECD21332 /* ChromeHeaderDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3F4CB69B94BFFAB30A5D430C /* ChromeHeaderDelegate.swift */; };
 		DD26E727E1605031773062C1 /* Region.swift in Sources */ = {isa = PBXBuildFile; fileRef = 777994FF5519110FAD559388 /* Region.swift */; };
+		DE86F9188025F567006487B5 /* CoreGitTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 451C0AED7B00CAAB75716DCB /* CoreGitTests.swift */; };
 		DEDCDC483983AFA6EE444A63 /* ProcessProbe.swift in Sources */ = {isa = PBXBuildFile; fileRef = 16F923AC4CC69AE72ABE17C5 /* ProcessProbe.swift */; };
 		DF435FEBFAFFAB058E34A71C /* AgentSessionRef.swift in Sources */ = {isa = PBXBuildFile; fileRef = E7B9CCF0AFEC7E34EB93A779 /* AgentSessionRef.swift */; };
 		E00A9B162C4B83D6AD34435A /* SettingsWindowController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5FE8A11E17EFB437EEA5C2A2 /* SettingsWindowController.swift */; };
@@ -583,6 +585,7 @@
 		42E7300FEE6468E0C6CDD629 /* DashboardViewControllerClickTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DashboardViewControllerClickTests.swift; sourceTree = "<group>"; };
 		448BBAB293764647E8FDB894 /* WorktreeGroupingTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorktreeGroupingTests.swift; sourceTree = "<group>"; };
 		4509A8F3AD1752AD8AA26FD3 /* FileChangeWatcher.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FileChangeWatcher.swift; sourceTree = "<group>"; };
+		451C0AED7B00CAAB75716DCB /* CoreGitTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CoreGitTests.swift; sourceTree = "<group>"; };
 		460C8DB05326195FB83F2CF3 /* MessageEvent.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MessageEvent.swift; sourceTree = "<group>"; };
 		46E47F3F2A5E58B95307761C /* AutomationRules.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AutomationRules.swift; sourceTree = "<group>"; };
 		472ACEFBD0F23747FC60EB0D /* TerminalHeaderViewTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalHeaderViewTests.swift; sourceTree = "<group>"; };
@@ -772,6 +775,7 @@
 		B02AE5789115FC73A4CF4BF2 /* CursorHooksSetup.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CursorHooksSetup.swift; sourceTree = "<group>"; };
 		B031AB8F05EAC5C260C26F92 /* TerminalDrop.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalDrop.swift; sourceTree = "<group>"; };
 		B032E95F9035447EBF27883B /* GitDiff.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GitDiff.swift; sourceTree = "<group>"; };
+		B0736F970AA0747562E44B4C /* CoreGit.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CoreGit.swift; sourceTree = "<group>"; };
 		B07FF7C768D8C4871A88AA48 /* WorkspaceManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkspaceManager.swift; sourceTree = "<group>"; };
 		B18B71C7A49633D6D41985CC /* WorktreeFileIndex.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorktreeFileIndex.swift; sourceTree = "<group>"; };
 		B1F8F0872016D6CEB27B9039 /* SessionLabel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionLabel.swift; sourceTree = "<group>"; };
@@ -977,6 +981,7 @@
 				59692DA15A0ECE1060836FB0 /* ControlSocketServer.swift */,
 				9DFA1E14FB82A9EAC0B2125D /* CoreClient.swift */,
 				274529FDBD6A848D425D0A5F /* CoreDecode.swift */,
+				B0736F970AA0747562E44B4C /* CoreGit.swift */,
 				F971AB18377E05CD6FF08499 /* CoreLink.swift */,
 				E97BC755B8D8D2550A1A7668 /* CoreMessages.swift */,
 				61FC2706C44152879AA81099 /* CoreSocketClient.swift */,
@@ -1361,6 +1366,7 @@
 				4AC1BAD4A2F2FD577B157E07 /* ControlRouterTests.swift */,
 				536A8D31229E4F3D3D5D4DE8 /* ControlSocketServerTests.swift */,
 				E99BE7243966A7DC6D567BBB /* CoreDecodeTests.swift */,
+				451C0AED7B00CAAB75716DCB /* CoreGitTests.swift */,
 				26B91DC57FC93DE36F017EA1 /* CoreLinkTests.swift */,
 				5EE7B36FE936C4D60F026A14 /* CursorHooksSetupTests.swift */,
 				201D21B0CA40F70C2EDF3073 /* CursorSessionTitleLookupTests.swift */,
@@ -1938,6 +1944,7 @@
 				C66B5A4B5074F80C20AEA90E /* ControlRouterTests.swift in Sources */,
 				1F17BE40E11A063D21FD2B1C /* ControlSocketServerTests.swift in Sources */,
 				9D3EB10E6575280219AC1946 /* CoreDecodeTests.swift in Sources */,
+				DE86F9188025F567006487B5 /* CoreGitTests.swift in Sources */,
 				A4AFD84FFBDFAD26FF53F119 /* CoreLinkTests.swift in Sources */,
 				B560407D380ED3AC6F69226D /* CursorHooksSetupTests.swift in Sources */,
 				0B486DC8922CD428C8D48A90 /* CursorSessionTitleLookupTests.swift in Sources */,
@@ -2151,6 +2158,7 @@
 				9B514345DDCEC1506E944A51 /* ControlSocketServer.swift in Sources */,
 				E36EC18E574D122FE98252E7 /* CoreClient.swift in Sources */,
 				00680B16CD606188C555AF30 /* CoreDecode.swift in Sources */,
+				7DFB41E3C6FDF13DDADAA979 /* CoreGit.swift in Sources */,
 				5C3CE6E920FCD269B78A538A /* CoreLink.swift in Sources */,
 				241CC3052501051C40C98FDE /* CoreMessages.swift in Sources */,
 				68EE7F997049E86535F47612 /* CoreSocketClient.swift in Sources */,

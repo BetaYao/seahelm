@@ -23,6 +23,7 @@ mod command;
 mod core;
 mod discovery;
 mod facts_cli;
+mod git_rpc;
 mod first_mate;
 mod install;
 mod keys;

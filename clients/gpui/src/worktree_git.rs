@@ -1,12 +1,13 @@
-//! What the side panel shows of a worktree, read from git: its files, and
-//! what in it still has to go in a PR (the macOS app's Changes tab,
-//! `GitDiff.branchChangedFiles`). Blocking; run off the UI thread.
+//! What the side panel shows of a worktree: its files, and what in it still
+//! has to go in a PR (the macOS app's Changes tab). Blocking; run off the UI
+//! thread.
 //!
-//! Committed work is what merging HEAD into the base would change
-//! (`git merge-tree --write-tree`): work already in the base merges to
-//! nothing, squash-merged or not. The macOS app first looks for a merged
-//! PR's head to measure from; the core's `pr.list` does not carry heads, so
-//! this client goes straight to the merge.
+//! Changes, change diffs and file previews are seahelm-core's answers
+//! (`git.changes`, `git.diff`, `fs.read`, from `seahelm-core-git`), the same
+//! the macOS app shows: committed work measured from a merged PR's head when
+//! the core's PR poll knows one, else what merging HEAD into the base would
+//! change. When the core does not answer, this module reads git itself, the
+//! merge alone (`origin/main`, `origin/master`, `main`, `master`).
 
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -70,6 +71,10 @@ pub struct Changes {
     /// The tree merging HEAD into the base would give: what committed diffs
     /// are taken against.
     pub merge_tree: Option<String>,
+    /// The merged PR committed work is measured from (the core's answer).
+    pub merged_pr: Option<u64>,
+    /// The core answered: a change's diff is asked of it too.
+    pub from_core: bool,
     pub files: Vec<Change>,
 }
 
@@ -87,10 +92,56 @@ pub fn base_ref(path: &str) -> Option<String> {
     BASES.iter().find(|r| git(path, &["rev-parse", "--verify", "--quiet", r]).is_some()).map(|r| r.to_string())
 }
 
-/// Uncommitted work, then committed work the base lacks; a file with
-/// uncommitted edits is listed once, as uncommitted (it has to be committed
-/// before it can go anywhere).
+/// git over a big branch can take seconds on the core's side.
+const CORE_GIT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
+
+/// Uncommitted work, then committed work the base lacks: the core's answer,
+/// else read here.
 pub fn changes(path: &str) -> Changes {
+    crate::core_client::call_slow("git.changes", serde_json::json!({"worktree_path": path, "line_counts": true}), CORE_GIT_TIMEOUT)
+        .ok()
+        .and_then(|v| changes_from_core(&v))
+        .unwrap_or_else(|| local_changes(path))
+}
+
+/// `git.changes` as this panel's `Changes`: staged, unstaged and untracked
+/// are all uncommitted here, an untracked file's status `?`.
+pub fn changes_from_core(v: &serde_json::Value) -> Option<Changes> {
+    use serde_json::Value;
+    let basis = v.get("basis")?;
+    let base = basis.get("base_ref").and_then(Value::as_str).map(str::to_string);
+    let merged_pr = basis.get("pr").and_then(|p| p.get("number")).and_then(Value::as_u64);
+    let conflicted: BTreeSet<&str> = v.get("conflicted_paths").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).collect();
+    let counts = v.get("line_counts");
+    let files = v
+        .get("files")?
+        .as_array()?
+        .iter()
+        .filter_map(|f| {
+            let path = f.get("path")?.as_str()?.to_string();
+            let stage_raw = f.get("stage")?.as_str()?;
+            let stage = if stage_raw == "committed" { Stage::Committed } else { Stage::Uncommitted };
+            let status = if stage_raw == "untracked" { '?' } else { f.get("status").and_then(Value::as_str).and_then(|s| s.chars().next()).unwrap_or('M') };
+            let lines = counts.and_then(|c| c.get(&path)).and_then(Value::as_array);
+            let n = |i: usize| lines.and_then(|l| l.get(i)).and_then(Value::as_u64);
+            Some(Change {
+                conflicted: stage == Stage::Committed && conflicted.contains(path.as_str()),
+                old_path: f.get("old_path").and_then(Value::as_str).map(str::to_string),
+                added: n(0),
+                removed: n(1),
+                path,
+                status,
+                stage,
+            })
+        })
+        .collect();
+    Some(Changes { base, merge_tree: None, merged_pr, from_core: true, files })
+}
+
+/// Uncommitted work, then committed work the base lacks, read here; a file
+/// with uncommitted edits is listed once, as uncommitted (it has to be
+/// committed before it can go anywhere).
+fn local_changes(path: &str) -> Changes {
     let has_head = git(path, &["rev-parse", "--verify", "--quiet", "HEAD"]).is_some();
     let mut files = if has_head { diff_changes(path, &["HEAD"], Stage::Uncommitted) } else { Vec::new() };
     let known: BTreeSet<String> = files.iter().map(|c| c.path.clone()).collect();
@@ -118,7 +169,7 @@ pub fn changes(path: &str) -> Changes {
             merge_tree = Some(tree);
         }
     }
-    Changes { base, merge_tree, files }
+    Changes { base, merge_tree, merged_pr: None, from_core: false, files }
 }
 
 /// `git diff <revs>`, as changes: status from `--name-status`, line counts
@@ -233,9 +284,20 @@ pub enum Preview {
     Note(String),
 }
 
-/// A file as it is on disk, for the Files tab.
+/// A file as it is, for the Files tab: the core's read, else the disk here.
 pub fn preview_file(worktree: &str, rel: &str) -> Preview {
     let p = Path::new(worktree).join(rel);
+    let read = crate::core_client::call("fs.read", serde_json::json!({"path": p.to_string_lossy(), "max_bytes": 4 << 20}));
+    if let Ok(v) = read {
+        let size = v.get("size").and_then(serde_json::Value::as_u64).unwrap_or(0);
+        match v.get("kind").and_then(serde_json::Value::as_str) {
+            Some("text") => return text_preview(v.get("text").and_then(serde_json::Value::as_str).unwrap_or("").as_bytes()),
+            Some("binary") => return Preview::Note(format!("Binary file, {}", human_size(size))),
+            Some("too_large") => return Preview::Note(format!("Too large to preview, {}", human_size(size))),
+            // Missing: a directory, or gone; the disk says which.
+            _ => {}
+        }
+    }
     let Ok(meta) = std::fs::metadata(&p) else { return Preview::Note("Not on disk".into()) };
     if meta.is_dir() {
         return Preview::Note("A directory".into());
@@ -247,6 +309,13 @@ pub fn preview_file(worktree: &str, rel: &str) -> Preview {
     if is_binary(&bytes) {
         return Preview::Note(format!("Binary file, {}", human_size(meta.len())));
     }
+    bytes.truncate(PREVIEW_BYTES + 1);
+    text_preview(&bytes)
+}
+
+/// Text as preview lines, cut at the preview's limits.
+fn text_preview(bytes: &[u8]) -> Preview {
+    let mut bytes = bytes.to_vec();
     let cut = bytes.len() > PREVIEW_BYTES;
     bytes.truncate(PREVIEW_BYTES);
     let text = String::from_utf8_lossy(&bytes);
@@ -257,9 +326,23 @@ pub fn preview_file(worktree: &str, rel: &str) -> Preview {
     Preview::Text(lines)
 }
 
-/// A change's diff, for the Changes tab: uncommitted against HEAD (an
-/// untracked file as all added), committed from the base to the merge.
+/// A change's diff, for the Changes tab: the core's (`git.diff`) when it
+/// gave the list, else read here: uncommitted against HEAD (an untracked
+/// file as all added), committed from the base to the merge.
 pub fn preview_change(worktree: &str, c: &Change, changes: &Changes) -> Preview {
+    if changes.from_core {
+        let asked = crate::core_client::call_slow("git.diff", serde_json::json!({"worktree_path": worktree, "path": c.path}), CORE_GIT_TIMEOUT);
+        if let Ok(v) = asked {
+            let text: String = v.get("parts").and_then(serde_json::Value::as_array).into_iter().flatten().filter_map(|p| p.get("text").and_then(serde_json::Value::as_str)).collect();
+            return if text.contains("\n@@") || text.starts_with("@@") {
+                Preview::Diff(parse_diff(&text))
+            } else if text.trim().is_empty() {
+                Preview::Note("No longer changed here".into())
+            } else {
+                Preview::Note("No textual change".into())
+            };
+        }
+    }
     let mut paths = vec![c.path.as_str()];
     if let Some(old) = &c.old_path {
         paths.push(old);
@@ -390,6 +473,32 @@ pub fn tree_rows(files: &[String], expanded: &BTreeSet<String>) -> Vec<TreeRow> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The core's `git.changes`, as this panel lists it.
+    #[test]
+    fn reads_the_cores_changes() {
+        let v = serde_json::json!({
+            "basis": {"kind": "since_merged_pr", "base_ref": "origin/main", "pr": {"number": 42, "head_sha": "abc"}},
+            "files": [
+                {"path": "draft.txt", "status": "A", "stage": "untracked"},
+                {"path": "a.rs", "status": "M", "stage": "staged"},
+                {"path": "new.rs", "old_path": "old.rs", "status": "R", "stage": "committed"}
+            ],
+            "total_count": 3,
+            "conflicted_paths": ["new.rs"],
+            "line_counts": {"draft.txt": [3, 0], "a.rs": null, "new.rs": [5, 2]}
+        });
+        let c = changes_from_core(&v).unwrap();
+        assert_eq!(c.base.as_deref(), Some("origin/main"));
+        assert_eq!(c.merged_pr, Some(42));
+        assert!(c.from_core);
+        assert_eq!(c.files[0], Change { path: "draft.txt".into(), old_path: None, status: '?', stage: Stage::Uncommitted, added: Some(3), removed: Some(0), conflicted: false });
+        assert_eq!((c.files[1].stage, c.files[1].added), (Stage::Uncommitted, None), "a binary or unmeasured file has no counts");
+        assert_eq!(c.files[2].old_path.as_deref(), Some("old.rs"));
+        assert!(c.files[2].conflicted);
+        assert_eq!(c.committed().count(), 1);
+        assert!(changes_from_core(&serde_json::json!({"files": []})).is_none(), "no basis: read it here instead");
+    }
 
     fn z(parts: &[&str]) -> Vec<u8> {
         let mut v = Vec::new();

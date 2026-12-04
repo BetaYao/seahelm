@@ -25,7 +25,7 @@ pub fn classify(method: &str) -> Class {
         // A card, not an action: nothing runs until the user picks.
         "autopilot.propose" | "habits.propose" => Class::Card,
         "core.ping" | "ping" | "pane.list" | "session.snapshot" | "pane.read" | "pane.explain"
-        | "agent.explain" | "worktree.list" | "fleet.status" | "pr.list" | "pane.wait_agent_status" | "wait.agent_status"
+        | "agent.explain" | "worktree.list" | "fleet.status" | "pr.list" | "git.changes" | "git.diff" | "git.stats" | "fs.list" | "fs.dir" | "fs.read" | "pane.wait_agent_status" | "wait.agent_status"
         | "pane.wait_for_output" | "wait.output"
         | "usage.summary" | "cards.list" | "autopilot.state" | "message.snapshot" | "message.history"
         | "habits.list" | "memory.note" | "memory.show" | "schedule.list" | "research.summary" => Class::Open,

@@ -199,6 +199,9 @@ enum GitDiff {
         limit: Int = maxListedChangedFiles,
         selectedPath: String? = nil
     ) -> GitDiffSnapshot {
+        if let fromCore = CoreGit.snapshot(worktreePath: worktreePath, limit: limit, selectedPath: selectedPath) {
+            return fromCore
+        }
         let branch = branchChangedFiles(worktreePath: worktreePath, limit: limit)
         let changed: [GitChangedFile]
         if let selectedPath {
@@ -306,7 +309,11 @@ enum GitDiff {
         worktreePath: String,
         limit: Int = maxListedChangedFiles
     ) -> GitBranchChanges {
-        branchChangedFiles(
+        // seahelm-core's answer when it has one (`CoreGit`); the disk here otherwise.
+        if let fromCore = CoreGit.branchChanges(worktreePath: worktreePath, limit: limit) {
+            return fromCore
+        }
+        return branchChangedFiles(
             worktreePath: worktreePath,
             limit: limit,
             recordedBase: WorktreeBaseBranchStore.shared.baseBranch(forWorktree: worktreePath),

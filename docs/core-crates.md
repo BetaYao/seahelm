@@ -14,6 +14,10 @@ seahelm-core-scan      manifests, detector, debounce, choice dialogs, activity l
                        process identification, the per-pane scanner, explain
 seahelm-core-registry  panes, ingest + arbitration, timers, unseen completion, rollups,
                        notification decision, event hub
+seahelm-core-git       what a worktree still has to get into its base (changes, diffs,
+                       line counts) and its files, read from git and the disk; served
+                       as git.* / fs.* (`core/src/git_rpc.rs`), with the Files
+                       tree's one-folder listing and writes (`ops.rs`)
 seahelm-core (bin)     JSON-RPC server, seahelmd polling, wiring, persistence
 ```
 
