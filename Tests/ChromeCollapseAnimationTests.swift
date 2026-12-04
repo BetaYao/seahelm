@@ -91,6 +91,11 @@ final class ChromeCollapseAnimationTests: XCTestCase {
     }
 
     private func assertSlides(from: CGFloat, to: CGFloat, since start: Date, _ message: String) throws {
+        // With Reduce Motion on the chrome snaps by design (`layoutColumns`),
+        // so there is no slide to see. CI's macOS runners have it on.
+        if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            throw XCTSkip("Reduce Motion is on: the chrome does not animate")
+        }
         // Deterministic half: right after the call nothing has jumped to the end.
         XCTAssertEqual(sidebar.frame.width, from, accuracy: 0.5, "\(message): jumped straight to the end")
         guard let passed = passesThroughIntermediate(from: from, to: to, since: start) else {
