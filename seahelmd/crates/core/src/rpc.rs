@@ -245,10 +245,10 @@ pub fn call(socket: &Path, method: &str, params: Value) -> Result<Value> {
 
 /// `method` on `socket` and the pid of the process that answered it, for a
 /// client that may have to replace that process.
-pub fn call_with_server(socket: &Path, method: &str, params: Value) -> Result<(Value, Option<u32>)> {
+pub fn call_with_server(socket: &Path, method: &str, params: Value, timeout: Duration) -> Result<(Value, Option<u32>)> {
     let mut stream = Stream::connect(socket).with_context(|| format!("connect {}", socket.display()))?;
     let pid = seahelmd::platform::server_pid(&stream);
-    stream.set_read_timeout(Some(Duration::from_secs(5)))?;
+    stream.set_read_timeout(Some(timeout))?;
     write_line(&mut stream, &json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}))?;
     let mut line = String::new();
     BufReader::new(stream).read_line(&mut line)?;

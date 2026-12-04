@@ -129,14 +129,22 @@ fn serve() -> Result<()> {
 /// caller (its own session, like seahelmd's), and wait until it answers.
 fn ensure() -> Result<()> {
     let path = rpc::core_socket();
-    // A core from another build (the app was updated under it) gives way.
-    let ping = || {
-        rpc::call_with_server(&path, "core.ping", Value::Null).ok().map(|(r, peer)| seahelmd::build_id::Running {
-            build: r.get("build").and_then(Value::as_str).map(str::to_string),
-            pid: r.get("pid").and_then(Value::as_u64).map(|p| p as u32).or(peer),
-        })
+    // A core from another build (the app was updated under it), or one that
+    // holds the socket and answers nothing, gives way.
+    let probe = || {
+        use seahelmd::build_id::{Probe, Running};
+        match rpc::call_with_server(&path, "core.ping", Value::Null, Duration::from_secs(3)) {
+            Ok((r, peer)) => Probe::Answered(Running {
+                build: r.get("build").and_then(Value::as_str).map(str::to_string),
+                pid: r.get("pid").and_then(Value::as_u64).map(|p| p as u32).or(peer),
+            }),
+            Err(_) => match seahelmd::platform::Stream::connect(&path) {
+                Ok(stream) => Probe::Silent(seahelmd::platform::server_pid(&stream)),
+                Err(_) => Probe::Nothing,
+            },
+        }
     };
-    if seahelmd::build_id::make_room("seahelm-core", ping) {
+    if seahelmd::build_id::make_room("seahelm-core", probe) {
         return Ok(());
     }
     let exe = std::env::current_exe()?;
@@ -148,7 +156,8 @@ fn ensure() -> Result<()> {
     seahelmd::platform::spawn_detached(&mut cmd)?;
     let deadline = Instant::now() + Duration::from_secs(5);
     while Instant::now() < deadline {
-        if rpc::call(&path, "core.ping", Value::Null).is_ok() {
+        // Short: a core that does not answer at once is asked again, not waited on.
+        if rpc::call_with_timeout(&path, "core.ping", Value::Null, Duration::from_secs(1)).is_ok() {
             return Ok(());
         }
         std::thread::sleep(Duration::from_millis(50));

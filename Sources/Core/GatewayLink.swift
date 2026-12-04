@@ -21,6 +21,9 @@ final class GatewayLink {
     private var timer: Timer?
     private var pinging = false
     private var lastEnsure: Date?
+    private var ensuring = false
+    /// As `CoreLink`'s: a failed `ensure` is run again even while one answers.
+    private var ensureFailed = false
     /// Since when the gateway has not answered (from `start` until the first
     /// ping it answers); nil while it does. Main thread.
     private(set) var unreachableSince: Date?
@@ -55,11 +58,15 @@ final class GatewayLink {
 
     /// `seahelm-gateway ensure`, off main.
     private func ensure() {
+        guard !ensuring, let binary = Self.binary else { return }
+        ensuring = true
         lastEnsure = Date()
-        DispatchQueue.global(qos: .utility).async {
-            guard let binary = Self.binary else { return }
-            let result = ProcessRunner.capture(executable: URL(fileURLWithPath: binary), arguments: ["ensure"], timeout: 10)
-            if !result.succeeded { NSLog("[GatewayLink] seahelm-gateway ensure failed") }
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            let succeeded = CoreLink.runEnsure(binary, log: "[GatewayLink] seahelm-gateway")
+            DispatchQueue.main.async {
+                self?.ensuring = false
+                self?.ensureFailed = !succeeded
+            }
         }
     }
 
@@ -72,12 +79,21 @@ final class GatewayLink {
             let was = self.unreachableSince
             switch result {
             case .success, .failure(.rpc), .failure(.malformed):
-                // Any reply is a gateway answering; ensure would not change it.
+                // Any reply is a gateway answering; ensure would not change
+                // it — unless the last one failed, which may have left an
+                // old build here.
                 self.unreachableSince = nil
+                if CoreLink.shouldEnsure(unreachableSince: nil, lastEnsure: self.lastEnsure,
+                                         lastEnsureFailed: self.ensureFailed, now: Date(),
+                                         interval: Self.ensureInterval) {
+                    NSLog("[GatewayLink] the last seahelm-gateway ensure failed; again")
+                    self.ensure()
+                }
             case .failure:
                 if self.unreachableSince == nil { self.unreachableSince = Date() }
                 if CoreLink.shouldEnsure(unreachableSince: self.unreachableSince, lastEnsure: self.lastEnsure,
-                                         now: Date(), interval: Self.ensureInterval) {
+                                         lastEnsureFailed: self.ensureFailed, now: Date(),
+                                         interval: Self.ensureInterval) {
                     NSLog("[GatewayLink] seahelm-gateway is not answering; ensure")
                     self.ensure()
                 }

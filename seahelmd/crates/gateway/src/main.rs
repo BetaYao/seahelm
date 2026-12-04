@@ -145,14 +145,22 @@ async fn screen_follows_config(gw: std::sync::Arc<gateway::Gateway>) {
 fn ensure() -> Result<()> {
     let path = paths::gateway_socket();
     let ping = || matches!(rpc::call(&path, "gateway.ping", json!({}), Duration::from_secs(2)), Ok(Ok(_)));
-    // A gateway from another build (the app was updated under it) gives way.
-    let running = || {
-        rpc::call_with_server(&path, "gateway.ping", Duration::from_secs(2)).ok().map(|(r, peer)| seahelmd::build_id::Running {
-            build: r.get("build").and_then(serde_json::Value::as_str).map(str::to_string),
-            pid: r.get("pid").and_then(serde_json::Value::as_u64).map(|p| p as u32).or(peer),
-        })
+    // A gateway from another build (the app was updated under it), or one
+    // that holds the socket and answers nothing, gives way.
+    let probe = || {
+        use seahelmd::build_id::{Probe, Running};
+        match rpc::call_with_server(&path, "gateway.ping", Duration::from_secs(2)) {
+            Ok((r, peer)) => Probe::Answered(Running {
+                build: r.get("build").and_then(serde_json::Value::as_str).map(str::to_string),
+                pid: r.get("pid").and_then(serde_json::Value::as_u64).map(|p| p as u32).or(peer),
+            }),
+            Err(_) => match seahelmd::platform::Stream::connect(&path) {
+                Ok(stream) => Probe::Silent(seahelmd::platform::server_pid(&stream)),
+                Err(_) => Probe::Nothing,
+            },
+        }
     };
-    if seahelmd::build_id::make_room("seahelm-gateway", running) {
+    if seahelmd::build_id::make_room("seahelm-gateway", probe) {
         return Ok(());
     }
     let exe = std::env::current_exe()?;
