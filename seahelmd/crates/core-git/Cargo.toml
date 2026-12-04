@@ -1,0 +1,16 @@
+[package]
+name = "seahelm-core-git"
+description = "What a worktree still has to get into its base, read from git: changes, diffs, line counts, files. Served by seahelm-core as git.* / fs.*"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+
+[dev-dependencies]
+tempfile = "3"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSFileManager", "NSURL", "NSString", "NSError"] }

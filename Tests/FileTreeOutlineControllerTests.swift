@@ -48,25 +48,96 @@ final class FileTreeOutlineControllerTests: XCTestCase {
         XCTAssertGreaterThan(controller.outlineView.numberOfRows, 0)
     }
 
+    /// Spins the main run loop until `condition` holds: listings land there.
+    private func waitUntil(_ timeout: TimeInterval = 5, _ condition: () -> Bool) -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while !condition(), Date() < deadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+        }
+        return condition()
+    }
+
+    private func mounted(_ controller: FileTreeOutlineController) -> FileTreeOutlineController {
+        let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 280, height: 400))
+        scroll.documentView = controller.outlineView
+        controller.outlineView.frame = scroll.bounds
+        return controller
+    }
+
+    private func rowNames(_ controller: FileTreeOutlineController) -> [String] {
+        (0..<controller.outlineView.numberOfRows).compactMap {
+            (controller.outlineView.item(atRow: $0) as? FileTreeNode)?.url.lastPathComponent
+        }
+    }
+
+    /// The root is listed off the main thread; its rows arrive by themselves.
+    func testRootIsListedInTheBackground() {
+        let controller = mounted(FileTreeOutlineController(rootPath: root.path))
+        XCTAssertTrue(waitUntil { self.rowNames(controller) == ["Sources"] })
+    }
+
+    /// Opening a folder never lists it on the main thread: it opens empty and
+    /// its rows go in when the listing lands.
+    func testExpandingAFolderListsItInTheBackground() throws {
+        let controller = mounted(FileTreeOutlineController(rootPath: root.path))
+        XCTAssertTrue(waitUntil { controller.outlineView.numberOfRows == 1 })
+        let sources = try XCTUnwrap(controller.outlineView.item(atRow: 0) as? FileTreeNode)
+        controller.outlineView.expandItem(sources)
+        try XCTSkipIf(!controller.outlineView.isItemExpanded(sources), "NSOutlineView did not expand in this host")
+        XCTAssertTrue(waitUntil { self.rowNames(controller) == ["Sources", "App"] })
+    }
+
+    /// Refresh lists again what was listed, swaps it in, and keeps the
+    /// folders that were open open — the same node objects, not a rebuilt tree.
+    func testRefreshKeepsOpenFoldersAndPicksUpNewFiles() throws {
+        let controller = mounted(FileTreeOutlineController(rootPath: root.path))
+        XCTAssertTrue(waitUntil { controller.outlineView.numberOfRows == 1 })
+        let sources = root.appendingPathComponent("Sources").standardizedFileURL.path
+        let app = root.appendingPathComponent("Sources/App").standardizedFileURL.path
+        controller.restoreExpansion([sources, app])
+        try XCTSkipIf(!waitUntil { controller.currentExpandedPaths() == [sources, app] },
+                      "NSOutlineView did not expand in this host")
+        let node = controller.outlineView.item(atRow: 0) as? FileTreeNode
+
+        try Data().write(to: root.appendingPathComponent("Sources/App/New.swift"))
+        controller.perform(NSSelectorFromString("refreshAction"))
+
+        XCTAssertTrue(waitUntil { self.rowNames(controller).contains("New.swift") })
+        XCTAssertEqual(rowNames(controller), ["Sources", "App", "Main.swift", "New.swift"])
+        XCTAssertEqual(controller.currentExpandedPaths(), [sources, app])
+        XCTAssertTrue(controller.outlineView.item(atRow: 0) as? FileTreeNode === node)
+    }
+
+    func testMergeKeepsNodesStillThere() {
+        let dir = FileTreeNode(url: root.appendingPathComponent("Sources"), isDirectory: true)
+        dir.children = []
+        let gone = FileTreeNode(url: root.appendingPathComponent("gone.txt"), isDirectory: false)
+        let fresh = [
+            FileTreeNode(url: root.appendingPathComponent("Sources"), isDirectory: true),
+            FileTreeNode(url: root.appendingPathComponent("new.txt"), isDirectory: false),
+        ]
+        let merged = FileTreeOutlineController.merge([dir, gone], fresh)
+        XCTAssertTrue(merged[0] === dir, "a folder still there keeps its node and its listing")
+        XCTAssertTrue(merged[1] === fresh[1])
+        XCTAssertEqual(merged.count, 2)
+    }
+
     /// Toggling showHidden rebuilds the tree — previously this dropped expansion
     /// because `didSet` called bare `reload()`. Drive the outline through a
     /// scroll view and assert folders stay open across the toggle.
     func testTogglingShowHiddenPreservesExpandedFolders() throws {
-        let controller = FileTreeOutlineController(rootPath: root.path)
-        let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 280, height: 400))
-        scroll.documentView = controller.outlineView
-        controller.outlineView.frame = scroll.bounds
-        controller.outlineView.reloadData()
-        // Force datasource to materialize root rows before expand.
-        XCTAssertGreaterThan(controller.outlineView.numberOfRows, 0)
+        let controller = mounted(FileTreeOutlineController(rootPath: root.path))
+        XCTAssertTrue(waitUntil { controller.outlineView.numberOfRows > 0 })
 
         let sources = root.appendingPathComponent("Sources").standardizedFileURL.path
         let app = root.appendingPathComponent("Sources/App").standardizedFileURL.path
         controller.restoreExpansion([sources, app])
+        try XCTSkipIf(!waitUntil { controller.currentExpandedPaths() == [sources, app] },
+                      "NSOutlineView did not expand in this host")
         let before = controller.currentExpandedPaths()
-        try XCTSkipIf(before.isEmpty, "NSOutlineView did not expand in this host")
 
         controller.showHidden.toggle()
+        XCTAssertTrue(waitUntil { self.rowNames(controller).contains(".env") })
 
         XCTAssertEqual(
             controller.currentExpandedPaths(),

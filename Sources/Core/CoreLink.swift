@@ -39,6 +39,11 @@ final class CoreLink {
     /// `pane.list`. Main thread.
     private(set) var handles: [String: Int] = [:]
     private var lastEnsure: Date?
+    /// An `ensure` is running (main thread).
+    private var ensuring = false
+    /// The last `ensure` failed: it is run again, even while a core answers,
+    /// since a failed one can leave another build (or a wedged core) running.
+    private var ensureFailed = false
     static let ensureInterval: TimeInterval = 15
     /// Worktree path → a live session the core has there that no app pane
     /// uses. Main thread.
@@ -74,24 +79,55 @@ final class CoreLink {
         stopped = true
     }
 
-    /// Start the core if nothing answers on its socket (`seahelm-core ensure`).
+    /// Start the core if nothing answers on its socket, or replace one from
+    /// another build or one that answers nothing (`seahelm-core ensure`).
     private func ensure() {
+        guard !ensuring else { return }
+        ensuring = true
         lastEnsure = Date()
-        DispatchQueue.global(qos: .utility).async {
-            guard let binary = Self.binary else {
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            let succeeded: Bool
+            if let binary = Self.binary {
+                succeeded = Self.runEnsure(binary, log: "[CoreLink] seahelm-core")
+            } else {
                 NSLog("[CoreLink] no seahelm-core binary")
-                return
+                succeeded = false
             }
-            let result = ProcessRunner.capture(executable: URL(fileURLWithPath: binary), arguments: ["ensure"], timeout: 10)
-            if !result.succeeded { NSLog("[CoreLink] seahelm-core ensure failed") }
+            DispatchQueue.main.async {
+                self?.ensuring = false
+                self?.ensureFailed = !succeeded
+            }
         }
     }
 
-    /// Whether a silent core is worth an `ensure` now: silent for a few syncs,
-    /// and not tried within `ensureInterval`.
+    /// The longest an `ensure` may take: asking the running service twice
+    /// (3 s each), ending it (up to 7 s), and starting the new one (5 s).
+    static let ensureTimeout: TimeInterval = 30
+
+    /// `<binary> ensure`, blocking; whether it succeeded, the reason logged
+    /// when not. `GatewayLink` runs its service's the same way.
+    static func runEnsure(_ binary: String, log: String) -> Bool {
+        let result = ProcessRunner.capture(
+            executable: URL(fileURLWithPath: binary), arguments: ["ensure"], timeout: ensureTimeout)
+        if !result.succeeded {
+            NSLog("%@ ensure failed (exit %@%@): %@", log,
+                  result.exitCode.map(String.init) ?? "none",
+                  result.timedOut ? ", timed out" : "",
+                  result.stderr.trimmingCharacters(in: .whitespacesAndNewlines))
+        }
+        return result.succeeded
+    }
+
+    /// Whether an `ensure` is due now: the service silent for a few syncs and
+    /// not tried within `interval`; or the last one failed, `interval` ago —
+    /// then whether or not the service answers, since a failed `ensure` can
+    /// leave the old build running, answering, with nothing to ask again.
     /// `GatewayLink` keeps the gateway up by the same rule.
-    static func shouldEnsure(unreachableSince: Date?, lastEnsure: Date?, now: Date,
-                             interval: TimeInterval = ensureInterval) -> Bool {
+    static func shouldEnsure(unreachableSince: Date?, lastEnsure: Date?, lastEnsureFailed: Bool = false,
+                             now: Date, interval: TimeInterval = ensureInterval) -> Bool {
+        if lastEnsureFailed, let last = lastEnsure {
+            return now.timeIntervalSince(last) >= interval
+        }
         guard let since = unreachableSince, now.timeIntervalSince(since) >= 4 else { return false }
         guard let last = lastEnsure else { return true }
         return now.timeIntervalSince(last) >= interval
@@ -126,13 +162,19 @@ final class CoreLink {
                 guard case .success = synced, case .success(let list) = listed else {
                     self.reachable = false
                     if self.unreachableSince == nil { self.unreachableSince = Date() }
-                    if Self.shouldEnsure(unreachableSince: self.unreachableSince, lastEnsure: self.lastEnsure, now: Date()) {
+                    if Self.shouldEnsure(unreachableSince: self.unreachableSince, lastEnsure: self.lastEnsure,
+                                         lastEnsureFailed: self.ensureFailed, now: Date()) {
                         self.ensure()
                     }
                     return
                 }
                 self.reachable = true
                 self.unreachableSince = nil
+                if Self.shouldEnsure(unreachableSince: nil, lastEnsure: self.lastEnsure,
+                                     lastEnsureFailed: self.ensureFailed, now: Date()) {
+                    NSLog("[CoreLink] the last seahelm-core ensure failed; again")
+                    self.ensure()
+                }
                 let rows = list["panes"] as? [[String: Any]] ?? []
                 let (handles, adoptable) = Self.read(rows, appSessions: Set(panes.compactMap { $0["pane_session_key"] as? String }))
                 self.handles = handles

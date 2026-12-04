@@ -52,4 +52,17 @@ final class IslandWarningTests: XCTestCase {
         XCTAssertFalse(CoreLink.shouldEnsure(unreachableSince: since, lastEnsure: now.addingTimeInterval(-5), now: now))
         XCTAssertTrue(CoreLink.shouldEnsure(unreachableSince: since, lastEnsure: now.addingTimeInterval(-CoreLink.ensureInterval), now: now))
     }
+
+    /// A failed ensure can leave the old build running and answering; it is
+    /// run again, an interval later, whether or not the service answers.
+    func testAFailedEnsureIsRetriedWhileTheServiceAnswers() {
+        let now = Date()
+        XCTAssertFalse(CoreLink.shouldEnsure(unreachableSince: nil, lastEnsure: now.addingTimeInterval(-60), now: now),
+                       "an answering service after a good ensure is left alone")
+        XCTAssertFalse(CoreLink.shouldEnsure(unreachableSince: nil, lastEnsure: now.addingTimeInterval(-5),
+                                             lastEnsureFailed: true, now: now))
+        XCTAssertTrue(CoreLink.shouldEnsure(unreachableSince: nil, lastEnsure: now.addingTimeInterval(-CoreLink.ensureInterval),
+                                            lastEnsureFailed: true, now: now))
+        XCTAssertTrue(CoreLink.ensureTimeout > 3 + 3 + 7 + 5, "outlasts ensure's own worst case")
+    }
 }

@@ -19,6 +19,7 @@ seahelm-core-scan = { path = "../core-scan" }
 seahelm-core-registry = { path = "../core-registry" }
 seahelm-core-messages = { path = "../core-messages" }
 seahelm-core-command = { path = "../core-command" }
+seahelm-core-git = { path = "../core-git" }
 sha2 = "0.10"
 sysinfo = { version = "0.33", default-features = false, features = ["system"] }
 

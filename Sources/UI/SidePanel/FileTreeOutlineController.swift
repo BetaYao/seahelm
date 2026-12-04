@@ -101,6 +101,22 @@ final class FileTreeOutlineController: NSObject, NSOutlineViewDataSource, NSOutl
     private var pathIndexGeneration = 0
     private let indexQueue = DispatchQueue(label: "seahelm.filetree.index", qos: .userInitiated)
 
+    /// Directory listings, off the main thread (seahelm-core's `fs.dir`, or the
+    /// disk when the core does not answer). Concurrent: one slow directory
+    /// holds up no other.
+    private let listQueue = DispatchQueue(
+        label: "seahelm.filetree.list", qos: .userInitiated, attributes: .concurrent)
+    /// The context menu's writes, in the order they were asked for.
+    private let writeQueue = DispatchQueue(label: "seahelm.filetree.write", qos: .userInitiated)
+    /// Bumped whenever the browse tree is rebuilt or listed differently, so a
+    /// listing that lands late is dropped.
+    private var treeGeneration = 0
+    /// Folders whose listing is in flight.
+    private var loading = Set<ObjectIdentifier>()
+    /// Folders to open once they are on screen and listed: expansion being
+    /// restored, or the folder something was just made in.
+    private var pendingExpansion = Set<String>()
+
     /// Watches the worktree subtree so external file changes (agents writing
     /// files, Finder edits, git) refresh the tree without a manual reload.
     private var watcher: DirectoryWatcher?
@@ -115,10 +131,12 @@ final class FileTreeOutlineController: NSObject, NSOutlineViewDataSource, NSOutl
     var showHidden: Bool = false {
         didSet {
             guard showHidden != oldValue else { return }
+            // Listings made with the old setting are stale wherever they land.
+            treeGeneration += 1
             // Same preserve-expansion path as refreshFromDisk — toggling
             // visibility must not collapse folders the user already opened.
             rebuildPathIndex()
-            reloadPreservingExpansionAndSelection()
+            refreshListed()
         }
     }
 
@@ -179,6 +197,7 @@ final class FileTreeOutlineController: NSObject, NSOutlineViewDataSource, NSOutl
 
     func setRoot(_ path: String?) {
         rootPath = path
+        pendingExpansion = []
         pendingFilter?.cancel()
         pendingFilter = nil
         rebuildPathIndex()
@@ -207,7 +226,9 @@ final class FileTreeOutlineController: NSObject, NSOutlineViewDataSource, NSOutl
         let root = URL(fileURLWithPath: path)
         let showHidden = self.showHidden
         indexQueue.async { [weak self] in
-            let entries = WorktreePathIndex.enumerate(root: root, showHidden: showHidden)
+            // seahelm-core's walk when it answers (`CoreGit`); the disk here otherwise.
+            let entries = CoreGit.list(root: root.path, showHidden: showHidden)
+                ?? WorktreePathIndex.enumerate(root: root, showHidden: showHidden)
             DispatchQueue.main.async {
                 guard let self, self.pathIndexGeneration == generation else { return }
                 self.pathIndex = entries
@@ -229,9 +250,7 @@ final class FileTreeOutlineController: NSObject, NSOutlineViewDataSource, NSOutl
         let needle = filterText.trimmingCharacters(in: .whitespaces)
         if needle.isEmpty {
             // Back to lazy browse mode — one directory listing of the root.
-            let url = URL(fileURLWithPath: path)
-            rootNodes = FileTreeOutlineController.childNodes(of: url, showHidden: showHidden)
-            outlineView.reloadData()
+            reload()
             return
         }
 
@@ -291,39 +310,146 @@ final class FileTreeOutlineController: NSObject, NSOutlineViewDataSource, NSOutl
 
     private func refreshFromDisk() {
         rebuildPathIndex()
-        for node in rootNodes { node.children = nil }
-        reloadPreservingExpansionAndSelection()
+        refreshListed()
     }
 
-    /// Reload the outline while keeping folder expansion and the current selection
-    /// (skipped while filtering — search owns expansion).
-    private func reloadPreservingExpansionAndSelection() {
-        let expanded = isFiltering ? [] : currentExpandedPaths()
-        let selectedPath = (outlineView.item(atRow: outlineView.selectedRow) as? FileTreeNode)?
-            .url.standardizedFileURL.path
-        reload()
-        if !isFiltering {
-            restoreExpansion(expanded)
-            if let selectedPath, let node = findNode(for: URL(fileURLWithPath: selectedPath)) {
-                let row = outlineView.row(forItem: node)
-                if row >= 0 { outlineView.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false) }
-            }
-        }
-    }
-
+    /// A fresh browse tree: the root listed again off the main thread, nothing
+    /// open but what `pendingExpansion` asks for.
     private func reload() {
         if isFiltering {
             applyFilterFromIndex()
             return
         }
+        treeGeneration += 1
+        loading.removeAll()
         guard let path = rootPath else {
             rootNodes = []
             outlineView.reloadData()
             return
         }
-        let url = URL(fileURLWithPath: path)
-        rootNodes = FileTreeOutlineController.childNodes(of: url, showHidden: showHidden)
+        let generation = treeGeneration
+        let root = URL(fileURLWithPath: path)
+        let showHidden = self.showHidden
+        listQueue.async { [weak self] in
+            let nodes = Self.listChildren(of: root, showHidden: showHidden)
+            DispatchQueue.main.async {
+                guard let self, self.treeGeneration == generation, !self.isFiltering else { return }
+                self.rootNodes = nodes
+                self.outlineView.reloadData()
+                self.expandPendingRows()
+            }
+        }
+    }
+
+    /// The root and every folder already listed are listed again off the main
+    /// thread, then swapped in at once: nodes still there are kept, with what
+    /// was listed under them, so open folders and the selection stay as they
+    /// were and nothing blinks empty meanwhile (skipped while filtering —
+    /// search owns the tree then). `dir`, when given, is opened afterwards.
+    private func refreshListed(thenExpand dir: URL? = nil) {
+        if isFiltering {
+            applyFilterFromIndex()
+            return
+        }
+        guard let path = rootPath else {
+            reload()
+            return
+        }
+        let root = URL(fileURLWithPath: path)
+        if let dir, Self.key(dir) != Self.key(root) {
+            pendingExpansion.insert(Self.key(dir))
+        }
+        var dirs = [root]
+        Self.forEachListed(rootNodes) { dirs.append($0.url) }
+        let generation = treeGeneration
+        let showHidden = self.showHidden
+        listQueue.async { [weak self] in
+            var listings: [String: [FileTreeNode]] = [:]
+            for dir in dirs {
+                listings[Self.key(dir)] = Self.listChildren(of: dir, showHidden: showHidden)
+            }
+            DispatchQueue.main.async {
+                guard let self, self.treeGeneration == generation, !self.isFiltering else { return }
+                self.apply(listings, root: root)
+            }
+        }
+    }
+
+    private func apply(_ listings: [String: [FileTreeNode]], root: URL) {
+        let expanded = currentExpandedPaths()
+        let selectedPath = (outlineView.item(atRow: outlineView.selectedRow) as? FileTreeNode)
+            .map { Self.key($0.url) }
+        if let fresh = listings[Self.key(root)] {
+            rootNodes = Self.merge(rootNodes, fresh)
+        }
+        Self.mergeListed(rootNodes, listings)
         outlineView.reloadData()
+        restoreExpansion(expanded)
+        if let selectedPath, let node = findNode(for: URL(fileURLWithPath: selectedPath)) {
+            let row = outlineView.row(forItem: node)
+            if row >= 0 { outlineView.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false) }
+        }
+    }
+
+    /// Lists `node` off the main thread; its rows go in when the listing lands.
+    private func load(_ node: FileTreeNode) {
+        let id = ObjectIdentifier(node)
+        guard node.children == nil, !loading.contains(id) else { return }
+        loading.insert(id)
+        let generation = treeGeneration
+        let url = node.url
+        let showHidden = self.showHidden
+        listQueue.async { [weak self] in
+            let children = Self.listChildren(of: url, showHidden: showHidden)
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.loading.remove(id)
+                guard node.children == nil else { return }
+                guard self.treeGeneration == generation else {
+                    // Listed for a tree since rebuilt (hidden files toggled):
+                    // again, if it is still on screen.
+                    if self.outlineView.row(forItem: node) >= 0 { self.load(node) }
+                    return
+                }
+                node.children = children
+                guard self.outlineView.row(forItem: node) >= 0 else { return }
+                self.outlineView.reloadItem(node, reloadChildren: true)
+                self.expandPendingRows()
+            }
+        }
+    }
+
+    static func key(_ url: URL) -> String { url.standardizedFileURL.path }
+
+    /// `fresh`, with each node of `old` that is still there (same name, same
+    /// kind) put back in its place along with what was listed under it.
+    static func merge(_ old: [FileTreeNode], _ fresh: [FileTreeNode]) -> [FileTreeNode] {
+        func id(_ node: FileTreeNode) -> String {
+            node.url.lastPathComponent + (node.isDirectory ? "/" : "")
+        }
+        var kept: [String: FileTreeNode] = [:]
+        for node in old { kept[id(node)] = node }
+        return fresh.map { kept[id($0)] ?? $0 }
+    }
+
+    /// Each listed folder under `nodes` given its fresh listing, depth first.
+    static func mergeListed(_ nodes: [FileTreeNode], _ listings: [String: [FileTreeNode]]) {
+        for node in nodes where node.isDirectory {
+            guard let children = node.children else { continue }
+            if let fresh = listings[key(node.url)] {
+                node.children = merge(children, fresh)
+            }
+            mergeListed(node.children ?? [], listings)
+        }
+    }
+
+    /// Every folder under `nodes` that has been listed, depth first.
+    static func forEachListed(_ nodes: [FileTreeNode], _ body: (FileTreeNode) -> Void) {
+        for node in nodes where node.isDirectory {
+            guard let children = node.children else { continue }
+            body(node)
+            forEachListed(children, body)
+        }
     }
 
     // MARK: - Expansion state (persisted per worktree)
@@ -340,35 +466,55 @@ final class FileTreeOutlineController: NSObject, NSOutlineViewDataSource, NSOutl
         return set
     }
 
-    /// Re-expand directories whose paths are in `paths`. Iterates until stable so
-    /// nested folders (revealed only after their parent expands) are restored too.
-    /// Stops if a pass makes no progress (e.g. path missing after hide-dotfiles,
-    /// or AppKit refusing to expand in a headless test host).
+    /// Re-expand directories whose paths are in `paths`. A folder already listed
+    /// shows its rows at once, so folders nested in it open in the same pass;
+    /// one not listed yet opens as its listing lands (`load`), and so do the
+    /// folders under it. Paths not in the tree (hidden since, deleted) wait,
+    /// harmlessly, until the root changes.
     func restoreExpansion(_ paths: Set<String>) {
-        guard !paths.isEmpty else { return }
-        var remaining = paths
-        // Bound by depth: each successful pass can only unlock nested children.
-        for _ in 0..<paths.count {
-            var progressed = false
-            for row in 0..<outlineView.numberOfRows {
-                guard let node = outlineView.item(atRow: row) as? FileTreeNode,
-                      node.isDirectory,
-                      remaining.contains(node.url.standardizedFileURL.path) else { continue }
-                if !outlineView.isItemExpanded(node) {
-                    outlineView.expandItem(node)
-                }
-                if outlineView.isItemExpanded(node) {
-                    remaining.remove(node.url.standardizedFileURL.path)
-                    progressed = true
+        pendingExpansion.formUnion(paths)
+        expandPendingRows()
+    }
+
+    /// Opens every row waiting in `pendingExpansion`, top to bottom. Rows a
+    /// folder reveals come after it, so one forward pass reaches them.
+    private func expandPendingRows() {
+        guard !pendingExpansion.isEmpty else { return }
+        var row = 0
+        while row < outlineView.numberOfRows {
+            if let node = outlineView.item(atRow: row) as? FileTreeNode, node.isDirectory {
+                let path = Self.key(node.url)
+                if pendingExpansion.contains(path) {
+                    if !outlineView.isItemExpanded(node) { outlineView.expandItem(node) }
+                    if outlineView.isItemExpanded(node) { pendingExpansion.remove(path) }
                 }
             }
-            if !progressed || remaining.isEmpty { break }
+            row += 1
         }
     }
 
     // MARK: - Listing
 
-    /// Lists the contents of `directory`, with directories first and each group
+    /// One directory's rows: seahelm-core's `fs.dir` when it answers, the disk
+    /// here otherwise (`childNodes`). Blocking; never call on main.
+    static func listChildren(of directory: URL, showHidden: Bool = false) -> [FileTreeNode] {
+        guard let entries = CoreGit.dir(path: directory.path, showHidden: showHidden) else {
+            return childNodes(of: directory, showHidden: showHidden)
+        }
+        return ordered(entries.map {
+            FileTreeNode(url: directory.appendingPathComponent($0.name), isDirectory: $0.isDirectory)
+        })
+    }
+
+    /// Directories first, each group in Finder's order.
+    static func ordered(_ nodes: [FileTreeNode]) -> [FileTreeNode] {
+        let byName: (FileTreeNode, FileTreeNode) -> Bool = {
+            $0.url.lastPathComponent.localizedStandardCompare($1.url.lastPathComponent) == .orderedAscending
+        }
+        return nodes.filter(\.isDirectory).sorted(by: byName) + nodes.filter { !$0.isDirectory }.sorted(by: byName)
+    }
+
+    /// Lists the contents of `directory` off the disk, with directories first and each group
     /// sorted alphabetically by lastPathComponent. Dotfiles hidden unless `showHidden`.
     static func childNodes(of directory: URL, showHidden: Bool = false) -> [FileTreeNode] {
         let fm = FileManager.default
@@ -378,24 +524,14 @@ final class FileTreeOutlineController: NSObject, NSOutlineViewDataSource, NSOutl
             options: []
         ) else { return [] }
 
-        var dirs: [FileTreeNode] = []
-        var files: [FileTreeNode] = []
-
+        var nodes: [FileTreeNode] = []
         for item in items {
             let name = item.lastPathComponent
             if !showHidden, name.hasPrefix(".") { continue }
             let isDir = (try? item.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
-            let node = FileTreeNode(url: item, isDirectory: isDir)
-            if isDir {
-                dirs.append(node)
-            } else {
-                files.append(node)
-            }
+            nodes.append(FileTreeNode(url: item, isDirectory: isDir))
         }
-
-        dirs.sort { $0.url.lastPathComponent.localizedStandardCompare($1.url.lastPathComponent) == .orderedAscending }
-        files.sort { $0.url.lastPathComponent.localizedStandardCompare($1.url.lastPathComponent) == .orderedAscending }
-        return dirs + files
+        return ordered(nodes)
     }
 
     // MARK: - NSOutlineViewDataSource
@@ -405,22 +541,21 @@ final class FileTreeOutlineController: NSObject, NSOutlineViewDataSource, NSOutl
             return rootNodes.count
         }
         guard let node = item as? FileTreeNode, node.isDirectory else { return 0 }
-        if node.children == nil {
-            // Browse mode: lazy disk listing. Filter mode already materialised children.
-            node.children = FileTreeOutlineController.childNodes(of: node.url, showHidden: showHidden)
+        guard let children = node.children else {
+            // Browse mode: not listed yet — list it off the main thread; its rows
+            // go in when that lands. Filter mode already materialised children.
+            load(node)
+            return 0
         }
-        return node.children?.count ?? 0
+        return children.count
     }
 
     func outlineView(_ outlineView: NSOutlineView, child index: Int, ofItem item: Any?) -> Any {
         if item == nil {
             return rootNodes[index]
         }
-        let node = item as! FileTreeNode
-        if node.children == nil {
-            node.children = FileTreeOutlineController.childNodes(of: node.url, showHidden: showHidden)
-        }
-        return node.children![index]
+        // Only asked for once `numberOfChildrenOfItem` counted listed rows.
+        return (item as! FileTreeNode).children![index]
     }
 
     func outlineView(_ outlineView: NSOutlineView, isItemExpandable item: Any) -> Bool {
@@ -578,11 +713,48 @@ final class FileTreeOutlineController: NSObject, NSOutlineViewDataSource, NSOutl
 
     private func trashSelectedRow(_ row: Int) {
         guard let node = outlineView.item(atRow: row) as? FileTreeNode else { return }
-        do {
-            try FileManager.default.trashItem(at: node.url, resultingItemURL: nil)
-            refreshDirectory(node.url.deletingLastPathComponent())
-        } catch {
-            presentError(error.localizedDescription)
+        trash(node)
+    }
+
+    private func trash(_ node: FileTreeNode) {
+        let url = node.url
+        performWrite(
+            refreshing: url.deletingLastPathComponent(),
+            core: { CoreGit.trash(path: url.path) },
+            local: {
+                try FileManager.default.trashItem(at: url, resultingItemURL: nil)
+                return nil
+            })
+    }
+
+    // MARK: - Writes
+
+    /// A write, done by seahelm-core when it can (so a worktree elsewhere works
+    /// alike) and here when the core cannot, off the main thread; then `dir`
+    /// is listed again and opened, and `done` gets the path made.
+    private func performWrite(
+        refreshing dir: URL,
+        core: @escaping () -> CoreGit.WriteOutcome,
+        local: @escaping () throws -> String?,
+        done: ((String?) -> Void)? = nil
+    ) {
+        writeQueue.async { [weak self] in
+            let outcome: Result<String?, Error>
+            switch core() {
+            case .done(let path): outcome = .success(path)
+            case .refused(let message): outcome = .failure(FileTreeWriteError(message: message))
+            case .unavailable: outcome = Result { try local() }
+            }
+            DispatchQueue.main.async {
+                guard let self else { return }
+                switch outcome {
+                case .success(let path):
+                    self.refreshDirectory(dir)
+                    done?(path)
+                case .failure(let error):
+                    self.presentError(error.localizedDescription)
+                }
+            }
         }
     }
 
@@ -640,16 +812,16 @@ final class FileTreeOutlineController: NSObject, NSOutlineViewDataSource, NSOutl
         guard let dir = targetDirectoryURL() else { return }
         guard let name = promptForName(title: "New File", placeholder: "untitled.txt") else { return }
         let dest = dir.appendingPathComponent(name)
-        if FileManager.default.fileExists(atPath: dest.path) {
-            presentError("“\(name)” already exists.")
-            return
-        }
-        do {
-            try Data().write(to: dest)
-            refreshDirectory(dir)
-        } catch {
-            presentError(error.localizedDescription)
-        }
+        performWrite(
+            refreshing: dir,
+            core: { CoreGit.createFile(path: dest.path) },
+            local: {
+                guard !FileManager.default.fileExists(atPath: dest.path) else {
+                    throw FileTreeWriteError(message: "“\(name)” already exists.")
+                }
+                try Data().write(to: dest)
+                return dest.path
+            })
     }
 
     /// An empty `.excalidraw` file, opened in the Browser as a canvas.
@@ -658,29 +830,30 @@ final class FileTreeOutlineController: NSObject, NSOutlineViewDataSource, NSOutl
         guard var name = promptForName(title: "New Canvas", placeholder: "untitled.excalidraw") else { return }
         if !CanvasFile.isCanvas(name) { name += ".excalidraw" }
         let dest = dir.appendingPathComponent(name)
-        if FileManager.default.fileExists(atPath: dest.path) {
-            presentError("“\(name)” already exists.")
-            return
-        }
-        do {
-            try CanvasFile.emptyScene.write(to: dest, atomically: true, encoding: .utf8)
-            refreshDirectory(dir)
-            onSelectFile?(dest.path)
-        } catch {
-            presentError(error.localizedDescription)
-        }
+        performWrite(
+            refreshing: dir,
+            core: { CoreGit.createFile(path: dest.path, text: CanvasFile.emptyScene) },
+            local: {
+                guard !FileManager.default.fileExists(atPath: dest.path) else {
+                    throw FileTreeWriteError(message: "“\(name)” already exists.")
+                }
+                try CanvasFile.emptyScene.write(to: dest, atomically: true, encoding: .utf8)
+                return dest.path
+            },
+            done: { [weak self] _ in self?.onSelectFile?(dest.path) })
     }
 
     @objc private func newFolderAction() {
         guard let dir = targetDirectoryURL() else { return }
         guard let name = promptForName(title: "New Folder", placeholder: "untitled folder") else { return }
         let dest = dir.appendingPathComponent(name)
-        do {
-            try FileManager.default.createDirectory(at: dest, withIntermediateDirectories: false)
-            refreshDirectory(dir)
-        } catch {
-            presentError(error.localizedDescription)
-        }
+        performWrite(
+            refreshing: dir,
+            core: { CoreGit.createDirectory(path: dest.path) },
+            local: {
+                try FileManager.default.createDirectory(at: dest, withIntermediateDirectories: false)
+                return dest.path
+            })
     }
 
     @objc private func renameAction() {
@@ -688,35 +861,33 @@ final class FileTreeOutlineController: NSObject, NSOutlineViewDataSource, NSOutl
         let current = node.url.lastPathComponent
         guard let name = promptForName(title: "Rename", placeholder: current, initial: current),
               name != current else { return }
-        let dest = node.url.deletingLastPathComponent().appendingPathComponent(name)
-        do {
-            try FileManager.default.moveItem(at: node.url, to: dest)
-            refreshDirectory(node.url.deletingLastPathComponent())
-        } catch {
-            presentError(error.localizedDescription)
-        }
+        let source = node.url
+        let dest = source.deletingLastPathComponent().appendingPathComponent(name)
+        performWrite(
+            refreshing: source.deletingLastPathComponent(),
+            core: { CoreGit.rename(from: source.path, to: dest.path) },
+            local: {
+                try FileManager.default.moveItem(at: source, to: dest)
+                return dest.path
+            })
     }
 
     @objc private func duplicateAction() {
         guard let node = contextNode() else { return }
-        let dir = node.url.deletingLastPathComponent()
-        let dest = uniqueCopyURL(for: node.url)
-        do {
-            try FileManager.default.copyItem(at: node.url, to: dest)
-            refreshDirectory(dir)
-        } catch {
-            presentError(error.localizedDescription)
-        }
+        let source = node.url
+        performWrite(
+            refreshing: source.deletingLastPathComponent(),
+            core: { CoreGit.duplicate(path: source.path) },
+            local: {
+                let dest = Self.uniqueCopyURL(for: source)
+                try FileManager.default.copyItem(at: source, to: dest)
+                return dest.path
+            })
     }
 
     @objc private func trashAction() {
         guard let node = contextNode() else { return }
-        do {
-            try FileManager.default.trashItem(at: node.url, resultingItemURL: nil)
-            refreshDirectory(node.url.deletingLastPathComponent())
-        } catch {
-            presentError(error.localizedDescription)
-        }
+        trash(node)
     }
 
     @objc private func revealAction() {
@@ -753,28 +924,17 @@ final class FileTreeOutlineController: NSObject, NSOutlineViewDataSource, NSOutl
     }
 
     @objc private func refreshAction() {
-        // Drop cached children so the whole visible tree re-reads from disk.
-        for node in rootNodes { node.children = nil }
-        reload()
+        // Everything listed so far is listed again; open folders stay open.
+        rebuildPathIndex()
+        refreshListed()
     }
 
     // MARK: - Refresh helpers
 
-    /// Re-read `dir` from disk and reload the matching row (or the whole tree
-    /// when `dir` is the root), keeping it expanded.
+    /// After a write in `dir`: what is listed is listed again, and `dir` is
+    /// opened so the change shows.
     private func refreshDirectory(_ dir: URL) {
-        if dir.standardizedFileURL.path == (rootPath.map { URL(fileURLWithPath: $0).standardizedFileURL.path }) {
-            for node in rootNodes { node.children = nil }
-            reload()
-            return
-        }
-        if let node = findNode(for: dir) {
-            node.children = nil
-            outlineView.reloadItem(node, reloadChildren: true)
-            outlineView.expandItem(node)
-        } else {
-            reload()
-        }
+        refreshListed(thenExpand: dir)
     }
 
     private func findNode(for url: URL, in nodes: [FileTreeNode]? = nil) -> FileTreeNode? {
@@ -789,7 +949,7 @@ final class FileTreeOutlineController: NSObject, NSOutlineViewDataSource, NSOutl
         return nil
     }
 
-    private func uniqueCopyURL(for url: URL) -> URL {
+    private static func uniqueCopyURL(for url: URL) -> URL {
         let dir = url.deletingLastPathComponent()
         let ext = url.pathExtension
         let base = url.deletingPathExtension().lastPathComponent
@@ -830,6 +990,12 @@ final class FileTreeOutlineController: NSObject, NSOutlineViewDataSource, NSOutl
         alert.addButton(withTitle: "OK")
         alert.runModal()
     }
+}
+
+/// A write the Files tree refused or the filesystem refused, for the alert.
+struct FileTreeWriteError: LocalizedError {
+    let message: String
+    var errorDescription: String? { message }
 }
 
 // MARK: - FileOutlineView

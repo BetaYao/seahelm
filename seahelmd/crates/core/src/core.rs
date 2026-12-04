@@ -47,7 +47,7 @@ pub struct Core {
     changed: Condvar,
     /// Each worktree's pull request, refreshed on the PR thread
     /// (`pr::spawn`); its own lock, so a slow GitHub never holds `state`.
-    prs: PrStore,
+    pub(crate) prs: PrStore,
     /// First Mate's thread (`first_mate::spawn`), once started.
     first_mate: std::sync::OnceLock<crate::first_mate::Handle>,
     /// The observation log's thread (`first_mate::observations::spawn`).
@@ -719,6 +719,7 @@ impl Core {
                 Ok(json!({"worktrees": worktrees}))
             }
             "pr.list" => Ok(json!({"prs": self.prs.list()})),
+            m if crate::git_rpc::METHODS.contains(&m) => crate::git_rpc::call(&self, m, &p),
             "pane.locations" => {
                 let st = self.lock();
                 Ok(json!({"locations": st.locations}))

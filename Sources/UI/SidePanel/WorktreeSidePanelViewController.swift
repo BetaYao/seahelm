@@ -547,7 +547,7 @@ final class WorktreeSidePanelViewController: NSViewController {
         let expanded = expandedByWorktree[path] ?? []
 
         Self.filesBuildQueue.async {
-            let rootNodes = FileTreeOutlineController.childNodes(
+            let rootNodes = FileTreeOutlineController.listChildren(
                 of: URL(fileURLWithPath: path),
                 showHidden: showHidden
             )

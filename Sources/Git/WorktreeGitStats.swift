@@ -43,7 +43,9 @@ enum WorktreeGitStatsProvider {
     private static let binarySniffWindow = 8000
 
     static func stats(worktreePath: String) -> WorktreeGitStats {
-        stats(
+        // seahelm-core's answer when it has one (`CoreGit`); the disk here otherwise.
+        if let fromCore = CoreGit.stats(worktreePath: worktreePath) { return fromCore }
+        return stats(
             worktreePath: worktreePath,
             recordedBase: WorktreeBaseBranchStore.shared.baseBranch(forWorktree: worktreePath),
             mergedPRs: MergedPRLookup.shared.mergedPRs
