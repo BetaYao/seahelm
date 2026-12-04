@@ -78,7 +78,7 @@ final class BrowserTabStoreTests: XCTestCase {
         store.set(BrowserTabsState(tabs: [BrowserTabRecord(.file(path: "/w/a"))], active: 0, recent: []), for: "/w")
         XCTAssertTrue(store.isVisible("/w"))
         store.set(BrowserTabsState(tabs: [], active: nil, recent: []), for: "/w")
-        XCTAssertTrue(store.isVisible("/w"), "closing the last tab leaves the column shown")
+        XCTAssertTrue(store.isVisible("/w"), "tab changes alone never touch the visibility (the window hides it)")
     }
 
     func testVisibilityIsReadByTheNextLaunch() {

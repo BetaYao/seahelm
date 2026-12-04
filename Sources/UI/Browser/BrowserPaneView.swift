@@ -117,6 +117,9 @@ final class BrowserPaneView: NSView {
     /// Tabs opened, closed or switched: the header's strip redraws.
     var onTabsChange: (() -> Void)?
 
+    /// The user closed the last tab: the dashboard hides the Browser.
+    var onLastTabClosed: (() -> Void)?
+
     /// The worktree this Browser belongs to: where "New Canvas" puts its file.
     /// Set by the dashboard.
     var worktreePath: String?
@@ -320,7 +323,8 @@ final class BrowserPaneView: NSView {
     }
 
     /// Close a tab. The one on screen stays on screen; closing it shows its
-    /// left neighbour. The last one leaves the empty page, not a hidden Browser.
+    /// left neighbour. Closing the last one hides the Browser (`onLastTabClosed`);
+    /// shown again, it opens on the empty page.
     func close(_ key: String) {
         guard let i = tabs.firstIndex(where: { $0.item.key == key }) else { return }
         let closed = tabs.remove(at: i)
@@ -332,6 +336,7 @@ final class BrowserPaneView: NSView {
         }
         showActive()
         onTabsChange?()
+        if tabs.isEmpty { onLastTabClosed?() }
     }
 
     func closeActive() {

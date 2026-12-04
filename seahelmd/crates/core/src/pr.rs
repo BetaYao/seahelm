@@ -399,6 +399,13 @@ pub trait Source: Send + Sync {
     /// "owner/repo" for the worktree's `origin`, None when it is not on GitHub.
     fn repo(&self, worktree: &str) -> Option<String>;
     fn branch(&self, worktree: &str) -> Option<String>;
+    /// The worktree's HEAD commit.
+    fn head(&self, worktree: &str) -> Option<String>;
+    /// Whether a finished PR found by head branch name is this worktree's
+    /// own (`Live`: `pr_belongs`). Branch names are reused — a task named
+    /// after the same URL, a branch deleted and made again — and GitHub
+    /// files PRs by name alone.
+    fn belongs(&self, worktree: &str, branch: &str, pr: &PrStatus) -> bool;
     fn token(&self) -> Option<String>;
     /// One repository's PRs by branch, None on any failure.
     fn fetch(&self, owner: &str, repo: &str, token: &str) -> Option<HashMap<String, PrStatus>>;
@@ -445,6 +452,11 @@ struct Inner {
     /// ("owner/repo", branch) → its PR looked up by head branch, for
     /// branches not among the repository's recent PRs.
     branch_prs: HashMap<(String, String), BranchEntry>,
+    /// Worktree → its HEAD commit, refreshed every tick.
+    heads: HashMap<String, String>,
+    /// (worktree, finished PR's head) → (the worktree's HEAD when asked,
+    /// whether the PR is its own). Asked again when HEAD moves.
+    ownership: HashMap<(String, String), (String, bool)>,
     token: Option<(Option<String>, Instant)>,
 }
 
@@ -455,6 +467,25 @@ impl Inner {
             return Some(p);
         }
         self.branch_prs.get(&(repo.to_string(), branch.to_string())).and_then(|e| e.pr.as_ref())
+    }
+
+    /// Whether the PR is the worktree's own: always for a live one (or one
+    /// with no head to check); for a finished one, None until checked, which
+    /// the same tick does right after the PR arrives.
+    fn owns(&self, worktree: &str, pr: &PrStatus) -> Option<bool> {
+        if pr.is_live() {
+            return Some(true);
+        }
+        let Some(oid) = &pr.head_oid else { return Some(true) };
+        self.ownership.get(&(worktree.to_string(), oid.clone())).map(|(_, ours)| *ours)
+    }
+
+    /// The worktree's PR, once it is known to be its own: a badge that
+    /// flashes another branch's merged PR is worse than one a moment late.
+    fn pr_of(&self, worktree: &str) -> Option<&PrStatus> {
+        let repo = self.remotes.get(worktree)?.as_ref()?;
+        let branch = self.branches.get(worktree)?;
+        self.pr_for(repo, branch).filter(|p| self.owns(worktree, p) == Some(true))
     }
 }
 
@@ -484,10 +515,7 @@ impl PrStore {
 
     /// The worktree's PR as last fetched, without touching disk or network.
     pub fn status(&self, worktree: &str) -> Option<PrStatus> {
-        let inner = self.lock();
-        let repo = inner.remotes.get(worktree)?.as_ref()?;
-        let branch = inner.branches.get(worktree)?;
-        inner.pr_for(repo, branch).cloned()
+        self.lock().pr_of(worktree).cloned()
     }
 
     /// What is known of the worktree's PR: None when nothing was fetched
@@ -499,14 +527,23 @@ impl PrStore {
         let Some(repo) = inner.remotes.get(worktree)? else { return Some(None) };
         let branch = inner.branches.get(worktree)?;
         let entry = inner.repos.get(repo).filter(|e| e.ok)?;
+        // Not checked yet is not known: "no PR" here would read as a
+        // worktree with nothing on GitHub.
+        let ours = |p: &PrStatus| inner.owns(worktree, p).map(|own| own.then(|| p.clone()));
         if let Some(p) = entry.by_branch.get(branch) {
-            return Some(Some(p.clone()));
+            return ours(p);
         }
         if NOT_LOOKED_UP.contains(&branch.as_str()) {
             return Some(None);
         }
         let looked = inner.branch_prs.get(&(repo.clone(), branch.clone()))?;
-        (looked.ok || looked.pr.is_some()).then(|| looked.pr.clone())
+        if !(looked.ok || looked.pr.is_some()) {
+            return None;
+        }
+        match &looked.pr {
+            Some(p) => ours(p),
+            None => Some(None),
+        }
     }
 
     /// Every known worktree with a PR: `{worktree_path, repo, branch, pr}`.
@@ -519,7 +556,7 @@ impl PrStore {
             .filter_map(|wt| {
                 let repo = inner.remotes.get(wt)?.as_ref()?;
                 let branch = inner.branches.get(wt)?;
-                let pr = inner.pr_for(repo, branch)?;
+                let pr = inner.pr_of(wt)?;
                 Some(json!({"worktree_path": wt, "repo": repo, "branch": branch, "pr": pr.to_json()}))
             })
             .collect()
@@ -555,6 +592,7 @@ impl PrStore {
             (w, r)
         }).collect();
         let branches: Vec<(String, Option<String>)> = worktrees.iter().map(|w| (w.clone(), self.source.branch(w))).collect();
+        let heads: Vec<(String, Option<String>)> = worktrees.iter().map(|w| (w.clone(), self.source.head(w))).collect();
 
         let before: Vec<(String, Option<PrStatus>)> = worktrees.iter().map(|w| (w.clone(), self.status(w))).collect();
         let stale: Vec<String> = {
@@ -562,6 +600,18 @@ impl PrStore {
             inner.remotes.extend(resolved);
             // Worktrees nobody lists any more drop out of `pr.list`.
             inner.branches.retain(|w, _| worktrees.contains(w));
+            inner.ownership.retain(|(w, _), _| worktrees.contains(w));
+            for (w, h) in heads {
+                match h {
+                    Some(h) => {
+                        inner.heads.insert(w, h);
+                    }
+                    None => {
+                        inner.heads.remove(&w);
+                    }
+                }
+            }
+            inner.heads.retain(|w, _| worktrees.contains(w));
             for (w, b) in branches {
                 match b {
                     Some(b) => {
@@ -609,6 +659,7 @@ impl PrStore {
             }
         }
         self.look_up_branches(worktrees, now);
+        self.check_ownership(worktrees);
         before.into_iter().any(|(w, old)| self.status(&w) != old)
     }
 
@@ -672,6 +723,31 @@ impl PrStore {
         }
     }
 
+    /// Ask, for each worktree whose branch's PR is finished, whether that PR
+    /// is the worktree's own; once per PR head and worktree HEAD.
+    fn check_ownership(&self, worktrees: &[String]) {
+        let wanted: Vec<(String, String, String, PrStatus)> = {
+            let inner = self.lock();
+            worktrees
+                .iter()
+                .filter_map(|w| {
+                    let repo = inner.remotes.get(w)?.as_ref()?;
+                    let branch = inner.branches.get(w)?;
+                    let head = inner.heads.get(w)?;
+                    let pr = inner.pr_for(repo, branch).filter(|p| !p.is_live())?;
+                    let oid = pr.head_oid.clone()?;
+                    let asked = inner.ownership.get(&(w.clone(), oid)).is_some_and(|(h, _)| h == head);
+                    (!asked).then(|| (w.clone(), branch.clone(), head.clone(), pr.clone()))
+                })
+                .collect()
+        };
+        for (w, branch, head, pr) in wanted {
+            let ours = self.source.belongs(&w, &branch, &pr);
+            let oid = pr.head_oid.clone().unwrap_or_default();
+            self.lock().ownership.insert((w, oid), (head, ours));
+        }
+    }
+
     fn token(&self, now: Instant) -> Option<String> {
         if let Some((t, at)) = self.lock().token.clone() {
             if now.duration_since(at) < TOKEN_TTL {
@@ -682,6 +758,37 @@ impl PrStore {
         self.lock().token = Some((t.clone(), now));
         t
     }
+}
+
+/// What git says about a finished PR's head against a worktree.
+#[derive(Debug, Clone, Copy)]
+pub struct Ownership {
+    /// The PR's head is in the worktree's history.
+    pub head_has_pr: bool,
+    /// The worktree's HEAD is in the PR's (commits were added on GitHub).
+    pub pr_has_head: bool,
+    /// The PR's head commit is in the local object store at all.
+    pub pr_head_known: bool,
+    /// The local branch's oldest reflog entry, Unix seconds.
+    pub branch_created: Option<i64>,
+    pub merged_at: Option<i64>,
+}
+
+/// A finished PR filed under the worktree's branch name is its own when the
+/// two histories meet. One merged before the local branch was made is not;
+/// nor is one whose head is here but unrelated (a branch made again under an
+/// old name). A head never fetched here, with no date against it, gets the
+/// benefit of the doubt.
+pub fn pr_belongs(o: Ownership) -> bool {
+    if o.head_has_pr || o.pr_has_head {
+        return true;
+    }
+    if let (Some(created), Some(merged)) = (o.branch_created, o.merged_at) {
+        if merged < created {
+            return false;
+        }
+    }
+    !o.pr_head_known
 }
 
 /// The real world: git for remotes and branches, the environment or `gh`
@@ -718,6 +825,28 @@ impl Source for Live {
 
     fn branch(&self, worktree: &str) -> Option<String> {
         git(worktree, &["rev-parse", "--abbrev-ref", "HEAD"]).filter(|b| b != "HEAD")
+    }
+
+    fn head(&self, worktree: &str) -> Option<String> {
+        git(worktree, &["rev-parse", "HEAD"])
+    }
+
+    fn belongs(&self, worktree: &str, branch: &str, pr: &PrStatus) -> bool {
+        let Some(oid) = pr.head_oid.as_deref() else { return true };
+        let succeeds = |args: &[&str]| {
+            Command::new("git").arg("-C").arg(worktree).args(args)
+                .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())
+                .status().is_ok_and(|s| s.success())
+        };
+        let created = git(worktree, &["reflog", "show", "--format=%ct", &format!("refs/heads/{branch}")])
+            .and_then(|out| out.lines().last().and_then(|l| l.trim().parse::<i64>().ok()));
+        pr_belongs(Ownership {
+            head_has_pr: succeeds(&["merge-base", "--is-ancestor", oid, "HEAD"]),
+            pr_has_head: succeeds(&["merge-base", "--is-ancestor", "HEAD", oid]),
+            pr_head_known: succeeds(&["cat-file", "-e", &format!("{oid}^{{commit}}")]),
+            branch_created: created,
+            merged_at: pr.merged_at,
+        })
     }
 
     fn token(&self) -> Option<String> {
@@ -932,6 +1061,9 @@ mod tests {
         by_head: Mutex<Option<HashMap<String, PrStatus>>>,
         /// Every branch lookup's branches, in order.
         looked_up: Mutex<Vec<Vec<String>>>,
+        /// PR heads that are another branch's of the same name.
+        foreign: Mutex<HashSet<String>>,
+        belongs_calls: AtomicUsize,
     }
 
     impl Fake {
@@ -944,6 +1076,8 @@ mod tests {
                 calls: AtomicUsize::new(0),
                 by_head: Mutex::new(Some(HashMap::new())),
                 looked_up: Mutex::new(Vec::new()),
+                foreign: Mutex::new(HashSet::new()),
+                belongs_calls: AtomicUsize::new(0),
             }
         }
     }
@@ -954,6 +1088,13 @@ mod tests {
         }
         fn branch(&self, w: &str) -> Option<String> {
             self.branches.lock().unwrap().get(w).cloned()
+        }
+        fn head(&self, _: &str) -> Option<String> {
+            Some("head".into())
+        }
+        fn belongs(&self, _: &str, _: &str, pr: &PrStatus) -> bool {
+            self.belongs_calls.fetch_add(1, Ordering::SeqCst);
+            !pr.head_oid.as_ref().is_some_and(|o| self.foreign.lock().unwrap().contains(o))
         }
         fn token(&self) -> Option<String> {
             self.token.clone()
@@ -988,6 +1129,56 @@ mod tests {
         *fake.answer.lock().unwrap() = Some(HashMap::new());
         let store = PrStore::new(Box::new(fake.clone()));
         (fake, store, wts)
+    }
+
+    /// A branch name reused for new work (`task/https-github-com-bet`, from
+    /// a task named after a URL) is not the old PRs that bore it.
+    #[test]
+    fn a_finished_pr_of_another_branch_by_the_same_name_is_not_this_worktrees() {
+        let (fake, store, wts) = branch_store(&["task/reused"]);
+        fake.by_head.lock().unwrap().as_mut().unwrap().insert("task/reused".into(), done(9453, State::Merged));
+        fake.foreign.lock().unwrap().insert("oid9453".into());
+        let t0 = Instant::now();
+        store.refresh(&wts, t0);
+        assert_eq!(store.status("/wt/task/reused"), None);
+        assert_eq!(store.known("/wt/task/reused"), Some(None), "known: no PR of its own");
+        assert!(store.list().is_empty(), "pr.list leaves it out");
+        let asked = fake.belongs_calls.load(Ordering::SeqCst);
+        store.refresh(&wts, t0 + Duration::from_secs(1));
+        assert_eq!(fake.belongs_calls.load(Ordering::SeqCst), asked, "asked once per HEAD");
+
+        // Its own PR (head in its history) still counts.
+        fake.foreign.lock().unwrap().clear();
+        let (fake2, store2, wts2) = branch_store(&["task/own"]);
+        fake2.by_head.lock().unwrap().as_mut().unwrap().insert("task/own".into(), done(5, State::Merged));
+        store2.refresh(&wts2, t0);
+        assert_eq!(store2.status("/wt/task/own").map(|p| p.number), Some(5));
+    }
+
+    /// Between a finished PR's arrival and its check (later in the same
+    /// tick) it is neither shown nor taken as "no PR".
+    #[test]
+    fn a_finished_pr_not_checked_yet_is_unknown() {
+        let (fake, store, wts) = branch_store(&["task/x"]);
+        fake.by_head.lock().unwrap().as_mut().unwrap().insert("task/x".into(), done(3, State::Merged));
+        store.refresh(&wts, Instant::now());
+        assert_eq!(store.status("/wt/task/x").map(|p| p.number), Some(3));
+        store.lock().ownership.clear();
+        assert_eq!(store.status("/wt/task/x"), None, "not shown before it is checked");
+        assert_eq!(store.known("/wt/task/x"), None, "and not \"no PR\" either");
+    }
+
+    #[test]
+    fn ownership_follows_the_histories() {
+        let o = |head_has_pr, pr_has_head, pr_head_known, branch_created, merged_at| {
+            pr_belongs(Ownership { head_has_pr, pr_has_head, pr_head_known, branch_created, merged_at })
+        };
+        assert!(o(true, false, true, Some(200), Some(100)), "its head is in HEAD's history: ours, whatever the dates");
+        assert!(o(false, true, true, None, None), "commits added on GitHub after ours");
+        assert!(!o(false, false, true, None, None), "here but unrelated: a branch made again");
+        assert!(!o(false, false, false, Some(200), Some(100)), "merged before the branch was made");
+        assert!(o(false, false, false, Some(100), Some(200)), "never fetched, merged after: benefit of the doubt");
+        assert!(o(false, false, false, None, None));
     }
 
     #[test]

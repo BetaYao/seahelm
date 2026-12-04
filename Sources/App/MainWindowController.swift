@@ -593,6 +593,13 @@ class MainWindowController: NSWindowController {
         toggleBrowser()
     }
 
+    /// Take the Browser off screen (its last tab was closed): the column, or
+    /// in compact the drawer. Leaves it alone when it is already hidden.
+    func hideBrowser() {
+        guard let chrome = windowChrome, chrome.isBrowserShown else { return }
+        toggleBrowser()
+    }
+
     /// Showing Browser in a window too narrow for it: grow the window first,
     /// within the screen, keeping it on screen; whatever is still missing comes
     /// out of Terminal and then Browser (`BrowserFit.columnWidth`).
@@ -1410,6 +1417,7 @@ dashboard.stationManager = terminalCoordinator.stationManager
         chrome.setBrowserContent(dashboard.browserHostView)
         dashboard.browserHeaderProvider = { [weak chrome] in chrome?.browserTabsHeader }
         dashboard.onRequestShowBrowser = { [weak self] in self?.showBrowser() }
+        dashboard.onRequestHideBrowser = { [weak self] in self?.hideBrowser() }
         dashboard.onSelectedBrowserVisibility = { [weak self] visible in
             self?.adoptSelectedBrowserVisibility(visible)
         }

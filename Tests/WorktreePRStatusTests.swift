@@ -63,5 +63,25 @@ final class WorktreePRStatusTests: XCTestCase {
         XCTAssertEqual(pr?.checks, .failing)
         XCTAssertEqual(pr?.review, .changesRequested)
         XCTAssertNil(WorktreePRStatus(dict: ["number": 1, "state": "weird"]))
+        XCTAssertEqual(WorktreePRStatus(dict: ["number": 3, "state": "merged", "head_oid": "abc"])?.headSHA, "abc")
+    }
+
+    /// A merge the core has seen counts for the line counts before the base is
+    /// fetched or the app's own GitHub lookup asks again.
+    func testAMergeTheCoreSawIsAMergedHead() {
+        let store = WorktreePRStore.shared
+        let path = "/nonexistent/wt-\(UUID().uuidString)"
+        defer { store.setForTesting(worktreePath: path, branch: "", pr: nil) }
+
+        store.setForTesting(worktreePath: path, branch: "feat/x",
+                            pr: WorktreePRStatus(number: 7, url: "u", state: .open, checks: nil, review: nil, headSHA: "abc"))
+        XCTAssertNil(store.mergedHead(worktreePath: path), "an open PR is no merged head")
+
+        store.setForTesting(worktreePath: path, branch: "feat/x",
+                            pr: WorktreePRStatus(number: 7, url: "u", state: .merged, checks: nil, review: nil, headSHA: "abc"))
+        XCTAssertEqual(store.mergedHead(worktreePath: path), MergedPRHead(number: 7, headSHA: "abc"))
+        XCTAssertNil(store.mergedHead(worktreePath: path, branch: "feat/y"), "another branch's PR says nothing")
+        XCTAssertEqual(MergedPRLookup.shared.mergedPRs(worktreePath: path, branch: "feat/x", baseBranch: "main"),
+                       [MergedPRHead(number: 7, headSHA: "abc")])
     }
 }

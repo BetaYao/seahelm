@@ -32,6 +32,15 @@ final class MergedPRLookup {
     private var cache: [String: (prs: [MergedPRHead], fetchedAt: Date)] = [:]
 
     func mergedPRs(worktreePath: String, branch: String, baseBranch: String) -> [MergedPRHead] {
+        // seahelm-core already polls GitHub for every worktree's PR: a merge it
+        // has seen counts at once, ahead of this lookup's own (cached) answer.
+        let fromCore = WorktreePRStore.shared.mergedHead(worktreePath: worktreePath, branch: branch)
+        let own = lookUp(worktreePath: worktreePath, branch: branch, baseBranch: baseBranch)
+        guard let fromCore else { return own }
+        return [fromCore] + own.filter { $0.headSHA != fromCore.headSHA }
+    }
+
+    private func lookUp(worktreePath: String, branch: String, baseBranch: String) -> [MergedPRHead] {
         guard let url = GitProcess.run(["remote", "get-url", "origin"], in: worktreePath),
               let remote = GitRemote.parse(url),
               case .github(let owner, let repo) = remote.kind else { return [] }

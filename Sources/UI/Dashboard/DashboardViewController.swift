@@ -235,6 +235,8 @@ class DashboardViewController: NSViewController {
     private var browserHeaderWired = false
     /// Something was opened while the Browser was off screen: show it.
     var onRequestShowBrowser: (() -> Void)?
+    /// The Browser on screen lost its last tab: hide it.
+    var onRequestHideBrowser: (() -> Void)?
     /// The selection moved to another worktree: show or hide the Browser
     /// column as that worktree last had it.
     var onSelectedBrowserVisibility: ((Bool) -> Void)?
@@ -1577,6 +1579,10 @@ extension DashboardViewController {
             self.browserTabStore.set(pane.persistedState, for: wt)
             guard self.browserPanes[self.shownBrowserPath ?? ""] === pane else { return }
             self.refreshBrowserTabs()
+        }
+        pane.onLastTabClosed = { [weak self, weak pane] in
+            guard let self, let pane, self.browserPanes[self.shownBrowserPath ?? ""] === pane else { return }
+            self.onRequestHideBrowser?()
         }
         browserPanes[wt] = pane
         return pane
