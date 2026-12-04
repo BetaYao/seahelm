@@ -131,9 +131,8 @@ pub fn duplicate(path: &Path) -> Result<PathBuf, String> {
 fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
     let meta = std::fs::symlink_metadata(from)?;
     if meta.file_type().is_symlink() {
-        let target = std::fs::read_link(from)?;
         #[cfg(unix)]
-        return std::os::unix::fs::symlink(target, to);
+        return std::os::unix::fs::symlink(std::fs::read_link(from)?, to);
         #[cfg(not(unix))]
         return std::fs::copy(from, to).map(|_| ());
     }

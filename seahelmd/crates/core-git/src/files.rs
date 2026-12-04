@@ -235,16 +235,23 @@ mod tests {
 
     #[test]
     fn paths_stay_inside_their_roots() {
-        assert!(within(Path::new("/w/a/src/x.rs"), ["/w/a"]));
-        assert!(within(Path::new("/w/a"), ["/w/a"]));
+        // Absolute on this platform: Windows wants a drive.
+        let abs = |p: &str| {
+            if cfg!(windows) {
+                format!("C:{p}")
+            } else {
+                p.to_string()
+            }
+        };
+        let root = abs("/w/a");
+        let inside = |p: &str| within(Path::new(&abs(p)), [root.as_str()]);
+        assert!(inside("/w/a/src/x.rs"));
+        assert!(inside("/w/a"));
+        assert!(!inside("/w/a/../b/x"), "no climbing out");
         assert!(
-            !within(Path::new("/w/a/../b/x"), ["/w/a"]),
-            "no climbing out"
-        );
-        assert!(
-            !within(Path::new("/w/ab/x"), ["/w/a"]),
+            !inside("/w/ab/x"),
             "a sibling sharing a prefix is not inside"
         );
-        assert!(!within(Path::new("relative/x"), ["/w/a"]));
+        assert!(!within(Path::new("relative/x"), [root.as_str()]));
     }
 }
