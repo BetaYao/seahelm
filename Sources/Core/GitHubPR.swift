@@ -27,7 +27,7 @@ struct GitHubPR: Codable {
     // The list endpoint (`GET /repos/{owner}/{repo}/pulls`) omits all of these:
     // they exist only on the single-PR endpoint. Declaring them non-optional
     // made every list decode fail with `keyNotFound`, so the PR list could
-    // never load for any repo. Optional here, filled in by `getPR`.
+    // never load for any repo. Optional here.
     let additions: Int?
     let deletions: Int?
     let changedFiles: Int?
@@ -106,65 +106,6 @@ struct GitHubLabel: Codable {
     let name: String
     let color: String           // hex without #
     let description: String?
-}
-
-// MARK: - PR 变更文件
-
-struct GitHubPRFile: Codable {
-    let filename: String
-    let status: String          // "added", "modified", "deleted", "renamed"
-    let additions: Int
-    let deletions: Int
-    let changes: Int
-    let patch: String?          // unified diff 文本
-    let previousFilename: String?
-    let contentsURL: String?
-    let rawURL: String?
-
-    enum CodingKeys: String, CodingKey {
-        case filename, status, additions, deletions, changes
-        case patch
-        case previousFilename = "previous_filename"
-        case contentsURL = "contents_url"
-        case rawURL = "raw_url"
-    }
-}
-
-// MARK: - Review Comment
-
-struct GitHubReviewComment: Codable {
-    let id: Int
-    let body: String
-    let path: String?
-    let position: Int?          // diff 中位置（已废弃，但 GitHub 仍然返回）
-    let line: Int?              // 实际行号
-    let commitID: String
-    let user: GitHubUser
-    let createdAt: String
-    let updatedAt: String
-    let pullRequestReviewID: Int?
-
-    enum CodingKeys: String, CodingKey {
-        case id, body, path, position, line, user
-        case commitID = "commit_id"
-        case createdAt = "created_at"
-        case updatedAt = "updated_at"
-        case pullRequestReviewID = "pull_request_review_id"
-    }
-}
-
-// MARK: - Review 提交 body
-
-struct GitHubSubmitReviewBody: Encodable {
-    let body: String
-    let event: String           // "APPROVE", "COMMENT", "REQUEST_CHANGES"
-    let comments: [GitHubInlineComment]?
-
-    struct GitHubInlineComment: Encodable {
-        let path: String
-        let body: String
-        let line: Int           // 行号
-    }
 }
 
 // MARK: - 列表查询参数

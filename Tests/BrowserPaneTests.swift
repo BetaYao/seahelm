@@ -192,53 +192,6 @@ final class BrowserPaneTests: XCTestCase {
         XCTAssertEqual(pane.activeItemForTesting?.webURL, page)
     }
 
-    // MARK: Pull requests
-
-    func testAPullRequestIsATabOfItsOwnAndReusedWhenOpenedAgain() {
-        let pane = BrowserPaneView()
-        let pr = BrowserPaneView.Item.pullRequest(owner: "o", repo: "r", number: 12)
-        pane.open(pr); pane.open(a); pane.open(pr)
-        XCTAssertEqual(pane.itemsForTesting, [pr, a])
-        XCTAssertEqual(pane.activeItemForTesting, pr)
-        XCTAssertEqual(pane.title, "PR #12")
-        XCTAssertEqual(pr.key, "pr:o/r#12")
-        XCTAssertEqual(BrowserPaneView.Item.pullRequests(owner: "o", repo: "r").title, "Pull Requests")
-    }
-
-    func testWithoutATokenAPullRequestTabSaysSo() {
-        let pane = BrowserPaneView()
-        pane.prService = { _, _ in nil }
-        let pr = BrowserPaneView.Item.pullRequest(owner: "o", repo: "r", number: 1)
-        pane.open(pr)
-        let content = try! XCTUnwrap(pane.contentForTesting(pr.key))
-        XCTAssertNil(Self.find(PRDiffView.self, in: content))
-        XCTAssertTrue(Self.labels(in: content).contains { $0.contains("No GitHub token") })
-    }
-
-    func testWithATokenAPullRequestTabShowsThePR() {
-        let pane = BrowserPaneView()
-        pane.prService = { owner, repo in GitHubPRService(token: "t", owner: owner, repo: repo, requestTimeout: 0.01) }
-        let pr = BrowserPaneView.Item.pullRequest(owner: "o", repo: "r", number: 7)
-        pane.open(pr)
-        XCTAssertNotNil(Self.find(PRDiffView.self, in: try! XCTUnwrap(pane.contentForTesting(pr.key))))
-    }
-
-    /// A list tab built before there was a token is built again on reopen.
-    func testAPullRequestListIsBuiltAgainWhenReopened() {
-        let pane = BrowserPaneView()
-        var token: String?
-        pane.prService = { owner, repo in
-            token.map { GitHubPRService(token: $0, owner: owner, repo: repo, requestTimeout: 0.01) }
-        }
-        let list = BrowserPaneView.Item.pullRequests(owner: "o", repo: "r")
-        pane.open(list)
-        XCTAssertNil(Self.find(PRListView.self, in: pane.contentForTesting(list.key)!))
-        token = "t"
-        pane.open(list)
-        XCTAssertNotNil(Self.find(PRListView.self, in: pane.contentForTesting(list.key)!))
-        XCTAssertEqual(pane.itemsForTesting, [list])
-    }
-
     /// A page printed as 0.0.0.0 is the tab already showing it on 127.0.0.1.
     func testAZeroAddressPageIsTheLoopbackTab() {
         let pane = BrowserPaneView()
@@ -282,44 +235,10 @@ final class BrowserPaneTests: XCTestCase {
             "the editor was not handed the keyboard")
     }
 
-    /// The list is a tab of the same Browser, reached from the PR on show.
-    func testAllPullRequestsOpensTheListBesideThePR() {
-        let pane = BrowserPaneView()
-        pane.prService = { owner, repo in GitHubPRService(token: "t", owner: owner, repo: repo, requestTimeout: 0.01) }
-        let pr = BrowserPaneView.Item.pullRequest(owner: "o", repo: "r", number: 7)
-        pane.open(pr)
-        let view = try! XCTUnwrap(Self.find(PRDiffView.self, in: try! XCTUnwrap(pane.contentForTesting(pr.key))))
-        view.onShowList?()
-        XCTAssertEqual(pane.itemsForTesting, [pr, .pullRequests(owner: "o", repo: "r")])
-        XCTAssertEqual(pane.activeItemForTesting, .pullRequests(owner: "o", repo: "r"))
-        XCTAssertNotNil(Self.find(PRListView.self, in: try! XCTUnwrap(pane.contentForTesting("prs:o/r"))))
-    }
-
-    /// Closing a PR tab lets its view (and its requests) go.
-    func testClosingAPullRequestTabReleasesIt() {
-        let pane = BrowserPaneView()
-        pane.prService = { owner, repo in GitHubPRService(token: "t", owner: owner, repo: repo, requestTimeout: 0.01) }
-        let pr = BrowserPaneView.Item.pullRequest(owner: "o", repo: "r", number: 7)
-        weak var weakView: PRDiffView?
-        autoreleasepool {
-            pane.open(pr)
-            weakView = Self.find(PRDiffView.self, in: pane.contentForTesting(pr.key)!)
-            pane.close(pr.key)
-        }
-        let deadline = Date().addingTimeInterval(15)
-        while weakView != nil, Date() < deadline {
-            autoreleasepool { RunLoop.current.run(mode: .default, before: Date().addingTimeInterval(0.02)) }
-        }
-        XCTAssertNil(weakView, "a closed PR tab must not linger")
-    }
 
     private static func find<T: NSView>(_ type: T.Type, in view: NSView) -> T? {
         if let hit = view as? T { return hit }
         for sub in view.subviews { if let hit = find(type, in: sub) { return hit } }
         return nil
-    }
-
-    private static func labels(in view: NSView) -> [String] {
-        ((view as? NSTextField).map { [$0.stringValue] } ?? []) + view.subviews.flatMap { labels(in: $0) }
     }
 }

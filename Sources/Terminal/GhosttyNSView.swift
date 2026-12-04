@@ -18,9 +18,6 @@ class GhosttyNSView: NSView, NSTextInputClient {
     var onRequestSleep: (() -> Void)?
     /// Wired by `SplitContainerView` to open a file in the app's file viewer.
     var onRequestPreview: ((URL) -> Void)?
-    /// Wired by `SplitContainerView` to open a GitHub PR review for a detected URL.
-    /// Tuple: (owner, repo, prNumber).
-    var onRequestPRPreview: ((String, String, Int) -> Void)?
 
     /// The link libghostty reports under the pointer, or nil when there is none.
     /// Only sent while the link modifier is held, so this is set exactly when the
@@ -893,12 +890,7 @@ class GhosttyNSView: NSView, NSTextInputClient {
     /// building the context menu. Read *before* `makeFirstResponder`, which can
     /// clear the terminal selection out from under us.
     private var pendingPreviewURL: URL?
-    /// GitHub PR URL captured from the same row, checked after `pendingPreviewURL`
-    /// (a PR link is not a file so path resolution won't return it).
-    private var pendingPRPreview: (owner: String, repo: String, number: Int)?
-    /// Web link the click resolved to, offered as "Open Link in Browser". A PR
-    /// link gets this *and* the preview item: reading it here and reading it on
-    /// GitHub are separate things to want.
+    /// Web link the click resolved to, offered as "Open Link in Browser".
     private var pendingWebLink: URL?
     /// Several files the click could have meant, offered as a submenu because
     /// nothing in the click says which. Two ways to get here: one line naming
@@ -932,16 +924,10 @@ class GhosttyNSView: NSView, NSTextInputClient {
         self.pendingPreviewURL = tokenURLs.count == 1 ? tokenURLs.first : nil
         self.pendingPreviewChoices = tokenURLs.count > 1 ? tokenURLs : []
 
-        // Nothing resolved on disk: check for a GitHub PR URL, then for a name
-        // that exists somewhere in the worktree — selection first there too.
+        // Nothing resolved on disk: look for a name that exists somewhere in
+        // the worktree — selection first there too.
         if tokenURLs.isEmpty {
-            self.pendingPRPreview = (selection.flatMap { Self.parsePRURL($0) })
-                ?? tokens.lazy.compactMap { Self.parsePRURL($0) }.first
-            self.pendingPreviewChoices = pendingPRPreview == nil
-                ? worktreeMatches(for: [selection].compactMap { $0 } + tokens)
-                : []
-        } else {
-            self.pendingPRPreview = nil
+            self.pendingPreviewChoices = worktreeMatches(for: [selection].compactMap { $0 } + tokens)
         }
 
         // A link is its own kind of target: it may sit on a line that also names
@@ -1018,15 +1004,6 @@ class GhosttyNSView: NSView, NSTextInputClient {
             previewItem.target = self
             previewItem.representedObject = path
             menu.addItem(previewItem)
-            menu.addItem(.separator())
-        } else if let pr = pendingPRPreview {
-            let prItem = NSMenuItem(
-                title: "Preview PR #\(pr.number) (\(pr.owner)/\(pr.repo))",
-                action: #selector(contextPRPreview),
-                keyEquivalent: ""
-            )
-            prItem.target = self
-            menu.addItem(prItem)
             menu.addItem(.separator())
         } else if !pendingPreviewChoices.isEmpty {
             menu.addItem(makeChoicePreviewItem(matches: pendingPreviewChoices))
@@ -1351,39 +1328,6 @@ class GhosttyNSView: NSView, NSTextInputClient {
         [pwd, filedWorktree, initialDirectory, agentLocation?.worktreePath, agentLocation?.cwd]
     }
 
-    /// Parse a GitHub PR URL from a token, e.g.
-    /// `https://github.com/owner/repo/pull/123` or `github.com/owner/repo/pull/123`.
-    static func parsePRURL(_ token: String) -> (owner: String, repo: String, number: Int)? {
-        let trimmed = token.trimmingCharacters(in: .whitespacesAndNewlines)
-        // Strip common URL wrappers: markdown link syntax, trailing paren/bracket.
-        let cleaned = trimmed
-            .replacingOccurrences(of: "[", with: "")
-            .replacingOccurrences(of: "]", with: "")
-            .replacingOccurrences(of: "(", with: "")
-            .replacingOccurrences(of: ")", with: "")
-            .replacingOccurrences(of: "<", with: "")
-            .replacingOccurrences(of: ">", with: "")
-            .trimmingCharacters(in: .punctuationCharacters)
-
-        // Match: https://github.com/owner/repo/pull/123
-        // Or:      github.com/owner/repo/pull/123
-        // Or:   www.github.com/owner/repo/pull/123
-        let pattern = #"^(?:https?://)?(?:www\.)?github\.com/([A-Za-z0-9._-]+)/([A-Za-z0-9._-]+)/pull/(\d+)/?$"#
-        guard let regex = try? NSRegularExpression(pattern: pattern, options: .caseInsensitive),
-              let match = regex.firstMatch(in: cleaned, range: NSRange(cleaned.startIndex..., in: cleaned)),
-              match.numberOfRanges == 4 else { return nil }
-
-        guard let ownerRange = Range(match.range(at: 1), in: cleaned),
-              let repoRange = Range(match.range(at: 2), in: cleaned),
-              let numRange = Range(match.range(at: 3), in: cleaned),
-              let number = Int(cleaned[numRange]), number > 0 else { return nil }
-
-        return (owner: String(cleaned[ownerRange]),
-                repo: String(cleaned[repoRange]),
-                number: number)
-    }
-
-
     /// Pure resolver (unit-testable): trims `raw`, rejects multi-token/multi-line
     /// selections, then returns the first existing *file* found by treating `raw`
     /// as an absolute/`~` path or resolving it against each base in `bases`
@@ -1473,11 +1417,6 @@ class GhosttyNSView: NSView, NSTextInputClient {
     @objc private func contextPreview(_ sender: NSMenuItem) {
         guard let url = sender.representedObject as? URL else { return }
         onRequestPreview?(url)
-    }
-
-    @objc private func contextPRPreview(_ sender: NSMenuItem) {
-        guard let pr = pendingPRPreview else { return }
-        onRequestPRPreview?(pr.owner, pr.repo, pr.number)
     }
 
     @objc private func contextOpenLink(_ sender: NSMenuItem) {

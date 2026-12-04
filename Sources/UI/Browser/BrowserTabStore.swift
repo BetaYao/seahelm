@@ -20,26 +20,19 @@ struct BrowserTabsState: Codable, Equatable {
 }
 
 /// A Browser item on disk: `kind` plus the fields that kind needs. A record
-/// of a kind this build does not know (a newer one wrote it) reads as nil and
-/// is skipped, never an error.
+/// of a kind this build does not know (a newer one wrote it, or an older
+/// one's pull-request tabs, `pr` / `prs`) reads as nil and is skipped, never an error.
 struct BrowserTabRecord: Codable, Equatable {
     var kind: String
     var path: String?
     var worktree: String?
     var url: String?
-    var owner: String?
-    var repo: String?
-    var number: Int?
 
-    init(kind: String, path: String? = nil, worktree: String? = nil, url: String? = nil,
-         owner: String? = nil, repo: String? = nil, number: Int? = nil) {
+    init(kind: String, path: String? = nil, worktree: String? = nil, url: String? = nil) {
         self.kind = kind
         self.path = path
         self.worktree = worktree
         self.url = url
-        self.owner = owner
-        self.repo = repo
-        self.number = number
     }
 
     init(_ item: BrowserPaneView.Item) {
@@ -50,10 +43,6 @@ struct BrowserTabRecord: Codable, Equatable {
             self.init(kind: "change", path: path, worktree: worktree)
         case .web(_, let url):
             self.init(kind: "web", url: url?.absoluteString)
-        case .pullRequests(let owner, let repo):
-            self.init(kind: "prs", owner: owner, repo: repo)
-        case .pullRequest(let owner, let repo, let number):
-            self.init(kind: "pr", owner: owner, repo: repo, number: number)
         case .start:
             // Never written (`persistedState` leaves start pages out); reads as nothing.
             self.init(kind: "start")
@@ -70,12 +59,6 @@ struct BrowserTabRecord: Codable, Equatable {
         case "web":
             guard let url = url.flatMap(URL.init(string:)) else { return nil }
             return .web(url)
-        case "prs":
-            guard let owner, let repo else { return nil }
-            return .pullRequests(owner: owner, repo: repo)
-        case "pr":
-            guard let owner, let repo, let number else { return nil }
-            return .pullRequest(owner: owner, repo: repo, number: number)
         default:
             return nil
         }
