@@ -31,7 +31,9 @@ final class BrowserPaneTests: XCTestCase {
     func testClosingLeavesTheLeftNeighbourAndFinallyTheEmptyPage() {
         let pane = BrowserPaneView()
         var changes = 0
+        var lastClosed = 0
         pane.onTabsChange = { changes += 1 }
+        pane.onLastTabClosed = { lastClosed += 1 }
         pane.open(a); pane.open(b); pane.open(c)
         XCTAssertFalse(pane.showsEmptyPageForTesting)
 
@@ -39,10 +41,12 @@ final class BrowserPaneTests: XCTestCase {
         XCTAssertEqual(pane.activeItemForTesting, b, "closing the active tab shows its left neighbour")
         pane.close(a.key)
         XCTAssertEqual(pane.activeItemForTesting, b, "closing another keeps the active one")
+        XCTAssertEqual(lastClosed, 0, "tabs remain: the Browser stays")
         pane.closeActive()
         XCTAssertTrue(pane.isEmpty)
         XCTAssertNil(pane.activeKey)
-        XCTAssertTrue(pane.showsEmptyPageForTesting, "the last tab leaves the empty page")
+        XCTAssertTrue(pane.showsEmptyPageForTesting, "shown again, it opens on the empty page")
+        XCTAssertEqual(lastClosed, 1, "the last tab closed asks to hide the Browser")
         XCTAssertGreaterThan(changes, 0)
     }
 
