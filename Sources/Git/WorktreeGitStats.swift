@@ -111,7 +111,10 @@ enum WorktreeGitStatsProvider {
         guard let baseRef = GitDiff.resolveBaseRef(worktreePath: worktreePath, recordedBase: recordedBase),
               let shas = runGit(["rev-parse", "HEAD", baseRef], at: worktreePath)?
                 .trimmingCharacters(in: .whitespacesAndNewlines), !shas.isEmpty else { return (0, 0) }
-        let key = baseRef + " " + shas
+        // A merge the core has just seen changes the answer before HEAD or the
+        // (unfetched) base moves: it is part of the key.
+        let merged = WorktreePRStore.shared.mergedHead(worktreePath: worktreePath)?.headSHA ?? "-"
+        let key = baseRef + " " + shas + " " + merged
         let now = Date()
         if let entry = committedLock.withLock({ committedCache[worktreePath] }),
            entry.key == key, now.timeIntervalSince(entry.at) < committedTTL {

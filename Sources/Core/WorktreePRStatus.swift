@@ -18,6 +18,8 @@ struct WorktreePRStatus: Equatable {
     let state: State
     let checks: Checks?
     let review: Review?
+    /// The PR's head commit (`head_oid`): for a merged PR, exactly what went in.
+    var headSHA: String? = nil
 
     /// Checks and review only mean something while the PR can still change.
     var isLive: Bool { state == .open || state == .draft }
@@ -53,7 +55,8 @@ extension WorktreePRStatus {
         guard let number = d["number"] as? Int, let state = State(rawValue: d["state"] as? String ?? "") else { return nil }
         self.init(number: number, url: d["url"] as? String ?? "", state: state,
                   checks: (d["checks"] as? String).flatMap(Checks.init(rawValue:)),
-                  review: (d["review"] as? String).flatMap(Review.init(rawValue:)))
+                  review: (d["review"] as? String).flatMap(Review.init(rawValue:)),
+                  headSHA: (d["head_oid"] as? String).flatMap { $0.isEmpty ? nil : $0 })
     }
 }
 
@@ -83,6 +86,21 @@ final class WorktreePRStore {
             guard let e = byWorktree[worktreePath], e.branch == branch else { return nil }
             return e.pr
         }
+    }
+
+    /// The worktree's PR when the core has seen it merged, as a head the
+    /// line counts can measure from. GitHub's answer reaches the core within
+    /// a minute of the merge, often before anything here fetches the base.
+    func mergedHead(worktreePath: String, branch: String? = nil) -> MergedPRHead? {
+        lock.withLock {
+            guard let e = byWorktree[worktreePath], branch == nil || e.branch == branch,
+                  e.pr.state == .merged, let sha = e.pr.headSHA else { return nil }
+            return MergedPRHead(number: e.pr.number, headSHA: sha)
+        }
+    }
+
+    func setForTesting(worktreePath: String, branch: String, pr: WorktreePRStatus?) {
+        lock.withLock { byWorktree[worktreePath] = pr.map { (branch, $0) } }
     }
 
     private func poll() {
