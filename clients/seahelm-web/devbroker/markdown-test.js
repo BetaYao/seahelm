@@ -54,5 +54,18 @@ check('blockquote', render('> quoted **x**'), '<blockquote><p>quoted <strong>x</
 check('rule', render('a\n\n---\n\nb'), '<p>a</p><hr><p>b</p>');
 check('unclosed fence runs to the end', render('```js\nconst a = 1'), '<pre><code>const a = 1</code></pre>');
 
+console.log('file paths');
+const fileOf = (h) => (/data-file="([^"]*)"/.exec(h) || [])[1];
+check('a path in a code span links', fileOf(render('see `src/a.rs:12`')), 'src/a.rs:12');
+check('a branch name in a code span does not', render('branch `fix/a-b`'), '<p>branch <code>fix/a-b</code></p>');
+check('a lone known file name links', fileOf(render('`Cargo.toml`')), 'Cargo.toml');
+check('a method call does not', render('`self.view`'), '<p><code>self.view</code></p>');
+check('a markdown link to a path links', fileOf(render('[plan](docs/plan.md)')), 'docs/plan.md');
+check('a bare absolute path links, without the full stop', fileOf(render('saved to /Users/me/r/shot.png.')), '/Users/me/r/shot.png');
+check('a bare path between CJK text links', fileOf(render('修改了src/ui/x.swift文件')), 'src/ui/x.swift');
+check('prose with slashes does not', render('and/or 2026/12/05 Node.js'), '<p>and/or 2026/12/05 Node.js</p>');
+check('a url path stays a url', render('https://a.com/b/c.md'), (h) => !h.includes('md-file'));
+check('a quote in a path cannot break the attribute', render('[x](a/"onclick=1.md)'), (h) => !/data-file="[^"]*"on/.test(h));
+
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

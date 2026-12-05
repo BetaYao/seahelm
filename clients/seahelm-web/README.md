@@ -23,6 +23,7 @@ A narrow screen (≤760px) opens on the **Timeline** (MessageStream) and never c
 - scrolling up loads earlier messages (`message.history`, paged by `before_seq`, 50 at a time)
 - the timeline is stored at `~/.config/seahelm/message-stream/<pane_session_key>.jsonl`, about 2000 rows kept per pane; it survives an app restart and is deleted when the pane closes
 - assistant replies render as markdown (`markdown.js` — escape first, then format; only http/https links are allowed through)
+- a file the agent names — a path in a code span (`src/a.rs:12`), a markdown link to a path, a bare path with a slash and an extension — is a link that opens a preview sheet (`file-preview.js`): code and text with line numbers and the named line marked, markdown rendered, images and PDFs shown. It reads through seahelm-core's `fs.read` (`base64: true` for an image's or PDF's bytes), so only files inside worktrees the core knows, or in the system's temporary folders (`/tmp`, `$TMPDIR`, where agents leave screenshots), open; a relative path resolves against the pane's worktree
 - the head bar toggles **Timeline / Terminal**; only Terminal takes the VT path
 - in timeline mode the terminal key bar folds away and only **Interrupt** is left: Esc for an agent, Ctrl+C for a shell task
 - the composer at the bottom sends `pane.send_text`; what is typed (and attached) but not sent is that pane's draft, put away when another pane is selected and back when it returns (in memory, not across a reload)

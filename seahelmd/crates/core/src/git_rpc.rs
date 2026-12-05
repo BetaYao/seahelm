@@ -128,13 +128,15 @@ pub fn call(core: &Core, method: &str, p: &Value) -> RpcResult {
                 .map_err(refused)
         }
         "fs.read" => {
-            let path = inside(core, p, "path")?;
+            let path = readable(core, p, "path")?;
             let max = p
                 .get("max_bytes")
                 .and_then(Value::as_u64)
                 .unwrap_or(DEFAULT_READ)
                 .min(MAX_READ);
-            serde_json::to_value(files::read(Path::new(&path), max))
+            // `base64`: a binary file's bytes too, for a page to show an image.
+            let bytes = p.get("base64").and_then(Value::as_bool).unwrap_or(false);
+            serde_json::to_value(files::read(Path::new(&path), max, bytes))
                 .map_err(|e| RpcError::internal(e.to_string()))
         }
         _ => Err(RpcError::not_found(method)),
@@ -178,6 +180,35 @@ fn inside(core: &Core, p: &Value, key: &str) -> Result<String, RpcError> {
             "not inside a worktree seahelm knows: {path}"
         )))
     }
+}
+
+/// A path to read: inside a worktree the core knows, or a file in the
+/// system's temporary folders, where agents leave screenshots and scratch
+/// output they then name (`/tmp`, `$TMPDIR`). Read only: every write stays
+/// inside worktrees.
+fn readable(core: &Core, p: &Value, key: &str) -> Result<String, RpcError> {
+    let refused = match inside(core, p, key) {
+        Ok(path) => return Ok(path),
+        Err(e) => e,
+    };
+    let path = p.get(key).and_then(Value::as_str).unwrap_or_default();
+    if in_temp(Path::new(path)) {
+        Ok(path.to_string())
+    } else {
+        Err(refused)
+    }
+}
+
+/// Whether `path` is in a temporary folder, as written and once its links
+/// are followed: a link from there to anywhere else does not count.
+fn in_temp(path: &Path) -> bool {
+    let roots: Vec<PathBuf> = [std::env::temp_dir(), PathBuf::from("/tmp")]
+        .into_iter()
+        .flat_map(|r| [r.clone(), std::fs::canonicalize(&r).unwrap_or(r)])
+        .collect();
+    let roots: Vec<&str> = roots.iter().filter_map(|r| r.to_str()).collect();
+    files::within(path, roots.iter().copied())
+        && std::fs::canonicalize(path).is_ok_and(|real| files::within(&real, roots.iter().copied()))
 }
 
 /// A path to write: inside a worktree the core knows, but not one itself,
@@ -393,10 +424,30 @@ mod tests {
         let r = call(&core, "fs.read", json!({"path": repo.join("a.txt")})).unwrap();
         assert_eq!(r, json!({"kind": "text", "text": "a\n", "size": 2}));
 
-        let outside = tmp.path().join("secret.txt").to_string_lossy().into_owned();
-        assert!(call(&core, "fs.read", json!({"path": outside}))
+        // Outside every worktree (fs.read also takes temporary folders,
+        // where this test's directory is: fs.dir does not).
+        let outside = tmp.path().to_string_lossy().into_owned();
+        assert!(call(&core, "fs.dir", json!({"path": outside}))
             .unwrap_err()
             .contains("not inside"));
+        // A file an agent left in a temporary folder reads (this test's
+        // directory is in one); a link from there to elsewhere does not.
+        let shot = tmp.path().join("shot.txt");
+        std::fs::write(&shot, "s").unwrap();
+        assert_eq!(
+            call(&core, "fs.read", json!({"path": shot})).unwrap()["text"],
+            "s"
+        );
+        #[cfg(unix)]
+        {
+            let link = tmp.path().join("hosts-link");
+            std::os::unix::fs::symlink("/etc/hosts", &link).unwrap();
+            assert!(call(&core, "fs.read", json!({"path": link}))
+                .unwrap_err()
+                .contains("not inside"));
+            assert!(call(&core, "fs.read", json!({"path": "/etc/hosts"})).is_err());
+        }
+        std::fs::remove_file(&shot).unwrap();
         let dir = call(&core, "fs.dir", json!({"path": repo_s})).unwrap();
         let mut names: Vec<_> = dir["entries"]
             .as_array()
@@ -406,6 +457,15 @@ mod tests {
             .collect();
         names.sort();
         assert_eq!(names, ["a.txt", "b.txt"]);
+
+        // A page previewing an image asks for the bytes.
+        let png = repo.join("dot.png");
+        std::fs::write(&png, [0x89u8, b'P', b'N', b'G', 0]).unwrap();
+        let r = call(&core, "fs.read", json!({"path": png, "base64": true})).unwrap();
+        assert_eq!(r, json!({"kind": "binary", "size": 5, "b64": "iVBORwA="}));
+        let r = call(&core, "fs.read", json!({"path": png})).unwrap();
+        assert_eq!(r, json!({"kind": "binary", "size": 5}));
+        std::fs::remove_file(&png).unwrap();
 
         let new = repo.join("n.txt").to_string_lossy().into_owned();
         call(&core, "fs.create", json!({"path": new, "text": "hi"})).unwrap();
@@ -430,9 +490,9 @@ mod tests {
         .unwrap_err()
         .contains("not inside"));
 
-        let climbing = format!("{repo_s}/../secret.txt");
+        let climbing = format!("{repo_s}/..");
         assert!(
-            call(&core, "fs.read", json!({"path": climbing})).is_err(),
+            call(&core, "fs.dir", json!({"path": climbing})).is_err(),
             "no climbing out with .."
         );
     }

@@ -117,9 +117,12 @@ pub enum Read {
         text: String,
         size: u64,
     },
-    /// Not UTF-8 text (a NUL early on, or invalid UTF-8).
+    /// Not UTF-8 text (a NUL early on, or invalid UTF-8). `b64` is its
+    /// bytes, base64, when they were asked for (an image to show).
     Binary {
         size: u64,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        b64: Option<String>,
     },
     TooLarge {
         size: u64,
@@ -127,8 +130,9 @@ pub enum Read {
     Missing,
 }
 
-/// One file's text, when it is text and at most `max_bytes` long.
-pub fn read(path: &Path, max_bytes: u64) -> Read {
+/// One file's text, when it is text and at most `max_bytes` long; with
+/// `bytes`, a binary file's contents too.
+pub fn read(path: &Path, max_bytes: u64, bytes: bool) -> Read {
     let Ok(meta) = std::fs::metadata(path) else {
         return Read::Missing;
     };
@@ -142,12 +146,17 @@ pub fn read(path: &Path, max_bytes: u64) -> Read {
     let Ok(data) = std::fs::read(path) else {
         return Read::Missing;
     };
+    let binary = |data: &[u8]| Read::Binary {
+        size,
+        b64: bytes
+            .then(|| base64::Engine::encode(&base64::engine::general_purpose::STANDARD, data)),
+    };
     if data[..data.len().min(8000)].contains(&0) {
-        return Read::Binary { size };
+        return binary(&data);
     }
     match String::from_utf8(data) {
         Ok(text) => Read::Text { text, size },
-        Err(_) => Read::Binary { size },
+        Err(e) => binary(e.as_bytes()),
     }
 }
 
@@ -220,17 +229,26 @@ mod tests {
         let t = dir.path().join("t.txt");
         std::fs::write(&t, "héllo\n").unwrap();
         assert_eq!(
-            read(&t, 100),
+            read(&t, 100, false),
             Read::Text {
                 text: "héllo\n".into(),
                 size: 7
             }
         );
-        assert_eq!(read(&t, 3), Read::TooLarge { size: 7 });
+        assert_eq!(read(&t, 3, false), Read::TooLarge { size: 7 });
         let b = dir.path().join("b.bin");
         std::fs::write(&b, [1u8, 0, 2]).unwrap();
-        assert_eq!(read(&b, 100), Read::Binary { size: 3 });
-        assert_eq!(read(&dir.path().join("none"), 100), Read::Missing);
+        assert_eq!(read(&b, 100, false), Read::Binary { size: 3, b64: None });
+        // Asked for, a binary file's bytes come too; text stays text.
+        assert_eq!(
+            read(&b, 100, true),
+            Read::Binary {
+                size: 3,
+                b64: Some("AQAC".into())
+            }
+        );
+        assert!(matches!(read(&t, 100, true), Read::Text { .. }));
+        assert_eq!(read(&dir.path().join("none"), 100, false), Read::Missing);
     }
 
     #[test]
