@@ -586,6 +586,46 @@
   .md li{margin:.2em 0}
   .md li::marker{color:var(--faint)}
   .md li>ul,.md li>ol{margin:.15em 0 .2em}
+  /* A file an agent named: opens in the preview sheet (file-preview.js). */
+  .md a.md-file{border-bottom-style:dashed;cursor:pointer}
+  .md a.md-file code{color:var(--accent)}
+  .fp-sheet{position:fixed;left:0;right:0;top:var(--vv-top,0px);height:var(--app-h,100dvh);z-index:85;
+    display:flex;align-items:stretch;justify-content:center;background:rgba(0,0,0,.6)}
+  .fp-sheet[hidden]{display:none}
+  .fp-card{flex:1;min-width:0;display:flex;flex-direction:column;background:var(--bg);
+    padding-top:var(--inset-top,0px)}
+  @media (min-width:761px){
+    .fp-sheet{padding:32px}
+    .fp-card{max-width:1080px;border-radius:14px;overflow:hidden;box-shadow:0 20px 60px rgba(0,0,0,.6);
+      border:1px solid var(--panel3)}
+  }
+  .fp-head{flex:none;display:flex;align-items:center;gap:8px;padding:8px 8px 8px 16px;
+    border-bottom:1px solid var(--panel3);background:var(--panel)}
+  .fp-title{flex:1;min-width:0;display:flex;flex-direction:column}
+  .fp-title b{font-size:15px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .fp-path{font-family:var(--mono);font-size:11px;color:var(--muted);white-space:nowrap;overflow:hidden;
+    text-overflow:ellipsis;direction:rtl;text-align:left}
+  .fp-head button{flex:none;height:36px;padding:0 10px;border:0;border-radius:8px;background:none;
+    color:var(--accent);font-size:14px;cursor:pointer}
+  .fp-head button:hover{background:var(--panel2)}
+  .fp-head .fp-close{width:36px;padding:0;font-size:22px;line-height:1;color:var(--muted)}
+  .fp-body{flex:1;min-height:0;overflow:auto;-webkit-overflow-scrolling:touch}
+  .fp-msg{padding:32px 16px;text-align:center;color:var(--muted);font-size:var(--fs-sub)}
+  .fp-code{font-family:var(--mono);font-size:12.5px;line-height:1.55;padding:8px 0;counter-reset:none;
+    min-width:max-content}
+  .fp-line{display:flex;white-space:pre;padding-right:16px}
+  .fp-line::before{content:attr(data-n);flex:none;width:4.5em;padding-right:1em;text-align:right;
+    color:var(--faint);user-select:none;-webkit-user-select:none}
+  .fp-line.on{background:var(--accent-14)}
+  .fp-md{padding:16px 20px 32px;max-width:820px}
+  /* Zoomed by file-preview.js (zoomable), not the browser: touch-action off. */
+  .fp-image{position:relative;height:100%;overflow:hidden;touch-action:none;
+    background:repeating-conic-gradient(#2a2a2c 0 25%,#232325 0 50%) 0 0/20px 20px}
+  .fp-zoom{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;padding:16px;
+    transform-origin:0 0;will-change:transform}
+  .fp-zoom img{max-width:100%;max-height:100%;object-fit:contain;user-select:none;-webkit-user-select:none;
+    -webkit-touch-callout:none;pointer-events:none}
+  .fp-pdf{width:100%;height:100%;border:0;background:#fff}
   .md h3,.md h4{margin:.9em 0 .35em;font-size:1em;font-weight:600;color:#fff}
   .md blockquote{margin:0 0 .65em;padding-left:1em;color:var(--muted)}
   .md hr{margin:1em 0;border:0;height:0.5px;background:var(--sep)}
@@ -934,6 +974,7 @@
 <script src="./tool-group.js"></script>
 <script src="./timeline-scroll.js"></script>
 <script src="./timeline-patch.js"></script>
+<script src="./file-preview.js"></script>
 <script src="./markdown.js"></script>
 <script src="./vt-frame.js"></script>
 <script src="./composer-keys.js"></script>
@@ -2369,6 +2410,22 @@ function sendTimelineCardAction(id, { index = null, dismiss = false } = {}){
 }
 
 $('messageTimeline').addEventListener('click', (ev) => {
+  // A file the agent named: previewed here, read through seahelm-core
+  // (`fs.read`, inside the worktrees it knows), relative to the pane's worktree.
+  const file = ev.target.closest('a[data-file]');
+  if (file) {
+    ev.preventDefault();
+    const ref = SeahelmFilePreview.parse(file.dataset.file, false);
+    if (!ref) return;
+    const pane = S.panes.get($('messageTimeline').dataset.key);
+    const request = (method, params, cb) => isLinked() ? sendCommand(method, params, cb)
+      : cb({ ok: false, error: { message: "Not connected" } });
+    SeahelmFilePreview.open(ref, pane && pane.worktree_path, request, {
+      markdown: SeahelmMarkdown.render,
+      copy: (text) => copyToClipboard(text).then(() => showActionToast('Copied')).catch(() => showActionToast('Copy failed', true)),
+    });
+    return;
+  }
   const copy = ev.target.closest('[data-copy-seq]');
   if (copy) {
     const seq = Number(copy.dataset.copySeq);
@@ -5649,6 +5706,10 @@ $('closePaneBtn').onclick = () => {
   let frame = 0;
   const apply = () => {
     frame = 0;
+    // A pinch-zoomed page: its visual viewport shrinks and pans on every
+    // frame, and following it (resizing, scrolling back, re-rendering) fights
+    // the zoom — the page flickers. Left alone until it is back to 1.
+    if (vv.scale > 1.01) return;
     document.documentElement.style.setProperty('--app-h', Math.round(vv.height) + 'px');
     // iOS may still pan the visual viewport to reach a field; fixed overlays follow it.
     document.documentElement.style.setProperty('--vv-top', Math.max(0, Math.round(vv.offsetTop)) + 'px');

@@ -1359,6 +1359,7 @@ dependencies = [
 name = "seahelm-core-git"
 version = "0.0.1"
 dependencies = [
+ "base64 0.22.1",
  "objc2-foundation",
  "serde",
  "tempfile",

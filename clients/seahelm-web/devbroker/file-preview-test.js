@@ -1,0 +1,56 @@
+// file-preview-test.js — what a file reference in the timeline says, where it
+// points and how it is shown.
+//
+// Run:  node devbroker/file-preview-test.js
+'use strict';
+
+const { parse, resolve, kindOf, numbered } = require('../file-preview.js');
+
+let pass = 0, fail = 0;
+const check = (name, got, want) => {
+  const g = JSON.stringify(got), w = JSON.stringify(want);
+  if (g === w) { pass++; console.log(`  ok   ${name}`); }
+  else { fail++; console.log(`  FAIL ${name}\n       got:  ${g}\n       want: ${w}`); }
+};
+
+console.log('parse');
+check('path with a line', parse('src/a.rs:12'), { path: 'src/a.rs', line: 12 });
+check('line and column', parse('src/a.rs:12:5'), { path: 'src/a.rs', line: 12 });
+check('GitHub-style line', parse('docs/x.md#L40-L52'), { path: 'docs/x.md', line: 40 });
+check('absolute path', parse('/Users/me/r/a.png'), { path: '/Users/me/r/a.png', line: 0 });
+check('dot-folder path', parse('.github/workflows/macos.yml'), { path: '.github/workflows/macos.yml', line: 0 });
+check('lone known name', parse('CLAUDE.md'), { path: 'CLAUDE.md', line: 0 });
+check('lone unknown name', parse('gw.seahelm.dev'), null);
+check('version', parse('v1.2.3'), null);
+check('branch', parse('fix/a-b'), null);
+check('numeric extension', parse('1/2.5'), null);
+check('url', parse('https://a.com/x.md'), null);
+check('spaces', parse('a b/c.md'), null);
+check('directory', parse('src/ui/'), null);
+check('link target: no extension needed', parse('docs/README', false), { path: 'docs/README', line: 0 });
+check('link target: still no scheme', parse('javascript:alert(1)', false), null);
+
+console.log('resolve');
+check('relative against the worktree', resolve('src/a.rs', '/w/repo'), '/w/repo/src/a.rs');
+check('dot segments', resolve('./a/../b.md', '/w/repo/'), '/w/repo/b.md');
+check('absolute kept', resolve('/etc/hosts', '/w/repo'), '/etc/hosts');
+check('home from the worktree', resolve('~/notes/a.txt', '/Users/me/w/repo'), '/Users/me/notes/a.txt');
+check('home unknown', resolve('~/a.txt', '/w/repo'), null);
+check('no worktree', resolve('a.txt', ''), null);
+check('climbing past the root', resolve('/../../a', '/w'), null);
+
+console.log('kind');
+check('image', kindOf('/a/b.PNG'), { kind: 'image', mime: 'image/png' });
+check('svg is an image', kindOf('x.svg'), { kind: 'image', mime: 'image/svg+xml' });
+check('markdown', kindOf('README.md'), { kind: 'markdown' });
+check('pdf', kindOf('a.pdf'), { kind: 'pdf', mime: 'application/pdf' });
+check('code', kindOf('a.rs'), { kind: 'text' });
+
+console.log('numbered');
+const html = numbered('a\n<b>\n', 2);
+check('one row per line, the trailing newline not one', (html.match(/fp-line/g) || []).length, 2);
+check('the asked line is marked', /class="fp-line on" data-n="2"/.test(html), true);
+check('text is escaped', html.includes('&lt;b&gt;'), true);
+
+console.log(`\n${pass} passed, ${fail} failed`);
+process.exit(fail ? 1 : 0);
