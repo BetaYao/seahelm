@@ -4,7 +4,7 @@
 // Run:  node devbroker/file-preview-test.js
 'use strict';
 
-const { parse, resolve, kindOf, numbered } = require('../file-preview.js');
+const { parse, resolve, kindOf, numbered, htmlSrcdoc, HTML_CSP } = require('../file-preview.js');
 
 let pass = 0, fail = 0;
 const check = (name, got, want) => {
@@ -44,6 +44,16 @@ check('image', kindOf('/a/b.PNG'), { kind: 'image', mime: 'image/png' });
 check('svg is an image', kindOf('x.svg'), { kind: 'image', mime: 'image/svg+xml' });
 check('markdown', kindOf('README.md'), { kind: 'markdown' });
 check('pdf', kindOf('a.pdf'), { kind: 'pdf', mime: 'application/pdf' });
+check('html', kindOf('/r/14567-统一线路数据模型.html'), { kind: 'html' });
+check('htm', kindOf('a.HTM'), { kind: 'html' });
+
+console.log('html');
+const meta = `<meta http-equiv="Content-Security-Policy" content="${HTML_CSP}">`;
+check('csp after the doctype', htmlSrcdoc('<!DOCTYPE html>\n<html><body>x</body></html>'),
+  `<!DOCTYPE html>${meta}\n<html><body>x</body></html>`);
+check('csp after a BOM and blank lines', htmlSrcdoc('\uFEFF\n<!doctype html><p>x'), `\uFEFF\n<!doctype html>${meta}<p>x`);
+check('csp first without a doctype', htmlSrcdoc('<p>x</p>'), `${meta}<p>x</p>`);
+check('no network in the csp', /default-src 'none'/.test(HTML_CSP) && !/connect-src|https?:/.test(HTML_CSP), true);
 check('code', kindOf('a.rs'), { kind: 'text' });
 
 console.log('numbered');
