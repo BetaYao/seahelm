@@ -15,6 +15,7 @@
   const IMAGE = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp',
     bmp: 'image/bmp', ico: 'image/x-icon', avif: 'image/avif', heic: 'image/heic', svg: 'image/svg+xml' };
   const MARKDOWN = new Set(['md', 'markdown', 'mdx']);
+  const HTML = new Set(['html', 'htm']);
   // What a path in a code span (or a lone file name) needs to end in to count
   // as a file: `Cargo.toml` is one, `self.view` and `v1.2` are not.
   const KNOWN = new Set([
@@ -75,11 +76,12 @@
     return '/' + out.join('/');
   }
 
-  /** How a file is shown: `image` (with its mime), `markdown`, `pdf` or `text`. */
+  /** How a file is shown: `image` (with its mime), `markdown`, `html`, `pdf` or `text`. */
   function kindOf(path) {
     const ext = extOf(path);
     if (IMAGE[ext]) return { kind: 'image', mime: IMAGE[ext] };
     if (MARKDOWN.has(ext)) return { kind: 'markdown' };
+    if (HTML.has(ext)) return { kind: 'html' };
     if (ext === 'pdf') return { kind: 'pdf', mime: 'application/pdf' };
     return { kind: 'text' };
   }
@@ -92,6 +94,26 @@
     const lines = String(text).replace(/\r\n?/g, '\n').replace(/\n$/, '').split('\n');
     return lines.map((l, i) => `<div class="fp-line${i + 1 === line ? ' on' : ''}" data-n="${i + 1}">`
       + `<span>${esc(l) || ' '}</span></div>`).join('');
+  }
+
+  // An HTML file is drawn in a frame that can reach nothing: `sandbox=
+  // "allow-scripts"` without `allow-same-origin` (an opaque origin — no
+  // cookies, storage, popups, navigation of this page, nor a way to its
+  // token), and a CSP that allows no network, so what the file holds stays in
+  // the frame. A self-contained report renders; one that loads its CSS,
+  // scripts or pictures from elsewhere comes out without them. The same
+  // confinement as a page card (page-card.js).
+  const HTML_CSP = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; "
+    + "img-src data: blob:; font-src data:; media-src data: blob:; form-action 'none'; base-uri 'none'";
+
+  /** `text` (an HTML file) as the frame's `srcdoc`: the CSP first, after a
+   *  doctype if the file opens with one (before it, the page would lose
+   *  standards mode). */
+  function htmlSrcdoc(text) {
+    const meta = `<meta http-equiv="Content-Security-Policy" content="${HTML_CSP}">`;
+    const src = String(text || '');
+    const m = /^\uFEFF?\s*<!doctype[^>]*>/i.exec(src);
+    return m ? m[0] + meta + src.slice(m[0].length) : meta + src;
   }
 
   const size = (n) => n < 1024 ? `${n} B` : n < 1 << 20 ? `${(n / 1024).toFixed(1)} KB` : `${(n / 1048576).toFixed(1)} MB`;
@@ -116,6 +138,7 @@
     el.hidden = true;
     el.innerHTML = `<div class="fp-card" role="dialog" aria-modal="true" aria-labelledby="fpName">`
       + `<div class="fp-head"><div class="fp-title"><b id="fpName"></b><span class="fp-path"></span></div>`
+      + `<button type="button" class="fp-src" hidden>Source</button>`
       + `<button type="button" class="fp-copy">Copy path</button>`
       + `<button type="button" class="fp-close" aria-label="Close">×</button></div>`
       + `<div class="fp-body"></div></div>`;
@@ -234,6 +257,8 @@
     const body = sheet.querySelector('.fp-body');
     const say = (msg) => { body.innerHTML = `<div class="fp-msg">${esc(msg)}</div>`; };
     sheet.querySelector('.fp-copy').onclick = () => opts.copy && opts.copy(abs || ref.path);
+    const srcBtn = sheet.querySelector('.fp-src');
+    srcBtn.hidden = true;
     sheet.hidden = false;
     if (!abs) { say('This path is relative and the pane has no worktree to read it from.'); return; }
     say('Loading…');
@@ -262,11 +287,37 @@
         body.innerHTML = `<div class="fp-md md">${opts.markdown(f.text || '')}</div>`;
         return;
       }
-      body.innerHTML = `<div class="fp-code">${numbered(f.text || '', ref.line)}</div>`;
-      const on = body.querySelector('.fp-line.on');
-      if (on) on.scrollIntoView({ block: 'center' });
+      const showCode = () => {
+        body.innerHTML = `<div class="fp-code">${numbered(f.text || '', ref.line)}</div>`;
+        const on = body.querySelector('.fp-line.on');
+        if (on) on.scrollIntoView({ block: 'center' });
+      };
+      if (how.kind === 'html') {
+        // Rendered, with the source a tap away; a reference to a line opens
+        // on the source.
+        const showPage = () => {
+          const frame = doc.createElement('iframe');
+          frame.className = 'fp-html';
+          frame.title = name;
+          frame.setAttribute('sandbox', 'allow-scripts');
+          frame.setAttribute('csp', HTML_CSP);   // Chromium enforces it as well
+          frame.setAttribute('referrerpolicy', 'no-referrer');
+          frame.srcdoc = htmlSrcdoc(f.text);
+          body.replaceChildren(frame);
+        };
+        let source = !!ref.line;
+        const show = () => {
+          srcBtn.textContent = source ? 'Page' : 'Source';
+          if (source) showCode(); else showPage();
+        };
+        srcBtn.onclick = () => { source = !source; show(); };
+        srcBtn.hidden = false;
+        show();
+        return;
+      }
+      showCode();
     });
   }
 
-  return { parse, resolve, kindOf, numbered, open, close, isOpen: () => !!sheet && !sheet.hidden };
+  return { parse, resolve, kindOf, numbered, htmlSrcdoc, HTML_CSP, open, close, isOpen: () => !!sheet && !sheet.hidden };
 });
