@@ -2679,10 +2679,28 @@ function renderComposerKind(pane){
   if (input.placeholder !== placeholder) input.placeholder = placeholder;
   if (tag) {
     const model = k && kind === 'agent' ? SeahelmComposerAction.modelLabel(pane.model, pane.effort) : '';
-    tag.textContent = k ? (kind === 'shell' ? 'Terminal · no agent' : model ? `${k.label} · ${model}` : k.label) : '';
+    const branch = k ? paneBranch(pane) : '';
+    tag.textContent = k ? [kind === 'shell' ? 'Terminal · no agent' : k.label, model, branch ? '⎇ ' + branch : '']
+      .filter(Boolean).join(' · ') : '';
     tag.title = model && pane.model !== model ? pane.model : '';
     tag.hidden = !k;
   }
+}
+
+/** The branch the pane's worktree is on: the worktree record's, else the
+ *  pane's own. '' for a folder project, which has none. */
+function paneBranch(pane){
+  if (!pane) return '';
+  const w = pane.worktree_path && [...S.worktrees.values()]
+    .find(x => x && (x.worktree_path || x.worktree_id) === pane.worktree_path);
+  return String((w && w.branch) || pane.branch || '').trim();
+}
+
+/** The pane's `#n`, minted by seahelm-core and carried in `pane.list`; ''
+ *  before the core has numbered it. */
+function paneHandle(pane){
+  const n = pane && pane.handle;
+  return n === undefined || n === null || n === '' ? '' : '#' + n;
 }
 
 /** The composer's one button: what it will do, and what the pane is doing.
@@ -4200,13 +4218,14 @@ function renderDetailChrome(){
     ? `<a class="dh-pr" href="${esc(row.pr.url)}" target="_blank" rel="noopener">${prBadgeHTML(row.pr)}<span aria-hidden="true">↗</span></a>`
     : '';
   if (row.panes.length > 1 || !pane) {
-    sub.innerHTML = [row.subtitle !== row.title ? esc(row.subtitle) : '', esc(row.project),
+    sub.innerHTML = [esc(paneHandle(pane)), row.subtitle !== row.title ? esc(row.subtitle) : '', esc(row.project),
       `${row.panes.length} pane${row.panes.length === 1 ? '' : 's'}`, prLink].filter(Boolean).join(' · ');
   } else {
     const st = shownStatus(pane.status, pane.unseen);
     const since = st === 'running' ? (S.rowTimes.get(row.path) || {}).running_since : 0;
     const label = SeahelmPanePick.statusLabel(st);
     sub.innerHTML = [
+      esc(paneHandle(pane)),
       label ? `<span style="color:${STC[st]}">${esc(label)}${since ? ' ' + esc(compactDuration(since)) : ''}</span>` : '',
       // Not the agent: the composer is labelled with it right below.
       row.subtitle !== row.title ? esc(row.subtitle) : '', esc(row.project), prLink,
