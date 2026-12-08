@@ -36,6 +36,21 @@ withDecision[1][1].decision = true;
 check(pickPane(withDecision, null) === 'p1', 'an open decision outranks running and waiting alike');
 check(pickPane(withDecision, 'p0') === 'p1', 'and the last pane selected');
 
+// An untagged suggestion only offers next steps: it asks for nobody.
+const withOffer = panes('idle', 'idle', 'waiting');
+withOffer[1][1].offer = true;
+check(pickPane(withOffer, 'p0') === 'p0', 'the last pane selected outranks a suggestion on offer');
+check(pickPane(withOffer, null) === 'p1', 'with none remembered, a suggestion still outranks statuses');
+check(pickPane(withOffer, 'gone') === 'p1', 'and so it does when the remembered pane closed');
+
+const { needsUser } = require('../pane-pick.js');
+check(needsUser({ type: 'question' }), 'a question needs the user');
+check(needsUser({ type: 'page', card: {} }), 'so does a page card');
+check(needsUser({ type: 'suggest', card: { waiting: true } }), 'and a [waiting] suggestion');
+check(!needsUser({ type: 'suggest', card: { waiting: false } }), 'an untagged suggestion does not');
+check(!needsUser({ type: 'suggest' }), 'nor one with no card to say');
+check(!needsUser(undefined), 'no decision needs nobody');
+
 check(pickPane([], 'p0') === null, 'no panes, no pick');
 check(pickPane(null, null) === null, 'and no list is the same');
 
