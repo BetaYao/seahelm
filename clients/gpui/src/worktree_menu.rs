@@ -42,6 +42,7 @@ const AGENTS: &[(&str, &str)] = &[
     ("cline", "Cline"),
     ("kiro", "Kiro"),
     ("pi", "Pi"),
+    ("antigravity", "Antigravity"),
 ];
 
 thread_local! {

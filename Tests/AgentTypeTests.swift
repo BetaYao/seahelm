@@ -63,6 +63,23 @@ final class AgentTypeTests: XCTestCase {
         )
     }
 
+    // MARK: - Antigravity CLI
+
+    func testAntigravityTakesItsOpeningPromptAfterDashI() {
+        XCTAssertEqual(AgentType.antigravity.launchCommand, "agy")
+        XCTAssertTrue(AgentType.antigravity.isAIAgent)
+        XCTAssertEqual(AgentType.fromHookSource("antigravity"), .antigravity)
+        XCTAssertEqual(
+            AgentType.antigravity.launchCommand(withTask: "fix the bug", agentYolo: false),
+            "agy -i 'fix the bug'"
+        )
+        XCTAssertEqual(
+            AgentType.antigravity.launchCommand(withTask: "fix the bug", agentYolo: true),
+            "agy --dangerously-skip-permissions -i 'fix the bug'"
+        )
+        XCTAssertEqual(AgentType.antigravity.bareLaunchCommand(agentYolo: false), "agy")
+    }
+
     // MARK: - Pi agent
 
     func testPiIsAFirstClassAgent() {

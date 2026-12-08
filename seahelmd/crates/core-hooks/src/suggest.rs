@@ -122,6 +122,8 @@ pub fn session_start_output(source: &str) -> Option<String> {
             "hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": GUIDANCE}
         }),
         "cursor" => serde_json::json!({"additional_context": GUIDANCE}),
+        // Antigravity CLI: steps injected into the conversation.
+        "antigravity" => serde_json::json!({"injectSteps": [{"systemMessage": {"systemMessage": GUIDANCE}}]}),
         _ => return None,
     };
     Some(v.to_string())
@@ -150,6 +152,8 @@ mod tests {
         let cursor: Value = serde_json::from_str(&session_start_output("cursor").unwrap()).unwrap();
         assert!(cursor["additional_context"].as_str().unwrap().contains(SENTINEL));
         assert!(session_start_output("codex").is_some());
+        let agy: Value = serde_json::from_str(&session_start_output("antigravity").unwrap()).unwrap();
+        assert!(agy["injectSteps"][0]["systemMessage"]["systemMessage"].as_str().unwrap().contains(SENTINEL));
         assert_eq!(session_start_output("opencode"), None);
         assert_eq!(session_start_output(""), None);
         // The example line in the guidance parses as the real thing would.
@@ -249,7 +253,13 @@ mod tests {
 pub fn append_context(output: &str, memory: &str) -> String {
     if memory.is_empty() { return output.into(); }
     let Ok(mut v) = serde_json::from_str::<Value>(output) else { return output.into() };
-    let key = if v.get("hookSpecificOutput").is_some() { "/hookSpecificOutput/additionalContext" } else { "/additional_context" };
+    let key = if v.get("hookSpecificOutput").is_some() {
+        "/hookSpecificOutput/additionalContext"
+    } else if v.get("injectSteps").is_some() {
+        "/injectSteps/0/systemMessage/systemMessage"
+    } else {
+        "/additional_context"
+    };
     if let Some(context) = v.pointer_mut(key) {
         *context = Value::String(format!("{}\n\n[seahelm project memory]\n{}", context.as_str().unwrap_or_default(), memory));
     }
@@ -260,11 +270,17 @@ pub fn append_context(output: &str, memory: &str) -> String {
 mod memory_tests {
     use super::*;
     #[test] fn trusted_memory_reaches_all_supported_hook_shapes() {
-        for source in ["claude-code", "codex", "cursor"] {
+        for source in ["claude-code", "codex", "cursor", "antigravity"] {
             let original = session_start_output(source).unwrap();
             let output = append_context(&original, "goal: ship phase 7");
             let v: Value = serde_json::from_str(&output).unwrap();
-            let text = v.pointer("/hookSpecificOutput/additionalContext").or_else(|| v.get("additional_context")).unwrap().as_str().unwrap();
+            let text = v
+                .pointer("/hookSpecificOutput/additionalContext")
+                .or_else(|| v.get("additional_context"))
+                .or_else(|| v.pointer("/injectSteps/0/systemMessage/systemMessage"))
+                .unwrap()
+                .as_str()
+                .unwrap();
             assert!(text.contains(GUIDANCE)); assert!(text.contains("goal: ship phase 7"));
             assert_eq!(append_context(&original, ""), original);
         }

@@ -17,7 +17,7 @@ pub const T0: Timestamp = 1_000_000.0;
 /// generic "agent" manifest an unknown pane falls back to — `screen_only`.
 pub fn authority_of(t: AgentType) -> Authority {
     match t {
-        AgentType::ClaudeCode | AgentType::Codex | AgentType::Cursor | AgentType::Pi => {
+        AgentType::ClaudeCode | AgentType::Codex | AgentType::Cursor | AgentType::Pi | AgentType::Antigravity => {
             Authority::SessionOnly
         }
         _ => Authority::ScreenOnly,

@@ -107,6 +107,7 @@ pub enum AgentType {
     Cursor,
     Kiro,
     Pi,
+    Antigravity,
     Brew,
     Btop,
     Top,
@@ -139,6 +140,7 @@ impl AgentType {
             Cursor => "Cursor",
             Kiro => "Kiro",
             Pi => "Pi",
+            Antigravity => "Antigravity",
             Brew => "Homebrew",
             Btop => "btop",
             Top => "top",
@@ -172,6 +174,7 @@ impl AgentType {
             Cursor => "cursor",
             Kiro => "kiro",
             Pi => "pi",
+            Antigravity => "antigravity",
             _ => "agent",
         }
     }
@@ -190,6 +193,7 @@ impl AgentType {
             "cursor" => Cursor,
             "kiro" => Kiro,
             "pi" => Pi,
+            "antigravity" => Antigravity,
             _ => Unknown,
         }
     }
@@ -206,13 +210,13 @@ impl AgentType {
 
     pub fn is_ai_agent(self) -> bool {
         use AgentType::*;
-        matches!(self, ClaudeCode | Codex | OpenCode | Gemini | Cline | Goose | Amp | Aider | Cursor | Kiro | Pi)
+        matches!(self, ClaudeCode | Codex | OpenCode | Gemini | Cline | Goose | Amp | Aider | Cursor | Kiro | Pi | Antigravity)
     }
 
     /// Every AI agent Seahelm can launch, in picker / empty-fleet order.
     pub fn ai_agents() -> &'static [AgentType] {
         use AgentType::*;
-        &[ClaudeCode, Codex, OpenCode, Gemini, Cline, Goose, Amp, Aider, Cursor, Kiro, Pi]
+        &[ClaudeCode, Codex, OpenCode, Gemini, Cline, Goose, Amp, Aider, Cursor, Kiro, Pi, Antigravity]
     }
 
     /// CLI binary on PATH that launches this agent (`claude`, `agent`, …).
@@ -231,6 +235,7 @@ impl AgentType {
             Cursor => Some("agent"),
             Kiro => Some("kiro"),
             Pi => Some("pi"),
+            Antigravity => Some("agy"),
             _ => None,
         }
     }
@@ -250,6 +255,7 @@ impl AgentType {
             Cursor => Some("https://cursor.com/docs/cli/installation"),
             Kiro => Some("https://kiro.dev/docs/getting-started/installation/"),
             Pi => Some("https://pi.dev/docs/latest/quickstart"),
+            Antigravity => Some("https://antigravity.google/docs/cli/"),
             _ => None,
         }
     }
@@ -263,6 +269,7 @@ impl AgentType {
             OpenCode => Some("◇"),
             Gemini => Some("✦"),
             Pi => Some("π"),
+            Antigravity => Some("▲"),
             Unknown => None,
             other if other.is_ai_agent() => Some("◆"),
             _ => Some("❯"),
@@ -278,6 +285,8 @@ impl AgentType {
         use AgentType::*;
         const PATTERNS: &[(&str, AgentType)] = &[
             ("opencode", OpenCode),
+            // Before "gemini": Antigravity names the Gemini model it runs.
+            ("antigravity", Antigravity),
             ("claude", ClaudeCode),
             ("codex", Codex),
             ("gemini", Gemini),

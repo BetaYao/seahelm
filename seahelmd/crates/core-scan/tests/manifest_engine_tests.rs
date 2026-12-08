@@ -22,7 +22,7 @@ fn screen(s: &str) -> DetectionInput {
 #[test]
 fn all_bundled_manifests_detect_spinner_title() {
     let store = ManifestStore::bundled();
-    for id in ["claude", "codex", "opencode", "gemini", "cline", "goose", "amp", "aider", "cursor", "kiro", "pi", "agent"] {
+    for id in ["claude", "codex", "opencode", "gemini", "cline", "goose", "amp", "aider", "cursor", "kiro", "pi", "antigravity", "agent"] {
         let cm = store.get(id).unwrap_or_else(|| panic!("missing {id}"));
         let d = cm.evaluate(&DetectionInput::title("", "\u{2810} 调查查询服务不稳定的问题"));
         assert_eq!(d.state, AgentStatus::Running, "{id} did not detect the spinner title as running");
@@ -356,5 +356,5 @@ fn user_overrides_win_by_id_and_errors_are_reported() {
 
     let (missing, errors) = ManifestStore::with_user_dir(&dir.path().join("nope"));
     assert!(errors.is_empty());
-    assert_eq!(missing.all().count(), 12);
+    assert_eq!(missing.all().count(), 13);
 }

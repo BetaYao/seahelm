@@ -20,7 +20,7 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
-use seahelm_core_hooks::install::{claude, codex};
+use seahelm_core_hooks::install::{antigravity, claude, codex};
 use serde_json::{json, Map, Value};
 
 /// Claude Code's events and Codex's: the ported installers' lists
@@ -69,9 +69,38 @@ pub fn install(home: &Path, exe: &Path) -> Vec<String> {
     out.push(report("Codex hooks", &hooks, merge_file(&hooks, CODEX_EVENTS, &command(exe, "codex"))));
     let config = codex_dir.join("config.toml");
     out.push(report("Codex [features].hooks", &config, enable_codex_hooks(&config)));
+    let agy = antigravity::hooks_path(home);
+    out.push(report("Antigravity hooks", &agy, install_antigravity(&agy, &command(exe, "antigravity"))));
     // Claude's rate limits come only through its statusline (`statusline`).
     out.push(report("Claude Code statusline", &claude, crate::statusline::install(&claude, exe)));
     out
+}
+
+/// Antigravity's hooks.json holds one named entry of ours (`seahelm`): set
+/// to run `command`, unless the app's bridge already has it.
+pub fn install_antigravity(path: &Path, command: &str) -> Result<Outcome> {
+    let old = match std::fs::read_to_string(path) {
+        Ok(text) => Some(text),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e).with_context(|| format!("read {}", path.display())),
+    };
+    if let Some(text) = old.as_deref().filter(|t| !t.trim().is_empty()) {
+        match serde_json::from_str::<Value>(text) {
+            Ok(Value::Object(root)) if root.get(antigravity::ENTRY).is_some_and(is_app_bridge) => {
+                return Ok(Outcome::Unchanged)
+            }
+            Ok(Value::Object(_)) => {}
+            Ok(_) => return Ok(Outcome::Unreadable("not a JSON object".into())),
+            Err(e) => return Ok(Outcome::Unreadable(format!("not JSON: {e}"))),
+        }
+    }
+    match antigravity::reconcile_entry(old.as_deref(), antigravity::entry_running(command)) {
+        Some(text) => {
+            write_atomic(path, &text)?;
+            Ok(Outcome::Written)
+        }
+        None => Ok(Outcome::Unchanged),
+    }
 }
 
 fn report(what: &str, path: &Path, outcome: Result<Outcome>) -> String {
@@ -260,6 +289,21 @@ mod tests {
         }
         let toml = std::fs::read_to_string(home.path().join(".codex/config.toml")).unwrap();
         assert!(toml.contains("[features]\nhooks = true\n"), "{toml:?}");
+    }
+
+    #[test]
+    fn antigravity_gets_its_entry_unless_the_app_bridge_has_it() {
+        let home = tempfile::tempdir().unwrap();
+        install(home.path(), Path::new(EXE));
+        let path = antigravity::hooks_path(home.path());
+        let agy = read(&path);
+        assert_eq!(agy[antigravity::ENTRY]["Stop"][0]["command"], command(Path::new(EXE), "antigravity"));
+        assert_eq!(install_antigravity(&path, &command(Path::new(EXE), "antigravity")).unwrap(), Outcome::Unchanged);
+        // The app's bridge reaches the core itself: not replaced.
+        let app = json!({antigravity::ENTRY: antigravity::entry_running("/u/bin/seahelm-hook antigravity")});
+        std::fs::write(&path, app.to_string()).unwrap();
+        assert_eq!(install_antigravity(&path, &command(Path::new(EXE), "antigravity")).unwrap(), Outcome::Unchanged);
+        assert_eq!(read(&path), app);
     }
 
     #[test]

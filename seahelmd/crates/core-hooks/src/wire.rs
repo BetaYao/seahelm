@@ -80,8 +80,23 @@ fn deliver(socket: &Path, source: Option<&str>) -> Option<String> {
     let payload = String::from_utf8_lossy(&payload);
     let pane = pane_id(std::env::var("SEAHELM_PANE_ID").ok().as_deref(), std::env::var("SEAHELMD_SESSION").ok().as_deref());
     let params = splice(&payload, pane.as_deref(), source)?;
-    let reply = exchange(socket, request_line(params).as_bytes()).ok()?;
-    agent_output(&reply)
+    let fallback = default_output(&params);
+    let reply = exchange(socket, request_line(params).as_bytes()).ok();
+    reply.as_deref().and_then(agent_output).or(fallback)
+}
+
+/// What the bridge prints when the core says nothing (or cannot be
+/// reached), for agents that read every hook's stdout as JSON: Antigravity
+/// takes `{}` as "carry on", and its Stop wants a `decision`, empty to
+/// stop as it would have.
+pub fn default_output(params: &Map) -> Option<String> {
+    if params.get("seahelm_source").and_then(Value::as_str) != Some("antigravity") {
+        return None;
+    }
+    Some(match params.get("hookEventName").and_then(Value::as_str) {
+        Some("Stop") => r#"{"decision":""}"#.into(),
+        _ => "{}".into(),
+    })
 }
 
 /// The text the core asks the bridge to print, from its reply line.
@@ -188,6 +203,15 @@ mod tests {
         assert!(line.contains(r#""method":"hook""#));
         assert!(line.contains(r#""id":"h""#));
         assert!(!line.contains("/webhook"));
+    }
+
+    #[test]
+    fn antigravity_always_gets_json_back() {
+        let params = |event: &str| splice(&format!(r#"{{"hookEventName":"{event}"}}"#), None, Some("antigravity")).unwrap();
+        assert_eq!(default_output(&params("PostToolUse")).as_deref(), Some("{}"));
+        assert_eq!(default_output(&params("Stop")).as_deref(), Some(r#"{"decision":""}"#));
+        let claude = splice(r#"{"hook_event_name":"Stop"}"#, None, Some("claude-code")).unwrap();
+        assert_eq!(default_output(&claude), None, "Claude's Stop stdout would be a decision");
     }
 
     #[test]
