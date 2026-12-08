@@ -288,6 +288,7 @@ pub fn launch_parts(agent: AgentType) -> Option<(&'static str, Option<&'static s
         Cursor => ("agent", Some("--yolo")),
         Kiro => ("kiro", None),
         Pi => ("pi", None),
+        Antigravity => ("agy", Some("--dangerously-skip-permissions")),
         _ => return None,
     })
 }
@@ -332,7 +333,19 @@ fn bare_command(agent: AgentType, yolo: bool) -> Option<String> {
 /// The agent with its task as the initial prompt, a positional argument,
 /// as the macOS app launches every agent.
 fn agent_command(agent: AgentType, task: &str, yolo: bool) -> Option<String> {
-    Some(format!("{} {}", bare_command(agent, yolo)?, shell_quote(task)))
+    let flag = task_flag(agent).map(|f| format!("{f} ")).unwrap_or_default();
+    Some(format!("{} {flag}{}", bare_command(agent, yolo)?, shell_quote(task)))
+}
+
+/// The flag an agent's opening prompt follows, for agents that do not take
+/// it as a bare positional argument. Antigravity's `agy` reads a bare word
+/// as nothing (its `-p` runs one prompt and exits); `-i` runs it and stays.
+/// The macOS app's `AgentType.taskFlag` is the same.
+pub fn task_flag(agent: AgentType) -> Option<&'static str> {
+    match agent {
+        AgentType::Antigravity => Some("-i"),
+        _ => None,
+    }
 }
 
 fn shell_quote(s: &str) -> String {
@@ -651,6 +664,7 @@ mod tests {
             ("gemini", "gemini"),
             ("cursor", "agent"),
             ("pi", "pi"),
+            ("antigravity", "agy"),
         ] {
             let agent = launchable(wire).unwrap();
             assert_eq!(bare_command(agent, false).as_deref(), Some(cmd), "{wire}");
@@ -663,6 +677,11 @@ mod tests {
         assert!(launchable("nonsense").is_err());
         if !cfg!(windows) {
             assert_eq!(agent_command(AgentType::Aider, "fix it", false).as_deref(), Some("aider 'fix it'"));
+            // agy takes its opening prompt after -i, not as a bare word.
+            assert_eq!(
+                agent_command(AgentType::Antigravity, "fix it", true).as_deref(),
+                Some("agy --dangerously-skip-permissions -i 'fix it'")
+            );
         }
     }
 
@@ -708,7 +727,11 @@ pub fn worktree_options(core: &Core) -> Value {
         })
         .collect();
     repos.sort_by_key(|r| r["name"].as_str().unwrap_or("").to_lowercase());
-    let agents: Vec<Value> = [("claudeCode", "claude", "Claude Code"), ("codex", "codex", "Codex")]
+    let agents: Vec<Value> = [
+        ("claudeCode", "claude", "Claude Code"),
+        ("codex", "codex", "Codex"),
+        ("antigravity", "agy", "Antigravity"),
+    ]
         .into_iter()
         .filter(|(_, bin, _)| on_path(bin))
         .map(|(id, _, label)| json!({"id": id, "label": label}))

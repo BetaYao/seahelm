@@ -2819,7 +2819,8 @@ fn hook_stdout(method: &str, p: &Value) -> Option<String> {
     if method != "hook" {
         return None;
     }
-    let event = p.get("hook_event_name").and_then(Value::as_str)?;
+    // Antigravity's payload names its event `hookEventName`.
+    let event = p.get("hook_event_name").or_else(|| p.get("hookEventName")).and_then(Value::as_str)?;
     if event != "SessionStart" && event != "sessionStart" {
         return None;
     }
@@ -2961,6 +2962,9 @@ mod hook_stdout_tests {
         assert!(hook_stdout("hook", &p).unwrap().contains("additionalContext"));
         let cursor = json!({"hook_event_name": "sessionStart", "seahelm_pane_id": "seahelm-x", "seahelm_source": "cursor"});
         assert!(hook_stdout("hook", &cursor).unwrap().contains("additional_context"));
+        // Antigravity names the event `hookEventName`.
+        let agy = json!({"hookEventName": "SessionStart", "seahelm_pane_id": "seahelm-x", "seahelm_source": "antigravity"});
+        assert!(hook_stdout("hook", &agy).unwrap().contains("injectSteps"));
     }
 
     #[test]

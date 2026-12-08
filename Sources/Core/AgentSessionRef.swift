@@ -108,6 +108,7 @@ struct AgentSessionRef: Codable, Equatable {
         case "qodercli": return "qodercli"
         case "kilo": return "kilo"
         case "cursor", "cursor-agent": return "cursor"
+        case "antigravity": return "antigravity"
         default: return nil
         }
     }
@@ -168,6 +169,8 @@ struct AgentSessionRef: Codable, Equatable {
         case ("qodercli", .id): return ["qodercli", "--resume", value]
         case ("kilo", .id): return ["kilo", "--session", value]
         case ("cursor", .id): return ["agent", "--resume", value]
+        // Antigravity's CLI is `agy`; its sessions are conversations.
+        case ("antigravity", .id): return ["agy", "--conversation", value]
         default: return nil
         }
     }

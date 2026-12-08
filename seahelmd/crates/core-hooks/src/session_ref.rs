@@ -116,6 +116,7 @@ pub fn agent_for_source(source: &str) -> Option<&'static str> {
         "qodercli" => "qodercli",
         "kilo" => "kilo",
         "cursor" | "cursor-agent" => "cursor",
+        "antigravity" => "antigravity",
         _ => return None,
     })
 }
@@ -173,6 +174,8 @@ pub fn resume_argv(agent: &str, kind: Kind, value: &str) -> Option<Vec<String>> 
         ("kilo", Kind::Id) => vec!["kilo".into(), "--session".into(), v],
         // Cursor Agent's CLI entrypoint is `agent`, not the IDE's `cursor`.
         ("cursor", Kind::Id) => vec!["agent".into(), "--resume".into(), v],
+        // Antigravity's CLI is `agy`; its sessions are conversations.
+        ("antigravity", Kind::Id) => vec!["agy".into(), "--conversation".into(), v],
         _ => return None,
     };
     Some(argv)
@@ -250,6 +253,7 @@ mod tests {
         assert_eq!(line("opencode"), format!("'opencode' '--session' '{UUID}'"));
         assert_eq!(line("kimi"), format!("'kimi' '--session' '{UUID}'"));
         assert_eq!(line("cursor"), format!("'agent' '--resume' '{UUID}'"));
+        assert_eq!(line("antigravity"), format!("'agy' '--conversation' '{UUID}'"));
     }
 
     #[test]

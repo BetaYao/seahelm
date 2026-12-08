@@ -226,6 +226,9 @@ pub fn parse(payload: &Value) -> Option<WebhookEvent> {
 /// `parse`, saying why when it refuses.
 pub fn try_parse(payload: &Value) -> Result<WebhookEvent, ParseError> {
     let json = payload.as_object().ok_or(ParseError::NotAnObject)?;
+    if let Some(name) = str_field(json, "hookEventName") {
+        return parse_antigravity(json, name);
+    }
     match json.get("hook_event_name").and_then(Value::as_str) {
         Some(name) if is_cursor_hook(json, name) => parse_cursor(json, name),
         Some(name) => parse_native(json, name),
@@ -336,6 +339,88 @@ fn cursor_cwd(json: &Map) -> Option<String> {
         }
     }
     str_field(json, "cwd").filter(|s| !s.is_empty()).map(str::to_string)
+}
+
+/// Antigravity CLI's payload (`agy`, `~/.gemini/config/hooks.json`): every
+/// key camelCase, the session a `conversationId`, the tool call a
+/// `toolCall {name, args}`. Read into the names the rest of seahelm knows
+/// from Claude Code: `prompt`, `tool_name` / `tool_input` (its shell tool
+/// `run_command` as `Bash` with a `command`, its file writes as `Write` /
+/// `Edit` with a `file_path`), `model`, `stop_hook_active`.
+///
+/// A turn is one or more invocations of the model: the first one's
+/// `PreInvocation` is the user's prompt; later ones (after a tool call)
+/// say nothing new and are refused here.
+fn parse_antigravity(json: &Map, name: &str) -> Result<WebhookEvent, ParseError> {
+    let event = match name {
+        "SessionStart" => WebhookEventType::SessionStart,
+        "PreInvocation" if json.get("invocationNum").and_then(Value::as_i64).unwrap_or(0) == 0 => {
+            WebhookEventType::UserPrompt
+        }
+        "PreToolUse" => WebhookEventType::ToolUseStart,
+        "PostToolUse" if str_field(json, "error").is_some_and(|e| !e.is_empty()) => WebhookEventType::ToolUseFailed,
+        "PostToolUse" => WebhookEventType::ToolUseEnd,
+        "Stop" => WebhookEventType::AgentStop,
+        other => return Err(ParseError::UnknownEventType(other.into())),
+    };
+    let session_id = str_field(json, "conversationId").filter(|s| !s.is_empty()).ok_or(ParseError::MissingRequiredField)?;
+    let cwd = str_field(json, "cwd")
+        .filter(|s| !s.is_empty())
+        .or_else(|| json.get("workspacePaths").and_then(Value::as_array)?.first()?.as_str())
+        .ok_or(ParseError::MissingRequiredField)?;
+    const RESERVED: [&str; 7] =
+        ["hookEventName", "conversationId", "cwd", "transcriptPath", "toolCall", "seahelm_pane_id", "seahelm_source"];
+    let mut data: Map =
+        json.iter().filter(|(k, _)| !RESERVED.contains(&k.as_str())).map(|(k, v)| (k.clone(), v.clone())).collect();
+    if event == WebhookEventType::UserPrompt {
+        if let Some(prompt) = str_field(json, "lastUserInput") {
+            data.insert("prompt".into(), prompt.into());
+        }
+    }
+    if let Some(model) = str_field(json, "modelName").filter(|m| !m.is_empty()) {
+        data.insert("model".into(), model.into());
+    }
+    if let Some(call) = json.get("toolCall").and_then(Value::as_object) {
+        let (tool, input) = antigravity_tool(call);
+        data.insert("tool_name".into(), tool.into());
+        data.insert("tool_input".into(), Value::Object(input));
+    }
+    if event == WebhookEventType::AgentStop {
+        let continuing = json.get("continuationActive").and_then(Value::as_bool).unwrap_or(false);
+        data.insert("stop_hook_active".into(), Value::Bool(continuing));
+    }
+    Ok(WebhookEvent {
+        source: "antigravity".into(),
+        session_id: session_id.into(),
+        event,
+        cwd: cwd.into(),
+        data,
+        session_path: owned(json, "transcriptPath"),
+        pane_id: owned(json, "seahelm_pane_id"),
+    })
+}
+
+/// An Antigravity tool call as Claude Code would name it, its own
+/// arguments kept beside the keys added.
+fn antigravity_tool(call: &Map) -> (String, Map) {
+    let name = str_field(call, "name").unwrap_or("").to_string();
+    let mut input = call.get("args").and_then(Value::as_object).cloned().unwrap_or_default();
+    let arg = |input: &Map, keys: &[&str]| keys.iter().find_map(|k| str_field(input, k).map(str::to_string));
+    let renamed = match name.as_str() {
+        "run_command" => arg(&input, &["CommandLine", "command"]).map(|c| ("Bash", "command", c)),
+        "write_to_file" | "write_file" => arg(&input, &["TargetFile", "file_path", "path"]).map(|p| ("Write", "file_path", p)),
+        "replace_file_content" | "multi_replace_file_content" | "edit_file" => {
+            arg(&input, &["TargetFile", "file_path", "path"]).map(|p| ("Edit", "file_path", p))
+        }
+        _ => None,
+    };
+    match renamed {
+        Some((tool, key, value)) => {
+            input.insert(key.into(), value.into());
+            (tool.into(), input)
+        }
+        None => (name, input),
+    }
 }
 
 /// The legacy guess for payloads with no `seahelm_source`. Key sniffing is
@@ -492,6 +577,54 @@ mod tests {
         assert_eq!(e.event, WebhookEventType::SessionStart);
         assert_eq!(e.source, "codex");
         assert_eq!(e.data_str("model"), Some("gpt-5.4"));
+    }
+
+    // MARK: - Antigravity CLI payload adapter
+
+    #[test]
+    fn test_parse_antigravity_turn() {
+        let base = r#""conversationId":"9f1c2d3e-0000-4000-8000-000000000001","workspacePaths":["/w/repo"],"cwd":"/w/repo",
+            "transcriptPath":"/h/.gemini/antigravity-cli/brain/9f1c/.system_generated/logs/transcript.jsonl",
+            "modelName":"gemini-3-pro","lastUserInput":"fix the build""#;
+        let ev = |rest: &str| p(&format!("{{{base},{rest}}}"));
+        let start = ev(r#""hookEventName":"SessionStart""#).unwrap();
+        assert_eq!(start.source, "antigravity");
+        assert_eq!(start.event, WebhookEventType::SessionStart);
+        assert_eq!(start.session_id, "9f1c2d3e-0000-4000-8000-000000000001");
+        assert_eq!(start.cwd, "/w/repo");
+        assert!(start.session_path.as_deref().is_some_and(|p| p.ends_with("transcript.jsonl")));
+        assert_eq!(start.data_str("model"), Some("gemini-3-pro"));
+
+        // The turn's first invocation is the prompt; later ones are refused.
+        let prompt = ev(r#""hookEventName":"PreInvocation","invocationNum":0,"initialNumSteps":3"#).unwrap();
+        assert_eq!(prompt.event, WebhookEventType::UserPrompt);
+        assert_eq!(prompt.data_str("prompt"), Some("fix the build"));
+        assert!(ev(r#""hookEventName":"PreInvocation","invocationNum":2"#).is_err());
+        assert!(ev(r#""hookEventName":"PostInvocation","invocationNum":0"#).is_err());
+
+        // Its shell tool reads as Bash, its file writes as Write / Edit.
+        let tool = ev(r#""hookEventName":"PreToolUse","stepIdx":4,
+            "toolCall":{"id":"t1","name":"run_command","args":{"CommandLine":"cd ../wt && make","Cwd":"/w/repo"}}"#).unwrap();
+        assert_eq!(tool.event, WebhookEventType::ToolUseStart);
+        assert_eq!(tool.data_str("tool_name"), Some("Bash"));
+        assert_eq!(tool.data["tool_input"]["command"], "cd ../wt && make");
+        assert_eq!(tool.data["tool_input"]["Cwd"], "/w/repo");
+        let write = ev(r#""hookEventName":"PostToolUse","error":"",
+            "toolCall":{"id":"t2","name":"write_to_file","args":{"TargetFile":"/w/wt/a.rs"}}"#).unwrap();
+        assert_eq!(write.event, WebhookEventType::ToolUseEnd);
+        assert_eq!(write.data_str("tool_name"), Some("Write"));
+        assert_eq!(write.data["tool_input"]["file_path"], "/w/wt/a.rs");
+        let failed = ev(r#""hookEventName":"PostToolUse","error":"exit 1","toolCall":{"name":"view_file","args":{}}"#).unwrap();
+        assert_eq!(failed.event, WebhookEventType::ToolUseFailed);
+        assert_eq!(failed.data_str("tool_name"), Some("view_file"));
+
+        let stop = ev(r#""hookEventName":"Stop","terminationReason":"NO_TOOL_CALL","fullyIdle":true,"continuationActive":false"#).unwrap();
+        assert_eq!(stop.event, WebhookEventType::AgentStop);
+        assert_eq!(stop.data.get("stop_hook_active"), Some(&Value::Bool(false)));
+        assert_eq!(AgentType::from_hook_source("antigravity"), AgentType::Antigravity);
+
+        // No conversation, nothing to file it under.
+        assert!(p(r#"{"hookEventName":"Stop","cwd":"/w"}"#).is_err());
     }
 
     // MARK: - Cursor native payload adapter

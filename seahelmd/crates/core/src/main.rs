@@ -4,7 +4,7 @@
 //!   seahelm-core ensure           start it unless it is running; exit once it answers
 //!   seahelm-core call METHOD [JSON]   one JSON-RPC call, for scripts and debugging
 //!   seahelm-core hook [SOURCE]    an agent's hook command: stdin JSON to the core
-//!   seahelm-core install-hooks    wire Claude Code and Codex hooks to `hook`,
+//!   seahelm-core install-hooks    wire Claude Code, Codex and Antigravity hooks to `hook`,
 //!                                 and Claude's statusline to `statusline`
 //!   seahelm-core statusline [-- CMD]  Claude's statusline: cache the payload, run CMD
 //!   seahelm-core facts PATH [--json] [--fetch]  a worktree's measured facts (read-only)

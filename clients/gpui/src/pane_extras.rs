@@ -62,7 +62,9 @@ pub fn actor_name(agent: &str, handle: Option<u64>) -> String {
         "claudeCode" => "Claude Code",
         "codex" => "Codex",
         "cursor" => "Cursor",
-        "opencode" => "OpenCode",
+        // The wire name is `openCode`; `opencode` kept for older cores.
+        "openCode" | "opencode" => "OpenCode",
+        "antigravity" => "Antigravity",
         _ => "Pane",
     };
     match handle {

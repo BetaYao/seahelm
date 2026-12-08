@@ -45,7 +45,7 @@
   const AGENT_LABELS = {
     claudeCode: 'Claude Code', codex: 'Codex', openCode: 'OpenCode', gemini: 'Gemini',
     cline: 'Cline', goose: 'Goose', amp: 'Amp', aider: 'Aider', cursor: 'Cursor',
-    kiro: 'Kiro', pi: 'Pi',
+    kiro: 'Kiro', pi: 'Pi', antigravity: 'Antigravity',
   };
 
   /** @returns {{kind:'agent'|'shell', label:string}} */

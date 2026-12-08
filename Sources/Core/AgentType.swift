@@ -13,6 +13,7 @@ enum AgentType: String, Codable, CaseIterable {
     case cursor
     case kiro
     case pi
+    case antigravity
     // Shell tasks
     case brew
     case btop
@@ -42,6 +43,7 @@ enum AgentType: String, Codable, CaseIterable {
         case .cursor:       return "Cursor"
         case .kiro:         return "Kiro"
         case .pi:           return "Pi"
+        case .antigravity:  return "Antigravity"
         case .brew:         return "Homebrew"
         case .btop:         return "btop"
         case .top:          return "top"
@@ -77,6 +79,7 @@ enum AgentType: String, Codable, CaseIterable {
         case .cursor:     return "agent"
         case .kiro:       return "kiro"
         case .pi:         return "pi"
+        case .antigravity: return "agy"
         default:          return nil
         }
     }
@@ -97,6 +100,7 @@ enum AgentType: String, Codable, CaseIterable {
         guard var cmd = bareLaunchCommand(agentYolo: agentYolo) else { return nil }
         let trimmed = task.trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmed.isEmpty {
+            if let flag = taskFlag { cmd += " \(flag)" }
             cmd += " \(ShellEscape.singleQuote(trimmed))"
         }
         return cmd
@@ -127,6 +131,14 @@ enum AgentType: String, Codable, CaseIterable {
         self == .codex ? ["--no-daemon"] : []
     }
 
+    /// The flag the opening prompt follows, for agents that do not take it
+    /// as a bare positional argument. Antigravity's `agy` reads a bare word
+    /// as nothing (its `-p` runs one prompt and exits); `-i` runs it and
+    /// stays. seahelm-core's `actions::task_flag` is the same.
+    var taskFlag: String? {
+        self == .antigravity ? "-i" : nil
+    }
+
     /// The binary and its `launchFlags`, without the yolo flag or a task.
     var launchLine: String? {
         launchCommand.map { ([$0] + launchFlags).joined(separator: " ") }
@@ -143,6 +155,8 @@ enum AgentType: String, Codable, CaseIterable {
             return "--yolo"
         case .openCode:
             return "--yolo"
+        case .antigravity:
+            return "--dangerously-skip-permissions"
         default:
             return nil
         }
@@ -173,6 +187,7 @@ enum AgentType: String, Codable, CaseIterable {
         case .cursor:     return "cursor"
         case .kiro:       return "kiro"
         case .pi:         return "pi"
+        case .antigravity: return "antigravity"
         default:          return "agent"
         }
     }
@@ -193,6 +208,7 @@ enum AgentType: String, Codable, CaseIterable {
         case "cursor":   return .cursor
         case "kiro":     return .kiro
         case "pi":       return .pi
+        case "antigravity": return .antigravity
         default:         return .unknown
         }
     }
@@ -207,7 +223,7 @@ enum AgentType: String, Codable, CaseIterable {
     var isAIAgent: Bool {
         switch self {
         case .claudeCode, .codex, .openCode, .gemini, .cline,
-             .goose, .amp, .aider, .cursor, .kiro, .pi:
+             .goose, .amp, .aider, .cursor, .kiro, .pi, .antigravity:
             return true
         default:
             return false
@@ -240,6 +256,8 @@ enum AgentType: String, Codable, CaseIterable {
             return URL(string: "https://kiro.dev/docs/getting-started/installation/")
         case .pi:
             return URL(string: "https://pi.dev/docs/latest/quickstart")
+        case .antigravity:
+            return URL(string: "https://antigravity.google/docs/cli/")
         default:
             return nil
         }
@@ -259,6 +277,7 @@ enum AgentType: String, Codable, CaseIterable {
         case .openCode:   return "◇"
         case .gemini:     return "✦"
         case .pi:         return "π"
+        case .antigravity: return "▲"
         case .unknown:    return nil
         default:          return isAIAgent ? "◆" : "❯"
         }
@@ -269,6 +288,8 @@ enum AgentType: String, Codable, CaseIterable {
     // Ordered by specificity to avoid false matches (e.g., "opencode" before "code")
     private static let detectionPatterns: [(pattern: String, type: AgentType)] = [
         ("opencode", .openCode),
+        // Before "gemini": Antigravity names the Gemini model it runs.
+        ("antigravity", .antigravity),
         ("claude", .claudeCode),
         ("codex", .codex),
         ("gemini", .gemini),

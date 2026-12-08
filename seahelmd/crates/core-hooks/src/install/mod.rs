@@ -27,6 +27,7 @@ use serde_json::Value;
 
 use crate::Map;
 
+pub mod antigravity;
 pub mod claude;
 pub mod codex;
 pub mod cursor;
@@ -148,6 +149,11 @@ pub fn install_pi(home: &Path, _hook_cmd: &Path) -> io::Result<bool> {
     pi::install_into(&pi::agent_dir(home), Platform::current())
 }
 
+/// Antigravity CLI: `~/.gemini/config/hooks.json`.
+pub fn install_antigravity(home: &Path, hook_cmd: &Path) -> io::Result<bool> {
+    antigravity::install(home, hook_cmd, Platform::current())
+}
+
 /// One installed component and whether it landed (`ok` is "configured
 /// afterwards", not "changed": an already-configured agent is a success).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -158,7 +164,7 @@ pub struct InstallStep {
 }
 
 /// Install hooks for the given agent manifest ids (`claude`, `codex`,
-/// `cursor`, `opencode`, `pi`; case-insensitive), reporting each step.
+/// `cursor`, `opencode`, `pi`, `antigravity`; case-insensitive), reporting each step.
 /// The Swift's other launch-time pieces — the suggest script, the python
 /// `seahelm` CLI, Claude's statusline bridge and the skill — belong to the
 /// app, not to the hook path, and are not installed here.
@@ -191,11 +197,14 @@ pub fn install_agents(agents: &[&str], home: &Path, hook_cmd: &Path) -> Vec<Inst
     if has("pi") {
         step("Pi extension", "~/.pi/agent", install_pi(home, hook_cmd));
     }
+    if has("antigravity") {
+        step("Antigravity hooks", "~/.gemini/config/hooks.json", install_antigravity(home, hook_cmd));
+    }
     steps
 }
 
 /// Every agent's hooks: what launch installs when the config names none.
-pub const ALL_AGENTS: [&str; 5] = ["claude", "codex", "cursor", "opencode", "pi"];
+pub const ALL_AGENTS: [&str; 6] = ["claude", "codex", "cursor", "opencode", "pi", "antigravity"];
 
 #[cfg(test)]
 mod tests {
@@ -208,7 +217,7 @@ mod tests {
         std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
         std::fs::write(&hook, "").unwrap();
         let steps = install_agents(&ALL_AGENTS, home.path(), &hook);
-        assert_eq!(steps.len(), 6);
+        assert_eq!(steps.len(), 7);
         assert!(steps.iter().all(|s| s.ok), "{steps:?}");
         // Everything is in place: a second launch writes nothing.
         let p = Platform::current();
@@ -216,6 +225,7 @@ mod tests {
         assert!(!codex::install(home.path(), &hook, p).unwrap());
         assert!(!cursor::install(home.path(), &hook, p).unwrap());
         assert!(!pi::install_into(&pi::agent_dir(home.path()), p).unwrap());
+        assert!(!antigravity::install(home.path(), &hook, p).unwrap());
     }
 
     #[test]
