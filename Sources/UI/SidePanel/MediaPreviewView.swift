@@ -116,9 +116,58 @@ private final class CenteringClipView: NSClipView {
     }
 }
 
+/// The image viewer's document: drag it with the mouse to pan once it is
+/// larger than the viewport (a trackpad scrolls it already; a mouse could not
+/// move it at all), with the open / closed hand to say so.
+private final class PanningImageView: NSImageView {
+
+    private var dragStart: NSPoint?
+    private var originAtStart: NSPoint = .zero
+
+    /// Whether any of the image lies outside the viewport. Both sizes are in
+    /// document coordinates: the clip view's bounds already divide out the zoom.
+    private var canPan: Bool {
+        guard let clip = enclosingScrollView?.contentView else { return false }
+        return frame.width > clip.bounds.width + 0.5 || frame.height > clip.bounds.height + 0.5
+    }
+
+    override func resetCursorRects() {
+        if canPan { addCursorRect(visibleRect, cursor: .openHand) }
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        guard canPan, let clip = enclosingScrollView?.contentView else { return }
+        dragStart = event.locationInWindow
+        originAtStart = clip.bounds.origin
+        NSCursor.closedHand.set()
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard let start = dragStart, let scroll = enclosingScrollView else { return }
+        let clip = scroll.contentView
+        let point = event.locationInWindow
+        let zoom = max(scroll.magnification, 0.0001)
+        // The image follows the pointer: move the visible rect the other way,
+        // in document units.
+        let proposed = NSRect(
+            origin: NSPoint(x: originAtStart.x - (point.x - start.x) / zoom,
+                            y: originAtStart.y - (point.y - start.y) / zoom),
+            size: clip.bounds.size)
+        clip.scroll(to: clip.constrainBoundsRect(proposed).origin)
+        scroll.reflectScrolledClipView(clip)
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        guard dragStart != nil else { return }
+        dragStart = nil
+        window?.invalidateCursorRects(for: self)
+    }
+}
+
 /// Zoomable image viewer. Opens fit-to-window (never upscaled past 100%), and
 /// offers zoom in/out, a 100% actual-size toggle, and re-fit. Pinch and
-/// scroll-wheel magnification come free from `NSScrollView`.
+/// scroll-wheel magnification come free from `NSScrollView`; a mouse pans by
+/// dragging the image (`PanningImageView`).
 private final class ImagePreview: NSView {
 
     private static let zoomSteps: [CGFloat] = [
@@ -127,7 +176,7 @@ private final class ImagePreview: NSView {
     private static let padding: CGFloat = 12
 
     private let scrollView = NSScrollView()
-    private let imageView = NSImageView()
+    private let imageView = PanningImageView()
     private let percentLabel = NSTextField(labelWithString: "—")
     private let controlBar = NSVisualEffectView()
 
@@ -353,6 +402,8 @@ private final class ImagePreview: NSView {
 
     private func updatePercentLabel() {
         percentLabel.stringValue = "\(Int((scrollView.magnification * 100).rounded()))%"
+        // Whether the image can be dragged changes with the zoom.
+        window?.invalidateCursorRects(for: imageView)
     }
 
     // MARK: Keyboard
@@ -382,6 +433,7 @@ private final class ImagePreview: NSView {
 
     override func layout() {
         super.layout()
+        window?.invalidateCursorRects(for: imageView)
         // Centring is the clip view's job now; only the fit needs re-deriving
         // when the overlay resizes.
         guard naturalSize.width > 0, isFitMode else { return }

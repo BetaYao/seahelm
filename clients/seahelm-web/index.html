@@ -311,7 +311,10 @@
     padding:0 16px;border:0;background:transparent;color:var(--text);font-size:17px;cursor:pointer;text-align:left}
   .nw-list button + button{box-shadow:inset 0 0.5px 0 var(--panel3)}
   .nw-list button.on::after{content:'';width:7px;height:13px;border:solid var(--accent);border-width:0 2.5px 2.5px 0;
-    transform:rotate(45deg) translate(-2px,-2px)}
+    transform:rotate(45deg) translate(-2px,-2px);flex:none;margin-left:12px}
+  .nw-list .nw-name{display:flex;flex-direction:column;min-width:0;padding:6px 0}
+  .nw-list .nw-path{font-size:var(--fs-cap);color:var(--muted);overflow:hidden;text-overflow:ellipsis;
+    white-space:nowrap;direction:rtl;text-align:left}
   .nw-chips{display:flex;flex-wrap:wrap;gap:8px}
   .nw-chips button{height:40px;padding:0 16px;border-radius:20px;border:1.5px solid var(--panel3);
     background:var(--panel2);color:#e5e5ea;font-size:16px;cursor:pointer}
@@ -4013,7 +4016,11 @@ function paneLabel(pane){
 }
 
 /** Panes with normalised statuses, as pane-pick.js reads them. */
-const pickablePanes = (row) => row.panes.map(([key, p]) => [key, { status: shownStatus(p.status, p.unseen), decision: S.events.has(key) }]);
+const pickablePanes = (row) => row.panes.map(([key, p]) => {
+  const e = S.events.get(key);
+  const needs = SeahelmPanePick.needsUser(e);
+  return [key, { status: shownStatus(p.status, p.unseen), decision: needs, offer: !!e && !needs }];
+});
 
 /** One line for a row: the question, or what a suggestion offers. */
 function decisionSummary(e){
@@ -4029,7 +4036,7 @@ function rowDecision(row){
 }
 
 // The pane last selected in each worktree: opening the worktree again lands on
-// it unless another pane holds an open decision (pane-pick.js). Kept in localStorage, so a reload or
+// it unless another pane holds a decision that needs the user (pane-pick.js). Kept in localStorage, so a reload or
 // another visit lands there too; the newest LAST_PANE_KEEP are kept.
 const LAST_PANE_KEY = 'seahelm_last_pane';
 const LAST_PANE_KEEP = 300;
@@ -4371,13 +4378,40 @@ function nwRenderChips(){
     nwSyncButton();
     return;
   }
-  const choice = (id, label, on, kind) =>
-    `<button type="button" role="radio" aria-checked="${on}" class="${on ? 'on' : ''}" data-${kind}="${esc(id)}">${esc(label)}</button>`;
-  repos.innerHTML = (nw.options.repos || []).map(r => choice(r.path, r.name, r.path === nw.repo, 'repo')).join('')
+  const choice = (id, label, on, kind, html = esc(label)) =>
+    `<button type="button" role="radio" aria-checked="${on}" class="${on ? 'on' : ''}" data-${kind}="${esc(id)}" aria-label="${esc(label)}">${html}</button>`;
+  // Two projects can share a name (two clones of one repo): those say where
+  // they are, the folder in a second line (LRM keeps rtl truncation from
+  // moving the leading "~/" to the end).
+  repos.innerHTML = (nw.options.repos || []).map(r => {
+    const label = nwRepoLabel(r);
+    const html = nwNameClashes(r)
+      ? `<span class="nw-name"><span>${esc(r.name)}</span><span class="nw-path">&lrm;${esc(nwShortPath(r.path))}&lrm;</span></span>`
+      : esc(r.name);
+    return choice(r.path, label, r.path === nw.repo, 'repo', html);
+  }).join('')
     || '<span class="muted">No projects</span>';
   agents.innerHTML = (nw.options.agents || []).map(a => choice(a.id, a.label, a.id === nw.agent, 'agent')).join('')
     || '<span class="muted">No agents</span>';
   nwSyncButton();
+}
+
+/** A path with the home folder written as `~`. The page is not told the
+ *  Mac's home, so any /Users/<name>/ (or /home/<name>/) counts as one. */
+function nwShortPath(path){
+  return String(path || '').replace(/^\/(?:Users|home)\/[^/]+(?=\/|$)/, '~');
+}
+
+/** Whether another project in the list has this one's name. */
+function nwNameClashes(repo){
+  const repos = (nw.options && nw.options.repos) || [];
+  return repos.some(r => r !== repo && r.name === repo.name);
+}
+
+/** How a project is named where one line must do: its name, and its folder
+ *  when another project shares the name. */
+function nwRepoLabel(repo){
+  return nwNameClashes(repo) ? `${repo.name} (${nwShortPath(repo.path)})` : repo.name;
 }
 
 function nwSyncButton(){
@@ -4385,7 +4419,7 @@ function nwSyncButton(){
   $('nwGo').disabled = off;
   $('nwStartTop').disabled = off;
   const repo = nw.options && (nw.options.repos || []).find(r => r.path === nw.repo);
-  $('nwGo').textContent = nw.busy ? 'Starting…' : repo ? `Start in ${repo.name}` : 'Start';
+  $('nwGo').textContent = nw.busy ? 'Starting…' : repo ? `Start in ${nwRepoLabel(repo)}` : 'Start';
 }
 
 function nwError(msg){

@@ -7,14 +7,16 @@
 // that is happily running is why you tapped the row; opening on the Claude
 // would make you hunt for it.
 //
-// Order: an open decision (a question to answer, or suggested next steps to
-// pick from), then the pane last selected in this worktree, then waiting on
+// Order: a decision that needs you (a question to answer, a page card, a
+// suggestion tagged `[waiting]`), then the pane last selected in this
+// worktree, then next steps on offer (an untagged suggestion), then waiting on
 // you, then failed, then finished but unread, then running, then whatever
-// comes first. A decision outranks everything because a suggestion arrives as
-// the agent finishes — its pane reads idle, and ranking by status alone opened
-// the worktree on a busy neighbour with the card nowhere in sight. The pane
-// last selected comes next: coming back to a worktree lands where you left it
-// rather than on whichever neighbour is busiest.
+// comes first. A decision that needs you outranks everything because it
+// arrives as the agent stops — its pane reads idle, and ranking by status
+// alone opened the worktree on a busy neighbour with the card nowhere in
+// sight. The pane last selected comes next: coming back to a worktree lands
+// where you left it. A suggestion that only offers next steps asks for
+// nobody, so it does not pull you off that pane; it still beats statuses.
 //
 // Nothing here knows about the DOM; statuses are whatever normStatus produced.
 (function (root, factory) {
@@ -29,7 +31,9 @@
   const RANK = { waiting: 1, failed: 2, unread: 3, running: 4 };
 
   /**
-   * @param {Array<[string, {status:string, decision?:boolean}]>} panes  [key, pane] in display order
+   * @param {Array<[string, {status:string, decision?:boolean, offer?:boolean}]>} panes
+   *   [key, pane] in display order; `decision` a card that needs the user,
+   *   `offer` an untagged suggestion
    * @param {string|null} lastKey  the pane last shown for this worktree
    * @returns {string|null} the key to open on
    */
@@ -38,6 +42,8 @@
     const decided = panes.find(([, pane]) => pane && pane.decision);
     if (decided) return decided[0];
     if (lastKey && panes.some(([key]) => key === lastKey)) return lastKey;
+    const offered = panes.find(([, pane]) => pane && pane.offer);
+    if (offered) return offered[0];
     let best = null, bestRank = 99;
     for (const [key, pane] of panes) {
       const rank = RANK[pane && pane.status];
@@ -76,5 +82,14 @@
     });
   }
 
-  return { pickPane, statusLabel, decisionLabel, STATUS_LABEL, panesMatchingShare };
+  /** Whether a pane's open decision (card-model.js's `toDecision`) needs the
+   *  user: a question or a page does, a suggestion only when tagged
+   *  `[waiting]` (`card.waiting`). */
+  function needsUser(decision) {
+    if (!decision) return false;
+    if (decision.type === 'suggest') return !!(decision.card && decision.card.waiting === true);
+    return true;
+  }
+
+  return { pickPane, needsUser, statusLabel, decisionLabel, STATUS_LABEL, panesMatchingShare };
 });
