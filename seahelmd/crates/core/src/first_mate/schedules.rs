@@ -426,7 +426,9 @@ mod tests {
 
     #[test]
     fn a_project_task_needs_an_absolute_repo_and_research_has_none() {
-        let mut j = Job { kind: Kind::Project, repo: Some("/tmp/project".into()), ..cron("0 9 * * *") };
+        // Absolute on the platform running the test: `/tmp` is not on Windows.
+        let repo = std::env::temp_dir().join("project").to_string_lossy().into_owned();
+        let mut j = Job { kind: Kind::Project, repo: Some(repo), ..cron("0 9 * * *") };
         assert!(j.validate());
         j.repo = Some("relative".into());
         assert!(!j.validate());
