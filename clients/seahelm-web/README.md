@@ -81,6 +81,7 @@ push:     {"type":"notify","method","params"}
 | `pane-pick.js` | which pane a worktree opens on, and the words a row uses for its status |
 | `composer-action.js` | what the composer's one button means right now — send, stop, or nothing. Typed text always wins, so an agent being busy never refuses the message you just wrote |
 | `composer-attach.js` | files attached to the composer — the paperclip, a pasted screenshot, a drop: each is uploaded to the gateway at once (`file.upload`, kept under `$TMPDIR/seahelm-drops/`, at most 10 MB) and shown as a thumbnail above the field with its ×; on send the paths follow the words. Share pages have no attach |
+| `schedules.js` | First Mate's scheduled tasks, from the clock in the list's title bar (not on share pages, which the gateway refuses anyway): one sheet with the global list (`schedule.list` every 10 s while open — status, time in words, next and last run with Open, the enable switch, Run now, Edit, Delete on a second tap, a banner with Turn on while First Mate is off) and the add/edit form (research or a project task with its project and agent, every day / weekdays / weekly / monthly / once / cron); strings follow First Mate's language |
 | `devbroker/` | dependency-free node unit tests for the modules above, plus the result collector for `bench.html` |
 
 ## The interface

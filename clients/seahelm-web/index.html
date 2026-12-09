@@ -135,7 +135,7 @@
   body[data-share="pane"] #drawerBtn,
   body[data-share="pane"] .pane-tabs,
   body[data-share="pane"] #nwOpenBtn{display:none}
-  body[data-share="pane"] #screenBtn{display:none}
+  body[data-share="pane"] #screenBtn,body[data-share="pane"] #schedBtn{display:none}
   body[data-share="pane"] #midcol{display:flex}
   /* A wide window keeps First Mate open on the right while a worktree fills
      the middle. The column is this same page again (`?dock=mate`, below) in
@@ -322,6 +322,49 @@
   .nw-list .muted,.nw-chips .muted{padding:14px 16px;display:block}
   .nw-error{font-size:var(--fs-sub);color:var(--danger);padding:8px 16px 0}
   .nw-error[hidden]{display:none}
+  /* Schedules (schedules.js): the list and the form share one sheet. */
+  .sc-card{max-width:620px}
+  .sc-body{gap:10px}
+  .sc-pad{height:max(16px, var(--inset-bottom))}
+  .sc-empty{padding:32px 16px;text-align:center;color:var(--muted);font-size:var(--fs-sub)}
+  .sc-banner{display:flex;align-items:center;gap:12px;padding:10px 14px;border-radius:12px;
+    background:var(--danger-16);font-size:var(--fs-sub)}
+  .sc-banner span{flex:1}
+  .sc-banner button{height:34px;padding:0 14px;border:0;border-radius:17px;background:var(--accent);
+    color:var(--accent-ink);font-weight:600;cursor:pointer}
+  .sc-row{min-width:0;overflow-wrap:anywhere;border-radius:12px;background:var(--panel2);padding:12px 14px;display:flex;flex-direction:column;gap:6px}
+  .sc-row.off .sc-name b{color:var(--muted)}
+  .sc-top{display:flex;align-items:center;gap:10px}
+  .sc-name{flex:1;min-width:0;display:flex;align-items:baseline;gap:8px}
+  .sc-name b{font-size:17px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .sc-kind{flex:none;font-size:var(--fs-cap);color:var(--accent);background:var(--accent-14);padding:1px 8px;border-radius:9px}
+  .sc-meta{display:flex;flex-wrap:wrap;gap:4px 12px;font-size:var(--fs-cap);color:var(--muted)}
+  .sc-status.s-pending,.sc-status.s-unconfirmed{color:#ffd60a}
+  .sc-status.s-enabled{color:var(--accent)}
+  .sc-running{color:#30d158}
+  .sc-brief{font-size:var(--fs-sub);line-height:1.4;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+  .sc-last{font-size:var(--fs-cap);color:var(--muted);display:flex;flex-wrap:wrap;align-items:center;gap:4px 10px}
+  .sc-last button{border:0;background:none;color:var(--accent);font-size:var(--fs-cap);padding:0;cursor:pointer}
+  .sc-summary{flex-basis:100%;color:var(--text);opacity:.8;line-height:1.4}
+  .sc-actions{display:flex;gap:8px;padding-top:2px}
+  .sc-actions button{height:32px;padding:0 12px;border-radius:16px;border:1px solid var(--panel3);background:none;
+    color:var(--text);font-size:var(--fs-cap);cursor:pointer}
+  .sc-actions button.danger{color:var(--danger)}
+  .sc-actions button:disabled{color:var(--faint);cursor:default}
+  .sc-switch{position:relative;flex:none;width:46px;height:28px;cursor:pointer}
+  .sc-switch input{position:absolute;opacity:0;inset:0;margin:0;cursor:pointer}
+  .sc-switch i{position:absolute;inset:0;border-radius:14px;background:var(--panel3);transition:background .15s}
+  .sc-switch i::after{content:'';position:absolute;top:3px;left:3px;width:22px;height:22px;border-radius:50%;
+    background:#fff;transition:transform .15s}
+  .sc-switch input:checked + i{background:var(--accent)}
+  .sc-switch input:checked + i::after{transform:translateX(18px)}
+  .sc-switch input:disabled + i{opacity:.5}
+  .sc-input{width:100%;border:0;border-radius:12px;background:var(--panel2);color:var(--text);font-family:var(--sans);
+    font-size:17px;padding:12px 16px;outline:none;color-scheme:dark}
+  .sc-input.mono{font-family:var(--mono);font-size:15px}
+  .sc-input:disabled{color:var(--muted)}
+  .sc-brief-in{min-height:100px;resize:vertical;line-height:24px}
+  .sc-invalid{font-size:var(--fs-cap);color:var(--danger);padding:0 4px}
   .sheet-foot{flex:none;padding:12px 16px max(16px, calc(8px + var(--inset-bottom)))}
   #nwGo,#fmGo{width:100%;height:52px;border:0;border-radius:14px;background:var(--accent);color:var(--accent-ink);
     font-size:17px;font-weight:600;cursor:pointer;display:flex;align-items:center;justify-content:center;gap:8px}
@@ -824,6 +867,9 @@
             <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="2.2"/><path d="M12 4v5.8M12 14.2V20M4 12h5.8M14.2 12H20"/></svg>
             <i class="mate-dot" aria-hidden="true"></i>
           </button>
+          <button class="icon-btn" id="schedBtn" type="button" aria-label="Schedules" title="Schedules" data-offline>
+            <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></svg>
+          </button>
           <button class="icon-btn" id="screenBtn" type="button" aria-label="Mac screen" title="See and control the Mac's screen" data-offline>
             <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4.5" width="18" height="12" rx="1.6"/><path d="M9 20h6M12 16.5V20"/></svg>
           </button>
@@ -992,6 +1038,7 @@
 <script src="./card-timeline.js"></script>
 <script src="./page-card.js"></script>
 <script src="./screen-view.js"></script>
+<script src="./schedules.js"></script>
 <script>
 // ── state ─────────────────────────────────────────────────────────────────
 const GEOM_KEY = 'seahelm_pane_geometry';
@@ -4319,6 +4366,26 @@ function selectWorktree(row, paneKey, { navigate = true } = {}){
   renderTree();
   renderDetail();
 }
+// ── schedules ────────────────────────────────────────────────────────────
+// First Mate's scheduled tasks (schedules.js), from the list's title bar. Open
+// goes to the pane a project task's last run started, else its worktree.
+function openSchedules(){
+  if (SHARE_PANE) return;
+  SeahelmSchedules.open({
+    send: sendCommand,
+    zh: webUsesChinese,
+    linked: isLinked,
+    turnOn: fmShowSheet,
+    toast: (text, bad) => showActionToast(text, bad),
+    openPane(key, path){
+      const fleet = buildFleet();
+      const row = (key && fleet.find(r => r.panes.some(([k]) => k === key))) || (path && fleet.find(r => r.path === path));
+      if (row) selectWorktree(row, key);
+      else showActionToast(webUsesChinese() ? '那个 worktree 不在列表里了' : 'That worktree is not in the list', true);
+    },
+  });
+}
+
 // ── new work ─────────────────────────────────────────────────────────────
 // A sheet opened from the + in the list's title bar: write the prompt, pick a project
 // and an agent, and the Mac starts a worktree the way its own helm does — the
@@ -4493,6 +4560,7 @@ function openNewWorktree(path, paneKey, repoName, agentLabel){
   $('nwOpenBtn').onclick = nwShowSheet;
   ScreenView.init({ send: gwSend, log });
   $('screenBtn').onclick = () => ScreenView.open();
+  $('schedBtn').onclick = openSchedules;
   $('nwCancel').onclick = nwHideSheet;
   // A tap on the dimmed page behind the sheet closes it, as it does on iOS.
   sheet.addEventListener('click', (ev) => { if (ev.target === sheet) nwHideSheet(); });
@@ -5577,7 +5645,8 @@ function sendCommand(method, params, onReply){
 }
 const USER_ACTIONS = new Set([
   'pane.send_text', 'cards.answer', 'cards.dismiss', 'worktree.create', 'pane.new', 'pane.close',
-  'autopilot.say', 'pane.rename',
+  'autopilot.say', 'pane.rename', 'schedule.add', 'schedule.update', 'schedule.set_enabled', 'schedule.remove',
+  'schedule.run_now',
 ]);
 
 // ── wire ─────────────────────────────────────────────────────────────────────
