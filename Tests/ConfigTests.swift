@@ -392,6 +392,13 @@ final class ConfigTests: XCTestCase {
         XCTAssertEqual(config.sidebarActivePane, ChromeLeftPane.files.rawValue)
     }
 
+    /// The Changes panel is gone; a config that last showed it opens the fleet.
+    func testDecodeRetiredChangesPaneFallsBackToFleet() throws {
+        let json = #"{"sidebar_active_pane": "changes"}"#.data(using: .utf8)!
+        let config = try JSONDecoder().decode(Config.self, from: json)
+        XCTAssertEqual(config.sidebarActivePane, ChromeLeftPane.firstMate.rawValue)
+    }
+
     func testBrowserLayoutDefaults() throws {
         let config = try JSONDecoder().decode(Config.self, from: Data("{}".utf8))
         XCTAssertEqual(config.browserWidth, ChromeLayoutMetrics.defaultBrowserWidth)
@@ -432,11 +439,11 @@ final class ConfigTests: XCTestCase {
     func testEncodeDecodeSidebarLayoutRoundtrip() throws {
         var original = Config()
         original.sidebarCollapsed = true
-        original.sidebarActivePane = ChromeLeftPane.changes.rawValue
+        original.sidebarActivePane = ChromeLeftPane.schedules.rawValue
         let data = try JSONEncoder().encode(original)
         let decoded = try JSONDecoder().decode(Config.self, from: data)
         XCTAssertTrue(decoded.sidebarCollapsed)
-        XCTAssertEqual(decoded.sidebarActivePane, ChromeLeftPane.changes.rawValue)
+        XCTAssertEqual(decoded.sidebarActivePane, ChromeLeftPane.schedules.rawValue)
     }
 
     func testDecodeMissingSidebarWidth_UsesDefault() throws {

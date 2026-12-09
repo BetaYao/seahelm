@@ -1,14 +1,10 @@
 import Foundation
 import CoreGraphics
 
+/// What the left column shows. `firstMate` is the fleet list. A config
+/// still holding the retired `changes` decodes to nil, i.e. the fleet.
 enum ChromeLeftPane: String, Equatable, Codable {
-    case firstMate, files, changes
-}
-
-/// Legacy left-column pane tags used by dashboard keymap shortcuts (files / changes).
-enum LeftPane: Int, CaseIterable {
-    case file = 1
-    case change = 2
+    case firstMate, files, schedules
 }
 
 struct ChromeLayoutState: Equatable {
@@ -38,9 +34,15 @@ struct ChromeLayoutState: Equatable {
     }
 
     /// Icon click: same pane while expanded → collapse; otherwise select + expand.
+    /// Schedules is a detour from the fleet, not a place to collapse from:
+    /// clicking it again goes back to the fleet.
     mutating func selectPane(_ pane: ChromeLeftPane) {
         if !isCollapsed, activePane == pane {
-            isCollapsed = true
+            if pane == .schedules {
+                activePane = .firstMate
+            } else {
+                isCollapsed = true
+            }
             return
         }
         activePane = pane

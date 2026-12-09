@@ -26,6 +26,7 @@ mod keys;
 mod labels;
 mod notify;
 mod platform;
+mod schedules_panel;
 mod session;
 mod settings_page;
 mod side_panel;

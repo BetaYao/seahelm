@@ -39,8 +39,15 @@ final class ChromeLayoutStateTests: XCTestCase {
 
     func testSelectDifferentPaneExpandsAndSwitches() {
         var s = ChromeLayoutState(width: 300, collapsed: false, activePane: .files)
-        s.selectPane(.changes)
+        s.selectPane(.schedules)
         XCTAssertFalse(s.isCollapsed)
-        XCTAssertEqual(s.activePane, .changes)
+        XCTAssertEqual(s.activePane, .schedules)
+    }
+
+    func testReselectingSchedulesReturnsToFleet() {
+        var s = ChromeLayoutState(width: 300, collapsed: false, activePane: .schedules)
+        s.selectPane(.schedules)
+        XCTAssertFalse(s.isCollapsed)
+        XCTAssertEqual(s.activePane, .firstMate)
     }
 }

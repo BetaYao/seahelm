@@ -33,7 +33,17 @@ mod pane_menu;
 #[path = "browser.rs"]
 mod browser;
 use worktree_menu::{CancelSheet, NewWorktree, RowMenu};
-use crate::side_panel::{self, SidePanel, Tab as SideTab};
+use crate::schedules_panel::{self, SchedulesPanel};
+use crate::side_panel::{self, SidePanel};
+
+/// What the left column shows in place of the fleet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SideTab {
+    /// The selected worktree's files (`side_panel`).
+    Files,
+    /// First Mate's schedules, the same whatever is selected.
+    Schedules,
+}
 use crate::split::{Axis, Direction, LeafId, Rect, SplitTree};
 use crate::terminal_view::TerminalView;
 use crate::theme;
@@ -221,11 +231,12 @@ pub struct Workspace {
     /// as the island's `GW` badge does. (A silent core already reads as
     /// "Core offline" there.)
     gateway_silent: bool,
-    /// The left column shows Files or Changes in place of the fleet
-    /// (None: the fleet), as the macOS app's column does.
+    /// The left column shows Files or Schedules in place of the fleet
+    /// (None: the fleet).
     side_tab: Option<SideTab>,
     side_panel: Entity<SidePanel>,
-    _side_closed: Subscription,
+    schedules_panel: Entity<SchedulesPanel>,
+    _side_closed: [Subscription; 2],
     /// The "New worktree" sheet, while open.
     new_worktree: Option<NewWorktree>,
     /// A row's right-click menu, while open.
@@ -285,7 +296,12 @@ const ACTIVITY_EVERY: Duration = Duration::from_secs(60);
 impl Workspace {
     pub fn new(cx: &mut Context<Self>) -> Self {
         let side_panel = cx.new(SidePanel::new);
-        let side_closed = cx.subscribe(&side_panel, |w, _, _: &side_panel::CloseRequested, cx| w.set_side(None, cx));
+        let schedules_panel = cx.new(SchedulesPanel::new);
+        let side_closed = [
+            cx.subscribe(&side_panel, |w, _, _: &side_panel::CloseRequested, cx| w.set_side(None, cx)),
+            cx.subscribe(&schedules_panel, |w, _, _: &schedules_panel::CloseRequested, cx| w.set_side(None, cx)),
+        ];
+        cx.subscribe(&schedules_panel, |w, _, e: &schedules_panel::OpenWorktree, cx| w.open_worktree(e.0.clone(), cx)).detach();
         cx.subscribe(&side_panel, |w, _, e: &side_panel::OpenRequested, cx| {
             w.close_drawer();
             w.open_in_browser(e.0.clone(), cx)
@@ -330,6 +346,7 @@ impl Workspace {
             gateway_page: cx.new(GatewayPage::new),
             side_tab: None,
             side_panel,
+            schedules_panel,
             _side_closed: side_closed,
             new_worktree: None,
             row_menu: None,
@@ -1017,8 +1034,8 @@ impl Workspace {
         div().flex_1().min_h_0().flex().flex_row().child(nav).child(page).into_any_element()
     }
 
-    /// The header's folder button: open Files in the left column (Changes is
-    /// a tab inside that panel), or return to the fleet if Files is already up.
+    /// The header's folder and clock buttons: open Files or Schedules in the
+    /// left column, or return to the fleet if that one is already up.
     fn toggle_side(&mut self, tab: SideTab, cx: &mut Context<Self>) {
         let next = if self.side_tab == Some(tab) { None } else { Some(tab) };
         notify::log("side_panel", serde_json::json!({"tab": format!("{next:?}")}));
@@ -1037,9 +1054,48 @@ impl Workspace {
         self.side_tab = tab;
         let wt = self.selected_worktree();
         self.side_panel.update(cx, |p, cx| match tab {
-            Some(t) => p.show(wt, t, cx),
-            None => p.hide(cx),
+            Some(SideTab::Files) => p.show(wt, cx),
+            _ => p.hide(cx),
         });
+        self.schedules_panel.update(cx, |p, cx| match tab {
+            Some(SideTab::Schedules) => p.show(cx),
+            _ => p.hide(cx),
+        });
+        cx.notify();
+    }
+
+    /// A schedule's "Open": select its worktree, read the fleet again first
+    /// when it is not listed yet (the core made it a moment ago).
+    fn open_worktree(&mut self, path: String, cx: &mut Context<Self>) {
+        notify::log("schedules.open", serde_json::json!({"worktree": path}));
+        let found = move |w: &Self| w.fleet.groups.iter().flat_map(|g| g.items.iter()).find(|i| i.worktree_path == path).map(|i| i.id.clone());
+        if let Some(id) = found(self) {
+            self.select_from_panel(id, cx);
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            let snap = cx.background_executor().spawn(async { fleet::read() }).await;
+            let _ = this.update(cx, |w, cx| {
+                w.fleet = snap;
+                if let Some(id) = found(w) {
+                    w.select_from_panel(id, cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// `select`, for a caller without the window: focus follows at the
+    /// next render (`needs_focus`).
+    fn select_from_panel(&mut self, id: String, cx: &mut Context<Self>) {
+        self.first_mate_open = false;
+        self.set_gateway_open(false, cx);
+        self.settings_open = false;
+        self.selected = Some(id);
+        self.close_drawer();
+        self.needs_focus = true;
+        self.side_follow(cx);
         cx.notify();
     }
 
@@ -2165,7 +2221,7 @@ impl Render for Workspace {
             .on_action(cx.listener(|w, _: &app_menu::AddProject, _, cx| w.pick_project(cx)))
             .on_action(cx.listener(|w, _: &app_menu::ShowFleet, _, cx| w.set_side(None, cx)))
             .on_action(cx.listener(|w, _: &app_menu::ShowFiles, _, cx| w.set_side(Some(SideTab::Files), cx)))
-            .on_action(cx.listener(|w, _: &app_menu::ShowChanges, _, cx| w.set_side(Some(SideTab::Changes), cx)))
+            .on_action(cx.listener(|w, _: &app_menu::ShowSchedules, _, cx| w.set_side(Some(SideTab::Schedules), cx)))
             .on_action(cx.listener(|w, _: &app_menu::ToggleTheme, window, cx| w.flip_theme(window, cx)))
             .on_action(cx.listener(|_, _: &app_menu::Minimize, window, _| window.minimize_window()))
             .on_action(cx.listener(|_, _: &app_menu::ZoomWindow, window, _| window.zoom_window()))
@@ -2302,7 +2358,9 @@ impl Workspace {
             .flex_col()
             .bg(tokens::sidebar_tint())
             .child(self.sidebar_header(cx))
-            .when(self.side_tab.is_some(), |d| d.child(div().h(px(1.)).w_full().bg(tokens::hairline())).child(self.side_panel.clone()))
+            .when(self.side_tab.is_some(), |d| d.child(div().h(px(1.)).w_full().bg(tokens::hairline())))
+            .when(self.side_tab == Some(SideTab::Files), |d| d.child(self.side_panel.clone()))
+            .when(self.side_tab == Some(SideTab::Schedules), |d| d.child(self.schedules_panel.clone()))
             .when(self.side_tab.is_none(), |d| {
                 d.child(self.fleet_header(cx))
                     .child(div().mt(px(11.)).h(px(1.)).w_full().bg(tokens::hairline()))
@@ -2325,7 +2383,7 @@ impl Workspace {
             .justify_end()
             .pr(px(8.))
             .gap(px(2.))
-            // Theme → Fleet → File → Settings → collapse.
+            // Theme → Fleet → Files → Schedules → Settings → collapse.
             .child(chrome_icon("contrast", !theme::is_dark()).id("toggle-theme").on_click(cx.listener(Self::toggle_theme)))
             .child(
                 chrome_icon("ship-wheel", self.side_tab.is_none())
@@ -2336,6 +2394,11 @@ impl Workspace {
                 chrome_icon("folder", self.side_tab == Some(SideTab::Files))
                     .id("toggle-files")
                     .on_click(cx.listener(|w, _: &ClickEvent, _, cx| w.toggle_side(SideTab::Files, cx))),
+            )
+            .child(
+                chrome_icon("clock", self.side_tab == Some(SideTab::Schedules))
+                    .id("toggle-schedules")
+                    .on_click(cx.listener(|w, _: &ClickEvent, _, cx| w.toggle_side(SideTab::Schedules, cx))),
             )
             .child(chrome_icon("settings", self.settings_open).id("toggle-settings").on_click(cx.listener(Self::toggle_settings)))
             .child(chrome_icon("panel-left", false).id("toggle-sidebar").on_click(cx.listener(Self::toggle_sidebar)))

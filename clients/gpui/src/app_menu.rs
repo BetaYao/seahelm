@@ -29,7 +29,7 @@ actions!(
         AddProject,
         ShowFleet,
         ShowFiles,
-        ShowChanges,
+        ShowSchedules,
         ToggleTheme,
         Minimize,
         ZoomWindow,
@@ -113,7 +113,7 @@ fn menus() -> Vec<Menu> {
                 MenuItem::action("Toggle Browser", ToggleBrowser),
                 MenuItem::action("Fleet", ShowFleet),
                 MenuItem::action("Files", ShowFiles),
-                MenuItem::action("Changes", ShowChanges),
+                MenuItem::action("Schedules", ShowSchedules),
                 MenuItem::separator(),
                 MenuItem::action("Toggle Light/Dark", ToggleTheme),
                 // macOS appends Enter Full Screen (⌃⌘F) to a menu named View

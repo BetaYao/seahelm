@@ -324,7 +324,7 @@ pub fn guarded(method: &str) -> bool {
 /// inventory (`habits.inventory` without `preview`), which puts cards in
 /// front of the user in First Mate's name. The read-only preview is not.
 pub fn guarded_call(method: &str, params: &serde_json::Value) -> bool {
-    method.starts_with("task-source.") || guarded(method) || starts_inventory(method, params) || matches!(method, "memory.note" | "memory.undo" | "memory.confirm" | "schedule.add" | "schedule.remove" | "schedule.run_now")
+    method.starts_with("task-source.") || guarded(method) || starts_inventory(method, params) || matches!(method, "memory.note" | "memory.undo" | "memory.confirm" | "schedule.update" | "schedule.set_enabled" | "schedule.remove" | "schedule.run_now")
 }
 
 pub fn starts_inventory(method: &str, params: &serde_json::Value) -> bool {
@@ -564,7 +564,7 @@ pub fn first_mate_memory(method: &str, pid: Option<u32>) -> bool {
 
 #[cfg(test)]
 mod research_checks {
-    #[test] fn every_schedule_rpc_is_user_only() { for m in ["schedule.add", "schedule.remove", "schedule.run_now"] { assert!(super::guarded_call(m, &serde_json::json!({}))); } }
+    #[test] fn every_schedule_rpc_is_user_only() { for m in ["schedule.update", "schedule.set_enabled", "schedule.remove", "schedule.run_now"] { assert!(super::guarded_call(m, &serde_json::json!({}))); } assert!(!super::guarded_call("schedule.add", &serde_json::json!({})), "an agent's add is a proposal, checked in the core"); }
 }
 
 /// Environment claims cannot establish First Mate's identity.

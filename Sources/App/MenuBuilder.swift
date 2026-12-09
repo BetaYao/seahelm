@@ -72,7 +72,7 @@ enum MenuBuilder {
             item("Toggle Browser", #selector(MainWindowController.toggleBrowser), "b", [.command, .shift]),
             item("Fleet", #selector(MainWindowController.showFleetPane)),
             item("Files", #selector(MainWindowController.showFilesPane)),
-            item("Changes", #selector(MainWindowController.showChangesPane)),
+            item("Schedules", #selector(MainWindowController.showSchedulesPane)),
             sep(),
             item("Toggle Light/Dark", #selector(MainWindowController.toggleThemeFromMenu)),
             sep(),

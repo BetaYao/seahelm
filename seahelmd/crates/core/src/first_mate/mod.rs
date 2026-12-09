@@ -34,6 +34,7 @@ pub mod policy;
 pub mod presence;
 pub mod research;
 pub mod rules;
+pub mod schedules;
 pub mod sweep;
 pub mod task_sources;
 pub mod source_offer;
@@ -142,6 +143,7 @@ pub enum Msg {
     TasksFetched { results: Vec<task_sources::Fetched> },
     TaskReady { task: task_sources::Task, card: String },
     ResearchLaunched { id: u64, result: Result<research::Run, String> },
+    ProjectLaunched { name: String, result: Result<schedules::ProjectRun, String> },
     ResearchSeen { worktrees: Vec<String> },
     Research { method: String, params: Value, reply: Sender<RpcResult> },
     Gate { action: Action, method: String, params: Value, reply: Sender<Gate> },
@@ -508,6 +510,7 @@ impl FirstMate {
             Msg::TasksFetched { results } => self.tasks_fetched(results),
             Msg::TaskReady { task, card } => self.start_task_ready(task, card),
             Msg::ResearchLaunched { id, result } => self.research_launched(id, result, now),
+            Msg::ProjectLaunched { name, result } => self.project_launched(name, result, now),
             Msg::ResearchSeen { worktrees } => {
                 self.research.seen(&worktrees);
                 self.research.save(&self.dir);
@@ -620,6 +623,7 @@ impl FirstMate {
         self.observe_prs(now);
         self.check_schedules(now);
         self.research_tick(now);
+        self.project_tick(now);
         self.maybe_inventory(now);
         self.maybe_sweep(now);
         self.check_hand_edits(now);
@@ -1155,6 +1159,7 @@ impl FirstMate {
         if self.answer_goal(payload, option, now) { return; }
         if self.answer_task(payload, option, now) { return; }
         if self.research_answer(payload, option) { return; }
+        if self.schedule_answer(payload, option) { return; }
         if self.answered_habit(payload, option, via.clone(), now) {
             return;
         }

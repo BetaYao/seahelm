@@ -369,7 +369,7 @@ class MainWindowController: NSWindowController {
         window.delegate = self
 
         setupMenuShortcuts()
-        // Before the layout: the Changes panel asks GitHub what has merged.
+        // Before the layout: the fleet rows' line counts ask GitHub what has merged.
         MergedPRLookup.shared.resolveToken = { Self.resolveGitHubToken(repoPath: $0) }
         WorktreePRStore.shared.start()
         setupLayout()
@@ -525,7 +525,7 @@ class MainWindowController: NSWindowController {
     @objc func addProject() { tabCoordinator.addRepoViaOpenPanel(window: window) }
     @objc func showFleetPane() { selectChromePane(.firstMate) }
     @objc func showFilesPane() { selectChromePane(.files) }
-    @objc func showChangesPane() { selectChromePane(.changes) }
+    @objc func showSchedulesPane() { selectChromePane(.schedules) }
     @objc func toggleThemeFromMenu() { toggleThemeAppearance() }
     @objc func toggleCommandPaletteFromMenu() { toggleCommandPalette() }
     @objc func resetSplitRatioFromMenu() { resetSplitRatio() }
@@ -961,6 +961,13 @@ dashboard.stationManager = terminalCoordinator.stationManager
         dashboard.onRequestSelectChromePane = { [weak self] pane in
             self?.selectChromePane(pane)
         }
+        // Schedules speak First Mate's language, as the island does.
+        dashboard.schedulesVC.languageProvider = { [weak self] in
+            guard let self else { return .english }
+            return self.tabCoordinator.firstMate.language.map { IslandLanguage.fromCode($0) }
+                ?? self.configuredIslandLanguage
+        }
+        dashboard.schedulesVC.onTurnOnFirstMate = { [weak self] in self?.tabCoordinator.firstMate.turnOn() }
         // File / changelog overlays reuse the chrome terminal title (no second header).
         dashboard.onCenterOverlayTitleChange = { [weak self] title in
             guard let self else { return }
@@ -1472,7 +1479,7 @@ dashboard.stationManager = terminalCoordinator.stationManager
         refreshIdleWorktreePaths()
         updateChromeTitle()
         updatePrimaryCapsuleNotification()
-        // Panes load / auto-select land here — keep Files/Changes enablement in sync.
+        // Panes load / auto-select land here — keep Files enablement in sync.
         refreshChromeWorktreeContextEnabled()
         refreshRegionAvailability()
     }
@@ -2040,9 +2047,6 @@ extension MainWindowController: DashboardDelegate {
         selectChromePane(.files)
     }
 
-    func dashboardDidRequestShowChanges(worktreePath: String) {
-        selectChromePane(.changes)
-    }
 
 }
 

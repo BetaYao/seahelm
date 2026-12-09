@@ -16,7 +16,6 @@ protocol DashboardDelegate: AnyObject {
     func dashboardDidRequestCloseRepo(_ project: String)
     func dashboardDidChangeSelection(_ dashboard: DashboardViewController)
     func dashboardDidRequestBrowseFiles(worktreePath: String)
-    func dashboardDidRequestShowChanges(worktreePath: String)
 }
 
 // MARK: - PaneDisplayInfo
@@ -171,8 +170,6 @@ class DashboardViewController: NSViewController {
     private var leftColumnWidthExpanded: NSLayoutConstraint?
     private var leftColumnWidthCollapsed: NSLayoutConstraint?
     private var isLeftColumnCollapsed = false
-    /// Which of the panes the left column currently shows.
-    private var currentLeftPane: LeftPane = .file
 
     /// Worktree paths idle > 8h — collapsed under the expander in the popover list.
     var idleWorktreePaths: Set<String> = []
@@ -200,8 +197,16 @@ class DashboardViewController: NSViewController {
     let terminalHostView = NSView()
     private var leftColumnContainer: NSView { navigatorHostView }
     private(set) lazy var sidePanelVC: WorktreeSidePanelViewController = {
-        let vc = WorktreeSidePanelViewController(worktreePath: nil, initialTab: .files)
+        let vc = WorktreeSidePanelViewController(worktreePath: nil)
         vc.delegate = self
+        return vc
+    }()
+    /// The Schedules panel: global, so it never follows the selection.
+    private(set) lazy var schedulesVC: SchedulesPanelViewController = {
+        let vc = SchedulesPanelViewController()
+        vc.onClose = { [weak self] in self?.onRequestSelectChromePane?(.firstMate) }
+        vc.onOpenRun = { [weak self] path, sessionKey in self?.openScheduledRun(worktreePath: path, sessionKey: sessionKey) }
+        vc.onOpenReport = { [weak self] path in self?.openScheduleReport(path) }
         return vc
     }()
 
@@ -345,7 +350,7 @@ class DashboardViewController: NSViewController {
     }()
     private var firstMateSideOpen = false
     /// Which content the left side column currently shows (.none = collapsed).
-    private enum SidePane { case none, firstMate, files, changes }
+    private enum SidePane { case none, firstMate, files, schedules }
     private var currentSide: SidePane = .none
     /// The row the user has explicitly clicked in the overview. Empty until the
     /// first click, so nothing is pre-selected (no stale default highlight).
@@ -384,7 +389,7 @@ class DashboardViewController: NSViewController {
         leftRightContainer.isHidden = false
 
         // Fleet overview (spread First Mate). Full-bleed in .overview mode; in a
-        // worktree it docks into the left column (same region as files/changes,
+        // worktree it docks into the left column (same region as Files and Schedules,
         // pushing the terminal right — not a floating overlay).
         overviewView.onSelectWorktree = { [weak self] path in
             self?.handleWorktreeRowClick(path: path)
@@ -647,6 +652,7 @@ class DashboardViewController: NSViewController {
 
         if collapsed {
             if firstMateSideOpen { flushPendingPreview() }
+            schedulesVC.setOnScreen(false)
             lastCommittedWorktreePath = agents.first(where: { $0.id == selectedWorktreeId })?.worktreePath
                 ?? lastCommittedWorktreePath
             DispatchQueue.main.asyncAfter(deadline: .now() + settleDelay) { [weak self] in
@@ -656,11 +662,11 @@ class DashboardViewController: NSViewController {
         } else {
             switch activePane {
             case .files:
-                openFilesColumn(.files)
+                openFilesColumn()
                 currentSide = .files
-            case .changes:
-                openFilesColumn(.changes)
-                currentSide = .changes
+            case .schedules:
+                openSchedulesColumn()
+                currentSide = .schedules
             case .firstMate, .none:
                 openFirstMateColumn()
                 currentSide = .firstMate
@@ -689,7 +695,7 @@ class DashboardViewController: NSViewController {
             switch currentSide {
             case .firstMate: pane = .firstMate
             case .files:     pane = .files
-            case .changes:   pane = .changes
+            case .schedules: pane = .schedules
             case .none:      pane = nil
             }
         }
@@ -697,7 +703,7 @@ class DashboardViewController: NSViewController {
     }
 
     /// Dock the overview into the left column (worktree First Mate) so expanding
-    /// it pushes the terminal right — consistent with files/changes.
+    /// it pushes the terminal right — consistent with Files and Schedules.
     private func mountOverviewInColumn() {
         overviewView.removeFromSuperview()
         overviewView.translatesAutoresizingMaskIntoConstraints = false
@@ -721,20 +727,53 @@ class DashboardViewController: NSViewController {
 
     private func openFirstMateColumn() {
         firstMateSideOpen = true
-        sidePanelVC.view.isHidden = true          // First Mate replaces file/change content
+        sidePanelVC.view.isHidden = true          // First Mate replaces the Files content
+        hideSchedules()
         mountOverviewInColumn()
         overviewView.isHidden = false
         overviewView.selectedId = overviewSelectedId
         overviewView.update(agents)
     }
 
-    private func openFilesColumn(_ tab: SidePanelTab) {
+    private func openFilesColumn() {
         closeFirstMateSide()                      // undock First Mate if it was showing
-        sidePanelVC.selectTab(tab)
+        hideSchedules()
         sidePanelVC.view.isHidden = false
     }
 
-    /// Undock First Mate: restore the file/change side panel in the column.
+    private func openSchedulesColumn() {
+        closeFirstMateSide()
+        sidePanelVC.view.isHidden = true
+        schedulesVC.view.isHidden = false
+        schedulesVC.setOnScreen(true)
+    }
+
+    private func hideSchedules() {
+        schedulesVC.view.isHidden = true
+        schedulesVC.setOnScreen(false)
+    }
+
+    /// A scheduled project task's run: its worktree, on its pane when that
+    /// is still there. A worktree the fleet does not list is left alone.
+    func openScheduledRun(worktreePath: String, sessionKey: String?) {
+        if let sessionKey, let station = StationRegistry.shared.station(forSessionName: sessionKey) {
+            handlePaneRowClick(path: worktreePath, stationId: station.id)
+        } else {
+            enterWorktree(byWorktreePath: worktreePath)
+        }
+    }
+
+    /// A research report opens in the selected worktree's Browser; with no
+    /// worktree to host one, in the system's app for it.
+    private func openScheduleReport(_ path: String) {
+        if agents.contains(where: { $0.id == selectedWorktreeId }) {
+            openFile(path: path)
+        } else {
+            NSWorkspace.shared.open(URL(fileURLWithPath: path))
+        }
+    }
+
+    /// Undock First Mate: restore the Files panel in the column.
     private func closeFirstMateSide() {
         guard firstMateSideOpen else { return }
         firstMateSideOpen = false
@@ -748,7 +787,7 @@ class DashboardViewController: NSViewController {
 
     /// Force the initial expanded First Mate state at launch when chrome has not
     /// already restored a pane. Does not override a collapsed sidebar or a
-    /// restored files/changes selection.
+    /// restored Files or Schedules selection.
     func activateInitialSplit() {
         if viewMode == .split, currentSide == .none || currentSide == .firstMate {
             openFirstMateColumn()
@@ -813,12 +852,6 @@ class DashboardViewController: NSViewController {
     func toggleLeftColumnCollapse() -> Bool {
         onRequestToggleChromeCollapse?()
         return isLeftColumnCollapsed
-    }
-
-    /// Switch the left column's active pane via chrome `selectPane`.
-    func selectLeftPane(_ pane: LeftPane) {
-        currentLeftPane = pane
-        onRequestSelectChromePane?(pane == .change ? .changes : .files)
     }
 
     /// Expand via chrome SSOT if currently collapsed.
@@ -891,6 +924,10 @@ class DashboardViewController: NSViewController {
         addChild(sidePanelVC)
         sidePanelVC.view.translatesAutoresizingMaskIntoConstraints = false
         navigatorHostView.addSubview(sidePanelVC.view)
+        addChild(schedulesVC)
+        schedulesVC.view.translatesAutoresizingMaskIntoConstraints = false
+        schedulesVC.view.isHidden = true
+        navigatorHostView.addSubview(schedulesVC.view)
 
         // --- Terminal host: focus panel fills the chrome terminal slot ---
         terminalHostView.translatesAutoresizingMaskIntoConstraints = false
@@ -920,15 +957,16 @@ class DashboardViewController: NSViewController {
             sidePanelVC.view.leadingAnchor.constraint(equalTo: navigatorHostView.leadingAnchor),
             sidePanelVC.view.trailingAnchor.constraint(equalTo: navigatorHostView.trailingAnchor),
             sidePanelVC.view.bottomAnchor.constraint(equalTo: navigatorHostView.bottomAnchor),
+            schedulesVC.view.topAnchor.constraint(equalTo: navigatorHostView.topAnchor),
+            schedulesVC.view.leadingAnchor.constraint(equalTo: navigatorHostView.leadingAnchor),
+            schedulesVC.view.trailingAnchor.constraint(equalTo: navigatorHostView.trailingAnchor),
+            schedulesVC.view.bottomAnchor.constraint(equalTo: navigatorHostView.bottomAnchor),
 
             leftRightFocusPanel.topAnchor.constraint(equalTo: terminalHostView.topAnchor),
             leftRightFocusPanel.leadingAnchor.constraint(equalTo: terminalHostView.leadingAnchor),
             leftRightFocusPanel.bottomAnchor.constraint(equalTo: terminalHostView.bottomAnchor),
             leftRightFocusPanel.trailingAnchor.constraint(equalTo: terminalHostView.trailingAnchor),
         ])
-
-        currentLeftPane = .file
-        sidePanelVC.selectTab(.files)
     }
 
     // MARK: - Split container embedding
@@ -1773,9 +1811,4 @@ extension DashboardViewController: WorktreeSidePanelDelegate {
         openInBrowser(.file(path: path))
     }
 
-    func sidePanel(_ vc: WorktreeSidePanelViewController, didSelectChange path: String) {
-        let worktreePath = agents.first(where: { $0.id == selectedWorktreeId })?.worktreePath ?? ""
-        openInBrowser(.change(worktreePath: worktreePath, path: path))
-        dismissCompactDrawerIfNeeded()
-    }
 }

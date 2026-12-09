@@ -86,9 +86,28 @@ impl Cli {
             "schedule" => {
                 let sub = first(a).unwrap_or("list");
                 let rest = a.get(1..).unwrap_or_default();
-                let method = match sub { "add" => "schedule.add", "list" => "schedule.list", "remove" => "schedule.remove", "run-now" => "schedule.run_now", _ => die("usage: seahelm schedule add|list|remove|run-now", 2) };
+                const USAGE: &str = "usage: seahelm schedule add <name> (--cron EXPR | --at \"YYYY-MM-DD HH:MM\") --brief TEXT [--repo PATH [--agent ID]] [--max-minutes N] [--pause-above-usage PCT] [--disabled] | list | enable <name> | disable <name> | remove <name> | run-now <name>\n  --repo makes it a project task: a new worktree of that project, the agent on the brief. Added by an agent, a schedule waits, disabled, until the user enables it.";
+                let method = match sub {
+                    "add" => "schedule.add",
+                    "list" => "schedule.list",
+                    "enable" | "disable" => "schedule.set_enabled",
+                    "remove" => "schedule.remove",
+                    "run-now" => "schedule.run_now",
+                    _ => die(USAGE, 2),
+                };
                 let params = if sub == "add" {
-                    json!({"name": rest.first(), "cron": opt(rest, "--cron"), "brief": opt(rest, "--brief"), "enabled": !has(rest, "--disabled"), "budget": {"max_minutes": opt(rest, "--max-minutes").and_then(|v| v.parse::<u32>().ok()).unwrap_or(30), "pause_above_usage": opt(rest, "--pause-above-usage").and_then(|v| v.parse::<f64>().ok()).unwrap_or(80.0)}})
+                    let mut p = json!({"name": rest.first(), "brief": opt(rest, "--brief"), "enabled": !has(rest, "--disabled"), "budget": {"max_minutes": opt(rest, "--max-minutes").and_then(|v| v.parse::<u32>().ok()).unwrap_or(30), "pause_above_usage": opt(rest, "--pause-above-usage").and_then(|v| v.parse::<f64>().ok()).unwrap_or(80.0)}});
+                    // Absent keys stay absent: the core reads null as a bad value.
+                    for (key, value) in [("cron", opt(rest, "--cron")), ("at", opt(rest, "--at")), ("agent", opt(rest, "--agent"))] {
+                        if let Some(v) = value { p[key] = json!(v); }
+                    }
+                    if let Some(repo) = opt(rest, "--repo") {
+                        p["repo"] = json!(absolute(&repo));
+                        p["kind"] = json!("project");
+                    }
+                    p
+                } else if sub == "enable" || sub == "disable" {
+                    json!({"name": rest.first(), "enabled": sub == "enable"})
                 } else { json!({"name": rest.first()}) };
                 pretty(&self.call(method, params, 180.0, &[]));
             }
@@ -672,7 +691,7 @@ fn route(method: &str) -> &'static [Side] {
         }
         "worktree.create" | "worktree.delete" | "pane.close" => &[Side::App, Side::Core],
         // First Mate's habits live in the core alone.
-        "task-source.add" | "task-source.list" | "task-source.remove" | "task-source.test" | "schedule.add" | "schedule.list" | "schedule.remove" | "schedule.run_now" | "habits.list" | "habits.inventory" | "habits.propose" => &[Side::Core],
+        "task-source.add" | "task-source.list" | "task-source.remove" | "task-source.test" | "schedule.add" | "schedule.list" | "schedule.set_enabled" | "schedule.update" | "schedule.remove" | "schedule.run_now" | "habits.list" | "habits.inventory" | "habits.propose" => &[Side::Core],
         "memory.note" | "memory.show" | "memory.undo" | "memory.confirm" => &[Side::Core],
         "pane.rename" => &[Side::Core],
         // Page cards are the core's cards.
@@ -1000,7 +1019,7 @@ mod tests {
         assert_eq!(route("habits.inventory"), [Side::Core]);
         for method in ["memory.note", "memory.show", "memory.undo", "memory.confirm"] { assert_eq!(route(method), [Side::Core]); }
 
-        for method in ["schedule.add", "schedule.list", "schedule.remove", "schedule.run_now"] { assert_eq!(route(method), [Side::Core]); }
+        for method in ["schedule.add", "schedule.list", "schedule.set_enabled", "schedule.update", "schedule.remove", "schedule.run_now"] { assert_eq!(route(method), [Side::Core]); }
         // Only the side drawing the panes can do these.
         for m in ["pane.split", "pane.focus", "pane.zoom", "pane.move", "pane.fork", "pane.exec", "layout.apply"] {
             assert_eq!(route(m), [Side::App], "{m}");
