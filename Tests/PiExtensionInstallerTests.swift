@@ -71,6 +71,27 @@ final class PiExtensionInstallerTests: XCTestCase {
         XCTAssertTrue(js.contains("(e, ctx) =>"))
     }
 
+    /// The app's socket answers no `hook` method any more: hooks go to the core,
+    /// and the stop carries the reply so its suggestion line becomes buttons.
+    func testSendsHooksToTheCoreWithTheFinalReply() {
+        let js = PiExtensionInstaller.extensionContents()
+        XCTAssertTrue(js.contains("process.env.SEAHELM_CORE_SOCKET"))
+        XCTAssertTrue(js.contains("/.config/seahelm/core.sock"))
+        XCTAssertFalse(js.contains("seahelm.sock"))
+        XCTAssertTrue(js.contains("pi.on(\"message_end\""))
+        XCTAssertTrue(js.contains("data.last_assistant_message = lastReply"))
+    }
+
+    /// `seahelm-core install-hooks` writes the core's copy to the same file; two
+    /// different texts would overwrite each other on every launch.
+    func testMatchesTheCoresExtension() throws {
+        let asset = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("seahelmd/crates/core-hooks/src/install/assets/pi-extension.js")
+        XCTAssertEqual(PiExtensionInstaller.extensionContents() + "\n",
+                       try String(contentsOf: asset, encoding: .utf8))
+    }
+
     func testLeavesForeignExtensionFileAlone() throws {
         let dir = try makeTempDir()
         let ext = PiExtensionInstaller.extensionFileURL(agentDir: dir)

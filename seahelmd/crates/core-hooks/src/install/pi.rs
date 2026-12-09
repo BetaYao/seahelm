@@ -165,10 +165,18 @@ mod tests {
     }
 
     #[test]
+    fn the_extension_reports_to_the_core_with_the_final_reply() {
+        let js = extension_contents(Platform::Unix);
+        assert!(js.contains("process.env.SEAHELM_CORE_SOCKET || `${HOME}/.config/seahelm/core.sock`"));
+        assert!(!js.contains("seahelm.sock"));
+        assert!(js.contains("data.last_assistant_message = lastReply"));
+    }
+
+    #[test]
     fn the_windows_extension_dials_the_named_pipe() {
         let js = extension_contents(Platform::Windows);
         assert!(js.contains(MARKER));
-        assert!(js.contains(r"`\\\\.\\pipe\\seahelm-${process.env.USERNAME"));
+        assert!(js.contains(r"`\\\\.\\pipe\\seahelm-core-${process.env.USERNAME"));
         assert!(!js.contains("seahelm.sock"));
     }
 }

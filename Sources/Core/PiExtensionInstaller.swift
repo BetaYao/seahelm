@@ -1,8 +1,11 @@
 import Foundation
 
-/// Installs a Pi extension that reports agent lifecycle to seahelm's control
+/// Installs a Pi extension that reports agent lifecycle to seahelm-core's
 /// socket, so a Pi pane shows precise running/idle status instead of relying on
-/// screen-scan heuristics alone. (Waiting-for-project-trust stays a scan concern
+/// screen-scan heuristics alone, and its replies' suggestion lines become
+/// buttons. It must stay byte-for-byte the core's
+/// `seahelmd/crates/core-hooks/src/install/assets/pi-extension.js`, which
+/// `seahelm-core install-hooks` writes to the same file. (Waiting-for-project-trust stays a scan concern
 /// — Pi's `project_trust` handler must *return* a decision, so subscribing to it
 /// would hijack the user's trust choice.)
 ///
@@ -23,15 +26,17 @@ enum PiExtensionInstaller {
 
     static func extensionContents() -> String {
         return """
-        \(versionMarker) v2 — managed by seahelm. Do not edit; it is overwritten on launch.
+        \(versionMarker) v3 — managed by seahelm. Do not edit; it is overwritten on launch.
         //
-        // Reports Pi agent lifecycle to seahelm's control socket so a Pi pane shows
-        // precise running/idle status. Fire-and-forget: it never blocks or fails the
-        // agent, and silently no-ops when not launched inside a seahelm pane.
+        // Reports Pi agent lifecycle to seahelm-core so a Pi pane shows precise
+        // running/idle status, and hands it each run's final reply, where a closing
+        // `::seahelm-suggest::` line becomes clickable buttons. Fire-and-forget: it
+        // never blocks or fails the agent, and silently no-ops when not launched
+        // inside a seahelm pane.
         import { createConnection } from "node:net"
 
         const HOME = process.env.HOME || ""
-        const SOCK = process.env.SEAHELM_SOCKET_PATH || `${HOME}/.config/seahelm/seahelm.sock`
+        const SOCK = process.env.SEAHELM_CORE_SOCKET || `${HOME}/.config/seahelm/core.sock`
         // SEAHELM_PANE_ID is seahelm's stable pane id; SEAHELMD_SESSION carries the same
         // value for panes created before that export existed.
         const PANE = process.env.SEAHELM_PANE_ID || process.env.SEAHELMD_SESSION || ""
@@ -53,6 +58,7 @@ enum PiExtensionInstaller {
           let line
           try {
             line = JSON.stringify({
+              jsonrpc: "2.0",
               id: "pi",
               method: "hook",
               params: {
@@ -76,16 +82,45 @@ enum PiExtensionInstaller {
           } catch {}
         }
 
+        // An assistant message's text parts joined (thinking and tool calls left
+        // out); "" for any other message.
+        function replyText(message) {
+          if (!message || message.role !== "assistant") return ""
+          const content = message.content
+          if (typeof content === "string") return content
+          if (!Array.isArray(content)) return ""
+          return content
+            .filter((part) => part && part.type === "text" && typeof part.text === "string")
+            .map((part) => part.text)
+            .join("")
+        }
+
         export default function seahelm(pi) {
+          // The run's last assistant text, sent with the stop as Claude Code's Stop
+          // sends `last_assistant_message`: the core reads the suggestion line there.
+          let lastReply = ""
           // The agent started working on the user's message → running.
-          pi.on("agent_start", (_e, ctx) => send("user_prompt", { message: "Working" }, ctx))
+          pi.on("agent_start", (_e, ctx) => {
+            lastReply = ""
+            send("user_prompt", { message: "Working" }, ctx)
+          })
+          pi.on("message_end", (e) => {
+            const text = replyText(e && e.message)
+            if (text.trim()) lastReply = text
+          })
           // Tool calls keep the pane running and add activity detail.
           pi.on("tool_execution_start", (e, ctx) =>
             send("tool_use_start", { tool_name: (e && e.toolName) || "tool", tool_input: e && e.args }, ctx))
           pi.on("tool_execution_end", (e, ctx) =>
             send((e && e.isError) ? "tool_use_failed" : "tool_use_end", { tool_name: (e && e.toolName) || "tool" }, ctx))
           // Fully settled — no retry, compaction, or queued continuation → idle.
-          pi.on("agent_settled", (_e, ctx) => send("agent_stop", {}, ctx))
+          // A run cut short with Escape offers nothing to click.
+          pi.on("agent_settled", (e, ctx) => {
+            const data = {}
+            if (lastReply && !(e && e.aborted)) data.last_assistant_message = lastReply
+            lastReply = ""
+            send("agent_stop", data, ctx)
+          })
         }
         """
     }
