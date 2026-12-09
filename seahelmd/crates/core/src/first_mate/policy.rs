@@ -29,6 +29,8 @@ pub fn classify(method: &str) -> Class {
         | "pane.wait_for_output" | "wait.output"
         | "usage.summary" | "cards.list" | "autopilot.state" | "message.snapshot" | "message.history"
         | "habits.list" | "memory.note" | "memory.show" | "schedule.list" | "research.summary" => Class::Open,
+        // First Mate's add only proposes: it waits, disabled, on the user's yes.
+        "schedule.add" => Class::Open,
         "pane.run" | "pane.send_text" | "pane.send_keys" => Class::Gated(Action::MessagePane),
         "worktree.create" => Class::Gated(Action::StartAgent),
         "worktree.delete" => Class::Gated(Action::DeleteWorktree),

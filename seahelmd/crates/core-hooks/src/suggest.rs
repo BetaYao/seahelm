@@ -111,7 +111,11 @@ a canvas: an `.excalidraw` file in the worktree, which the user sees and edits i
 array of Excalidraw element skeletons, e.g. `{\"type\":\"rectangle\",\"x\":0,\"y\":0,\"label\":{\"text\":\"API\"}}`, \
 arrows bound by `start`/`end` `{\"id\":…}`) adds below what is there, `--open` shows it; \
 `seahelm canvas text <file>` outlines what is on it and `seahelm canvas png <file>` draws it to a PNG you \
-can look at, for what the user drew.";
+can look at, for what the user drew.\n\n\
+When the user wants something done at a time or on a repeat, add a schedule: `seahelm schedule add <name> \
+--cron '<min hour dom mon dow>' --brief '<the whole instruction>' --repo <project path>` (`--at 'YYYY-MM-DD HH:MM'` \
+for once; leave out `--repo` for a research report). At its time an agent starts on the brief in a new worktree \
+of that project. It does not run until the user enables it on the card it raises; say so.";
 
 /// What a SessionStart hook prints so `source`'s agent reads [`GUIDANCE`]:
 /// each agent's own shape for added context. None for agents that take no

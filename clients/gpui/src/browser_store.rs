@@ -2,17 +2,16 @@
 //! `~/.config/seahelm/gpui-browser-tabs.json`: the macOS app's
 //! `browser-tabs.json` shape (`kind`, `path`, `worktree` per record), kept in
 //! a file of its own so the two clients, open together, never overwrite each
-//! other's tabs. This client only has file and change tabs; a record of any
-//! other kind (or one it cannot read) is skipped.
+//! other's tabs. This client only has file tabs; a record of any other kind
+//! (a macOS PR or web tab, a change tab from an older build, or one it cannot
+//! read) is skipped.
 
 use std::collections::HashMap;
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-/// A Browser item on disk. `path` is relative to `worktree`; a change also
-/// says which side of the base it is on (`stage`), since the same file can
-/// be changed both uncommitted and committed.
+/// A Browser item on disk. `path` is relative to `worktree`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Record {
     pub kind: String,
@@ -22,39 +21,21 @@ pub struct Record {
     pub worktree: String,
     #[serde(default)]
     pub path: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub stage: Option<String>,
 }
 
 impl Record {
     pub fn file(worktree: &str, path: &str) -> Self {
-        Self { kind: "file".into(), worktree: worktree.into(), path: path.into(), stage: None }
-    }
-
-    pub fn change(worktree: &str, path: &str, committed: bool) -> Self {
-        let stage = if committed { "committed" } else { "uncommitted" };
-        Self { kind: "change".into(), worktree: worktree.into(), path: path.into(), stage: Some(stage.into()) }
+        Self { kind: "file".into(), worktree: worktree.into(), path: path.into() }
     }
 
     /// A record this client can open.
     pub fn is_known(&self) -> bool {
-        match self.kind.as_str() {
-            "file" => !self.path.is_empty(),
-            "change" => !self.path.is_empty() && matches!(self.stage.as_deref(), Some("committed" | "uncommitted")),
-            _ => false,
-        }
-    }
-
-    pub fn committed(&self) -> bool {
-        self.stage.as_deref() == Some("committed")
+        self.kind == "file" && !self.path.is_empty()
     }
 
     /// What tells it apart among a worktree's tabs.
     pub fn key(&self) -> String {
-        match self.kind.as_str() {
-            "change" => format!("change:{}:{}", self.stage.as_deref().unwrap_or(""), self.path),
-            kind => format!("{kind}:{}", self.path),
-        }
+        format!("{}:{}", self.kind, self.path)
     }
 }
 
@@ -151,8 +132,8 @@ mod tests {
         let state = State {
             tabs: vec![
                 Record::file("/w", "a.rs"),
-                Record { kind: "web".into(), worktree: String::new(), path: String::new(), stage: None },
-                Record::change("/w", "b.rs", true),
+                Record { kind: "web".into(), worktree: String::new(), path: String::new() },
+                Record::file("/w", "b.rs"),
             ],
             active: Some(2),
             recent: vec![Record::file("/w", "a.rs")],
@@ -160,8 +141,8 @@ mod tests {
         let text = serde_json::to_string(&HashMap::from([("/w".to_string(), state)])).unwrap();
         let back = parse(&text, &|_| true);
         let s = &back["/w"];
-        assert_eq!(s.tabs, vec![Record::file("/w", "a.rs"), Record::change("/w", "b.rs", true)]);
-        assert_eq!(s.active, Some(1), "still on the change tab");
+        assert_eq!(s.tabs, vec![Record::file("/w", "a.rs"), Record::file("/w", "b.rs")]);
+        assert_eq!(s.active, Some(1), "still on the same tab");
         assert_eq!(s.recent.len(), 1);
     }
 
@@ -188,8 +169,10 @@ mod tests {
     }
 
     #[test]
-    fn keys_tell_the_two_sides_of_a_change_apart() {
-        assert_ne!(Record::change("/w", "a", true).key(), Record::change("/w", "a", false).key());
-        assert_ne!(Record::file("/w", "a").key(), Record::change("/w", "a", false).key());
+    fn a_change_tab_from_an_older_build_is_skipped() {
+        let text = r#"{"/w": {"tabs": [{"kind": "change", "worktree": "/w", "path": "a.rs", "stage": "committed"}, {"kind": "file", "worktree": "/w", "path": "b.rs"}], "active": 1, "recent": []}}"#;
+        let back = parse(text, &|_| true);
+        assert_eq!(back["/w"].tabs, vec![Record::file("/w", "b.rs")]);
+        assert_eq!(back["/w"].active, Some(0));
     }
 }

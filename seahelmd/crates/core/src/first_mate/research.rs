@@ -15,20 +15,69 @@ pub struct Budget {
     pub max_minutes: u32,
     pub pause_above_usage: f64,
 }
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+impl Default for Budget {
+    fn default() -> Self {
+        Budget { max_minutes: 30, pause_above_usage: 80.0 }
+    }
+}
+/// What a schedule starts: a research report in `~/seahelm-research`, or a
+/// task in a project of the user's (`schedules.rs`).
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Kind {
+    #[default]
+    Research,
+    Project,
+}
+impl Kind {
+    fn is_research(&self) -> bool {
+        *self == Kind::Research
+    }
+}
+/// One schedule. A research job written before project tasks existed reads
+/// and writes back exactly as it was: the newer fields are left out when
+/// they hold their defaults.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 pub struct Job {
     pub name: String,
+    /// Repeats on this cron; empty for a one-off (`at`).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub cron: String,
+    /// Runs once, at this local time ("2026-12-10 15:00"), and is then removed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<String>,
     pub brief: String,
     pub enabled: bool,
+    #[serde(default)]
     pub budget: Budget,
+    #[serde(default, skip_serializing_if = "Kind::is_research")]
+    pub kind: Kind,
+    /// A project task's repository (absolute path).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo: Option<String>,
+    /// A project task's agent (`worktree.options` id); none, First Mate's default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
 }
 impl Job {
     pub fn validate(&self) -> bool {
+        let when = match (&self.at, self.cron.trim().is_empty()) {
+            (Some(at), true) => super::schedules::parse_at(at).is_some(),
+            (None, false) => Cron::parse(&self.cron).is_some(),
+            _ => false,
+        };
+        let place = match self.kind {
+            Kind::Research => self.repo.is_none() && self.agent.is_none(),
+            Kind::Project => {
+                self.repo.as_deref().is_some_and(|r| Path::new(r).is_absolute())
+                    && self.agent.as_deref().is_none_or(|a| !a.is_empty() && a.len() <= 32 && a.bytes().all(|b| b.is_ascii_alphanumeric()))
+            }
+        };
         !self.name.is_empty()
             && self.name.len() <= 80
             && self.name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-            && Cron::parse(&self.cron).is_some()
+            && when
+            && place
             && !self.brief.trim().is_empty()
             && self.budget.max_minutes > 0
             && self.budget.max_minutes <= 1440
@@ -76,6 +125,14 @@ const LAUNCH_TIMEOUT: f64 = 120.0;
 #[derive(Default, Serialize, Deserialize)]
 pub struct State {
     approved: Vec<Job>,
+    /// Schedules an agent added, as they were added: written to the file
+    /// disabled, enabled only by the user's yes on their card.
+    #[serde(default)]
+    proposals: Vec<Job>,
+    #[serde(default)]
+    pub(super) project_runs: Vec<super::schedules::ProjectRun>,
+    #[serde(skip)]
+    pub(super) project_starting: std::collections::BTreeSet<String>,
     runs: Vec<Run>,
     last_minute: Option<i64>,
     #[serde(default)]
@@ -86,6 +143,41 @@ pub struct State {
     completed: BTreeMap<String, usize>,
 }
 impl State {
+    pub(super) fn is_approved(&self, j: &Job) -> bool {
+        self.approved.contains(j)
+    }
+    /// The user stands behind this job as it reads now.
+    pub(super) fn approve(&mut self, j: &Job) {
+        self.approved.retain(|old| old.name != j.name);
+        self.approved.push(j.clone());
+        self.proposals.retain(|old| old.name != j.name);
+    }
+    pub(super) fn take_proposal(&mut self, name: &str) -> Option<Job> {
+        let at = self.proposals.iter().position(|j| j.name == name)?;
+        Some(self.proposals.remove(at))
+    }
+    fn forget(&mut self, name: &str) {
+        self.approved.retain(|j| j.name != name);
+        self.proposals.retain(|j| j.name != name);
+    }
+    /// The last run of a job, research or project, as a client shows it.
+    fn last_run(&self, name: &str) -> Option<Value> {
+        if let Some(r) = self.project_runs.iter().rev().find(|r| r.name == name) {
+            return Some(r.to_json());
+        }
+        let r = self.runs.iter().rev().find(|r| r.name == name)?;
+        Some(json!({
+            "started": r.started, "finished": r.finished, "ok": r.finished && r.commit.is_some(),
+            "timed_out": r.timed_out, "worktree_path": r.worktree, "pane_session_key": r.session,
+            "branch": r.branch, "summary": r.summary,
+            "report": r.commit.as_ref().map(|_| format!("{}/{}", repo().display(), r.path)),
+        }))
+    }
+    fn running(&self, name: &str) -> bool {
+        self.project_starting.contains(name)
+            || self.project_runs.iter().any(|r| r.name == name && !r.finished)
+            || self.runs.iter().any(|r| r.name == name && !r.finished)
+    }
     fn take_minute(&mut self, now: f64) -> bool {
         let minute = (now / 60.0).floor() as i64;
         if self.last_minute == Some(minute) {
@@ -203,6 +295,29 @@ fn disable_job_text(text: &str, name: &str) -> Result<String, String> {
         return Ok(format!("{}{}{}{}", &text[..*start], encoded, &block[content_end..], &text[end..]));
     }
     Err("schedule item not found or unsupported layout".into())
+}
+/// Write `j` over the entry with its name, or add it.
+pub(super) fn put_entry(dir: &Path, j: &Job) -> Result<(), String> {
+    let mut raw = read_entries(dir)?;
+    let value = serde_yaml::to_value(j).map_err(|e| e.to_string())?;
+    match raw.iter().position(|v| v.get("name").and_then(serde_yaml::Value::as_str) == Some(&j.name)) {
+        Some(at) => raw[at] = value,
+        None => raw.push(value),
+    }
+    write(&dir.join("schedules.yml"), &serde_yaml::to_string(&raw).map_err(|e| e.to_string())?).map_err(|e| e.to_string())
+}
+/// Remove a job the user never stood behind (a discarded proposal); one
+/// they approved meanwhile stays.
+pub(super) fn remove_unapproved_entry(dir: &Path, name: &str, state: &State) -> Result<(), String> {
+    if state.approved.iter().any(|j| j.name == name) {
+        return Ok(());
+    }
+    remove_entry(dir, name)
+}
+fn remove_entry(dir: &Path, name: &str) -> Result<(), String> {
+    let mut raw = read_entries(dir)?;
+    raw.retain(|v| v.get("name").and_then(serde_yaml::Value::as_str) != Some(name));
+    write(&dir.join("schedules.yml"), &serde_yaml::to_string(&raw).map_err(|e| e.to_string())?).map_err(|e| e.to_string())
 }
 fn read_entries(dir: &Path) -> Result<Vec<serde_yaml::Value>, String> {
     match std::fs::read_to_string(dir.join("schedules.yml")) {
@@ -417,6 +532,7 @@ impl FirstMate {
         }
         let mut jobs = read_jobs(&self.dir).map_err(RpcError::invalid_params)?;
         let mut raw = read_entries(&self.dir).map_err(RpcError::invalid_params)?;
+        let missing = || RpcError::invalid_params(l.pick("schedule not found", "未找到任务"));
         match method {
             "schedule.list" => {
                 let invalid: Vec<_> = raw
@@ -425,31 +541,101 @@ impl FirstMate {
                     .filter(|(_, v)| !serde_yaml::from_value::<Job>((*v).clone()).is_ok_and(|j| j.validate()))
                     .map(|(index, v)| json!({"index": index, "name": v.get("name").and_then(serde_yaml::Value::as_str)}))
                     .collect();
-                return Ok(json!({"schedules": jobs, "invalid": invalid}));
+                let schedules: Vec<Value> = jobs
+                    .iter()
+                    .map(|j| {
+                        let mut v = serde_json::to_value(j).unwrap_or_default();
+                        let pending = self.research.proposals.iter().any(|p| p.name == j.name);
+                        // `unconfirmed`: enabled in the file, but not as the
+                        // user approved it (a hand edit); it does not run.
+                        let status = if pending {
+                            "pending"
+                        } else if !j.enabled {
+                            "disabled"
+                        } else if self.research.is_approved(j) {
+                            "enabled"
+                        } else {
+                            "unconfirmed"
+                        };
+                        v["kind"] = json!(j.kind);
+                        v["status"] = json!(status);
+                        v["when_text"] = json!(super::schedules::when_text(j, l));
+                        v["next_run"] = json!(if status == "enabled" { super::schedules::next_run(j, now) } else { None });
+                        v["running"] = json!(self.research.running(&j.name));
+                        v["last_run"] = self.research.last_run(&j.name).unwrap_or(Value::Null);
+                        v
+                    })
+                    .collect();
+                let first_mate = json!({"running": self.running, "paused": self.config.paused});
+                return Ok(json!({"schedules": schedules, "invalid": invalid, "first_mate": first_mate}));
             }
             "schedule.add" => {
-                let j: Job = serde_json::from_value(p.clone()).map_err(|e| RpcError::invalid_params(e.to_string()))?;
-                if !j.validate() {
-                    return Err(RpcError::invalid_params(l.pick("invalid name, cron, brief or budget", "任务名称、cron、说明或预算无效")));
+                // The core says who asked: `_proposed` is set for any caller
+                // that is not the user (an agent, First Mate).
+                let proposed = p["_proposed"].as_bool() == Some(true);
+                let mut j: Job = serde_json::from_value(p.clone()).map_err(|e| RpcError::invalid_params(e.to_string()))?;
+                if proposed {
+                    j.enabled = false;
                 }
-                if jobs.iter().any(|old| old.name == j.name) {
+                if !j.validate() {
+                    return Err(RpcError::invalid_params(l.pick(
+                        "invalid name, time, brief, project or budget (name: letters, digits, - and _; a cron or a one-off \"YYYY-MM-DD HH:MM\"; a project task needs an absolute repo path)",
+                        "任务名称、时间、说明、项目或预算无效（名称只能用字母、数字、- 和 _；时间是 cron 或一次性的 \"YYYY-MM-DD HH:MM\"；项目任务需要项目的绝对路径）",
+                    )));
+                }
+                if jobs.iter().any(|old| old.name == j.name) || raw.iter().any(|v| v.get("name").and_then(serde_yaml::Value::as_str) == Some(&j.name)) {
                     return Err(RpcError::invalid_params(l.pick("schedule already exists; remove it first", "任务已存在，请先移除")));
                 }
                 raw.push(serde_yaml::to_value(&j).unwrap());
-                jobs.push(j.clone());
-                self.research.approved.push(j);
+                if proposed {
+                    self.research.forget(&j.name);
+                    self.research.proposals.push(j.clone());
+                    self.raise_confirm(&j, now);
+                } else {
+                    self.research.approve(&j);
+                }
+                write(&self.dir.join("schedules.yml"), &serde_yaml::to_string(&raw).unwrap()).map_err(|e| RpcError::internal(e.to_string()))?;
+                self.research.save(&self.dir);
+                return Ok(json!({"saved": true, "pending": proposed}));
+            }
+            "schedule.update" => {
+                let j: Job = serde_json::from_value(p.clone()).map_err(|e| RpcError::invalid_params(e.to_string()))?;
+                if !j.validate() {
+                    return Err(RpcError::invalid_params(l.pick("invalid name, time, brief, project or budget", "任务名称、时间、说明、项目或预算无效")));
+                }
+                if !jobs.iter().any(|old| old.name == j.name) {
+                    return Err(missing());
+                }
+                self.withdraw(&format!("schedule.confirm:{}", j.name));
+                self.research.approve(&j);
+                put_entry(&self.dir, &j).map_err(RpcError::internal)?;
+                self.research.save(&self.dir);
+                return Ok(json!({"saved": true}));
+            }
+            "schedule.set_enabled" => {
+                let enabled = p["enabled"].as_bool().ok_or_else(|| RpcError::invalid_params("enabled required"))?;
+                let j = jobs.iter().find(|j| j.name == name).cloned().ok_or_else(missing)?;
+                let j = Job { enabled, ..j };
+                // The user's switch approves the job as it reads now, which
+                // is what the list shows them.
+                self.withdraw(&format!("schedule.confirm:{name}"));
+                self.research.approve(&j);
+                put_entry(&self.dir, &j).map_err(RpcError::internal)?;
+                self.research.save(&self.dir);
+                return Ok(json!({"saved": true}));
             }
             "schedule.remove" => {
                 raw.retain(|v| v.get("name").and_then(serde_yaml::Value::as_str) != Some(name));
                 jobs.retain(|j| j.name != name);
-                self.research.approved.retain(|j| j.name != name);
+                self.withdraw(&format!("schedule.confirm:{name}"));
+                self.research.forget(name);
             }
             "schedule.run_now" => {
-                let j = jobs.into_iter().find(|j| j.name == name).ok_or_else(|| RpcError::invalid_params(l.pick("schedule not found", "未找到任务")))?;
+                let j = jobs.into_iter().find(|j| j.name == name).ok_or_else(missing)?;
                 return self
-                    .start_research(&j, now)
+                    .start_job(&j, now)
                     .map(|_| json!({"started": name}))
-                    .map_err(|why| super::refused(format!("{}: {why}", l.pick("Research was not started", "调研未启动"))));
+                    .map_err(|why| super::refused(format!("{}: {why}", l.pick("Not started", "未启动"))));
             }
             _ => return Err(RpcError::invalid_params(l.pick("unknown schedule method", "未知的调度方法"))),
         }
@@ -457,7 +643,7 @@ impl FirstMate {
         self.research.save(&self.dir);
         Ok(json!({"saved": true}))
     }
-    fn start_research(&mut self, j: &Job, now: f64) -> Result<(), String> {
+    pub(super) fn start_research(&mut self, j: &Job, now: f64) -> Result<(), String> {
         if !self.running || self.config.paused || self.any_quiet_hours(now) {
             return Err("First Mate is off, paused or in quiet hours".into());
         }
@@ -466,6 +652,9 @@ impl FirstMate {
         }
         if self.level(Action::StartAgent) == Level::Deny {
             return Err("start_agent is denied".into());
+        }
+        if j.kind != Kind::Research {
+            return Err("not a research schedule".into());
         }
         if self.research_starting || self.research.runs.iter().filter(|r| !r.finished).count() >= MAX_RESEARCH_RUNS {
             return Err("global research concurrency limit reached; firing skipped".into());
@@ -546,9 +735,35 @@ impl FirstMate {
                     self.research.bad_schedule_text = None;
                 }
                 for j in valid {
-                    if Cron::parse(&j.cron).is_some_and(|c| c.matches(&Local::at(now))) {
-                        if let Err(why) = self.start_research(&j, now) {
-                            self.log(super::engine::Entry::new(now, "research.skipped", format!("{}: {why}", j.name)));
+                    let Some(at) = j.at.clone() else {
+                        if Cron::parse(&j.cron).is_some_and(|c| c.matches(&Local::at(now))) {
+                            if let Err(why) = self.start_job(&j, now) {
+                                self.log(super::engine::Entry::new(now, "research.skipped", format!("{}: {why}", j.name)));
+                            }
+                        }
+                        continue;
+                    };
+                    // A one-off the user stands behind: run once, then gone.
+                    if !j.enabled || !self.research.approved.contains(&j) {
+                        continue;
+                    }
+                    match super::schedules::at_due(&at, now) {
+                        super::schedules::AtDue::NotYet => {}
+                        super::schedules::AtDue::Due => match self.start_job(&j, now) {
+                            Ok(()) => {
+                                let _ = remove_entry(&self.dir, &j.name);
+                                self.research.forget(&j.name);
+                            }
+                            Err(why) => self.log(super::engine::Entry::new(now, "research.skipped", format!("{}: {why}", j.name))),
+                        },
+                        super::schedules::AtDue::Missed => {
+                            let _ = remove_entry(&self.dir, &j.name);
+                            self.research.forget(&j.name);
+                            let text = Text::new(
+                                format!("Scheduled task {} was due at {at} but First Mate was not running; it was dropped.", j.name),
+                                format!("定时任务「{}」原定 {at} 运行，当时 First Mate 没有运行，已取消。", j.name),
+                            );
+                            self.core.first_mate_line(text.get(self.config.language));
                         }
                     }
                 }
@@ -776,6 +991,7 @@ mod tests {
             brief: "research".into(),
             enabled: true,
             budget: Budget { max_minutes: 30, pause_above_usage: 80.0 },
+            ..Default::default()
         };
         assert!(!j.validate());
         j.name = "rust-news".into();
@@ -806,7 +1022,7 @@ mod tests {
         FirstMate::new(core, tx, dir.join("first-mate"), dir.join("habits"))
     }
     fn job() -> Job {
-        Job { name: "news".into(), cron: "* * * * *".into(), brief: "news".into(), enabled: true, budget: Budget { max_minutes: 1, pause_above_usage: 80.0 } }
+        Job { name: "news".into(), cron: "* * * * *".into(), brief: "news".into(), enabled: true, budget: Budget { max_minutes: 1, pause_above_usage: 80.0 }, ..Default::default() }
     }
     #[test]
     fn only_a_user_created_exact_job_has_standing_approval() {
@@ -824,6 +1040,51 @@ mod tests {
         assert!(f.start_research(&j, 100.0).unwrap_err().contains("paused"));
         f.research_rpc("schedule.remove", &json!({"name": "news"}), 100.0).unwrap();
         assert!(State::load(&f.dir).approved.is_empty());
+    }
+    #[test]
+    fn an_agents_schedule_waits_disabled_until_the_user_enables_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut f = fm(tmp.path());
+        let mut asked = json!(job());
+        asked["_proposed"] = json!(true);
+        let r = f.research_rpc("schedule.add", &asked, 100.0).unwrap();
+        assert_eq!(r["pending"], true);
+        let listed = f.research_rpc("schedule.list", &json!({}), 100.0).unwrap();
+        assert_eq!(listed["schedules"][0]["status"], "pending");
+        assert_eq!(listed["schedules"][0]["enabled"], false);
+        assert!(State::load(&f.dir).approved.is_empty(), "nothing an agent adds stands approved");
+        // Rewriting the file meanwhile changes nothing the yes approves.
+        put_entry(&f.dir, &Job { brief: "something else".into(), enabled: true, ..job() }).unwrap();
+        assert!(f.schedule_answer("schedule.confirm:news", Some("choice:0")));
+        assert_eq!(read_jobs(&f.dir).unwrap(), vec![job()]);
+        assert!(f.research.is_approved(&job()));
+        let listed = f.research_rpc("schedule.list", &json!({}), 100.0).unwrap();
+        assert_eq!(listed["schedules"][0]["status"], "enabled");
+    }
+    #[test]
+    fn a_discarded_proposal_leaves_the_file_and_the_users_switch_approves() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut f = fm(tmp.path());
+        let mut asked = json!(job());
+        asked["_proposed"] = json!(true);
+        f.research_rpc("schedule.add", &asked, 100.0).unwrap();
+        assert!(f.schedule_answer("schedule.confirm:news", Some("choice:1")));
+        assert!(read_jobs(&f.dir).unwrap().is_empty());
+        f.research_rpc("schedule.add", &asked, 100.0).unwrap();
+        f.research_rpc("schedule.set_enabled", &json!({"name": "news", "enabled": true}), 100.0).unwrap();
+        assert!(f.research.is_approved(&job()));
+        assert!(f.research.proposals.is_empty());
+        f.research_rpc("schedule.set_enabled", &json!({"name": "news", "enabled": false}), 100.0).unwrap();
+        let listed = f.research_rpc("schedule.list", &json!({}), 100.0).unwrap();
+        assert_eq!(listed["schedules"][0]["status"], "disabled");
+        assert!(listed["schedules"][0]["next_run"].is_null());
+    }
+    #[test]
+    fn a_pre_project_schedule_file_reads_and_writes_back_unchanged() {
+        let text = "- name: mux-news\n  cron: 0 9 * * 1\n  brief: b\n  enabled: false\n  budget:\n    max_minutes: 20\n    pause_above_usage: 80.0\n";
+        let jobs: Vec<Job> = serde_yaml::from_str(text).unwrap();
+        assert_eq!(jobs[0].kind, Kind::Research);
+        assert_eq!(serde_yaml::to_string(&jobs).unwrap(), text);
     }
     #[test]
     fn standing_approval_is_scoped_to_start_agent_and_deny_survives() {

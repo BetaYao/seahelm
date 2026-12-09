@@ -23,7 +23,7 @@ keep-vt = { path = "../../seahelmd/crates/keep-vt" }
 seahelm-core-types = { path = "../../seahelmd/crates/core-types" }
 seahelmd = { path = "../../seahelmd/crates/seahelmd" }
 
-[target.'cfg(target_os = "macos")'.dependencies]
+[target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
 [profile.release]

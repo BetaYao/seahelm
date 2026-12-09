@@ -5,7 +5,7 @@ import Foundation
 /// multiplexer via the `seahelm` CLI. The first rule is the SEAHELM_ENV guard:
 /// an agent must not touch the CLI unless it is actually inside a seahelm pane.
 enum SeahelmSkillInstaller {
-    private static let versionMarker = "<!-- seahelm-skill v15 -->"
+    private static let versionMarker = "<!-- seahelm-skill v16 -->"
 
     static func skillContents() -> String {
         return """
@@ -90,6 +90,13 @@ enum SeahelmSkillInstaller {
                                                  # (text from stdin when none is given; a short text
                                                  # rides as the file's caption; only to the default
                                                  # chat or an allowed user, files up to 50 MB)
+        seahelm schedule add <name> (--cron 'M H DOM MON DOW' | --at 'YYYY-MM-DD HH:MM') --brief <text> \\
+                [--repo <project path> [--agent ID]] [--max-minutes N]
+                                                 # when the user wants something done at a time or on a repeat:
+                                                 # with --repo an agent starts on <text> in a new worktree of that
+                                                 # project; without, a research report. Name: letters, digits, - _.
+                                                 # It waits, disabled, until the user enables it on its card: say so.
+        seahelm schedule list                    # every schedule, its status, next and last run (JSON)
         seahelm card show <id> --file page.html [--title T] [--state JSON] [--option LABEL]...
                                                  # a page card: your self-contained HTML (no network) shown to the
                                                  # user above this pane's composer; `seahelm.act(name, data)` in it

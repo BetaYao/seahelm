@@ -1,13 +1,13 @@
-//! What the side panel shows of a worktree: its files, and what in it still
-//! has to go in a PR (the macOS app's Changes tab). Blocking; run off the UI
-//! thread.
+//! What the left column and the Browser read of a worktree: its files, a
+//! file's preview, and what in it still has to go in a PR (`changes`, which
+//! the delete prompt counts). Blocking; run off the UI thread.
 //!
-//! Changes, change diffs and file previews are seahelm-core's answers
-//! (`git.changes`, `git.diff`, `fs.read`, from `seahelm-core-git`), the same
-//! the macOS app shows: committed work measured from a merged PR's head when
-//! the core's PR poll knows one, else what merging HEAD into the base would
-//! change. When the core does not answer, this module reads git itself, the
-//! merge alone (`origin/main`, `origin/master`, `main`, `master`).
+//! Changes and file previews are seahelm-core's answers (`git.changes`,
+//! `fs.read`, from `seahelm-core-git`), the same the macOS app shows:
+//! committed work measured from a merged PR's head when the core's PR poll
+//! knows one, else what merging HEAD into the base would change. When the
+//! core does not answer, this module reads git itself, the merge alone
+//! (`origin/main`, `origin/master`, `main`, `master`).
 
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -27,10 +27,6 @@ fn git_raw(path: &str, args: &[&str]) -> Option<(i32, Vec<u8>)> {
 
 fn git(path: &str, args: &[&str]) -> Option<Vec<u8>> {
     git_raw(path, args).and_then(|(code, out)| (code == 0).then_some(out))
-}
-
-fn git_text(path: &str, args: &[&str]) -> Option<String> {
-    git(path, args).map(|b| String::from_utf8_lossy(&b).into_owned())
 }
 
 /// Every file git would show: tracked, and untracked but not ignored.
@@ -68,13 +64,8 @@ pub struct Change {
 pub struct Changes {
     /// The ref committed work is measured against (`origin/main`), if any.
     pub base: Option<String>,
-    /// The tree merging HEAD into the base would give: what committed diffs
-    /// are taken against.
-    pub merge_tree: Option<String>,
     /// The merged PR committed work is measured from (the core's answer).
     pub merged_pr: Option<u64>,
-    /// The core answered: a change's diff is asked of it too.
-    pub from_core: bool,
     pub files: Vec<Change>,
 }
 
@@ -135,7 +126,7 @@ pub fn changes_from_core(v: &serde_json::Value) -> Option<Changes> {
             })
         })
         .collect();
-    Some(Changes { base, merge_tree: None, merged_pr, from_core: true, files })
+    Some(Changes { base, merged_pr, files })
 }
 
 /// Uncommitted work, then committed work the base lacks, read here; a file
@@ -153,7 +144,6 @@ fn local_changes(path: &str) -> Changes {
         }
     }
     let base = if has_head { base_ref(path) } else { None };
-    let mut merge_tree = None;
     if let Some(base) = &base {
         if let Some((tree, conflicted)) = git_raw(path, &["merge-tree", "--write-tree", "-z", "--name-only", "--no-messages", base, "HEAD"])
             .and_then(|(code, out)| parse_merge_tree(&out, code))
@@ -166,10 +156,9 @@ fn local_changes(path: &str) -> Changes {
                 c.conflicted = conflicted.contains(&c.path);
                 files.push(c);
             }
-            merge_tree = Some(tree);
         }
     }
-    Changes { base, merge_tree, merged_pr: None, from_core: false, files }
+    Changes { base, merged_pr: None, files }
 }
 
 /// `git diff <revs>`, as changes: status from `--name-status`, line counts
@@ -267,20 +256,10 @@ fn line_count(b: &[u8]) -> u64 {
     if b.last().is_some_and(|c| *c != b'\n') { n + 1 } else { n }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum LineKind {
-    Context,
-    Added,
-    Removed,
-    /// `@@ … @@` and file headers.
-    Meta,
-}
-
-/// What the panel shows for a file or a change.
+/// What the Browser shows for a file.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Preview {
     Text(Vec<String>),
-    Diff(Vec<(LineKind, String)>),
     Note(String),
 }
 
@@ -324,87 +303,6 @@ fn text_preview(bytes: &[u8]) -> Preview {
         lines.push(format!("… (first {} lines shown)", lines.len()));
     }
     Preview::Text(lines)
-}
-
-/// A change's diff, for the Changes tab: the core's (`git.diff`) when it
-/// gave the list, else read here: uncommitted against HEAD (an untracked
-/// file as all added), committed from the base to the merge.
-pub fn preview_change(worktree: &str, c: &Change, changes: &Changes) -> Preview {
-    if changes.from_core {
-        let asked = crate::core_client::call_slow("git.diff", serde_json::json!({"worktree_path": worktree, "path": c.path}), CORE_GIT_TIMEOUT);
-        if let Ok(v) = asked {
-            let text: String = v.get("parts").and_then(serde_json::Value::as_array).into_iter().flatten().filter_map(|p| p.get("text").and_then(serde_json::Value::as_str)).collect();
-            return if text.contains("\n@@") || text.starts_with("@@") {
-                Preview::Diff(parse_diff(&text))
-            } else if text.trim().is_empty() {
-                Preview::Note("No longer changed here".into())
-            } else {
-                Preview::Note("No textual change".into())
-            };
-        }
-    }
-    let mut paths = vec![c.path.as_str()];
-    if let Some(old) = &c.old_path {
-        paths.push(old);
-    }
-    let out = match c.stage {
-        Stage::Uncommitted if c.status == '?' => {
-            return match preview_file(worktree, &c.path) {
-                Preview::Text(lines) => Preview::Diff(lines.into_iter().map(|l| (LineKind::Added, format!("+{l}"))).collect()),
-                other => other,
-            };
-        }
-        Stage::Uncommitted => {
-            let mut args = vec!["diff", "-M", "HEAD", "--"];
-            args.extend(&paths);
-            git_text(worktree, &args)
-        }
-        Stage::Committed => {
-            let (Some(base), Some(tree)) = (changes.base.as_deref(), changes.merge_tree.as_deref()) else {
-                return Preview::Note("No base to compare with".into());
-            };
-            let mut args = vec!["diff", "-M", base, tree, "--"];
-            args.extend(&paths);
-            git_text(worktree, &args)
-        }
-    };
-    match out {
-        Some(text) if text.trim().is_empty() => Preview::Note("No textual change".into()),
-        Some(text) => Preview::Diff(parse_diff(&text)),
-        None => Preview::Note("git could not show it".into()),
-    }
-}
-
-/// Unified diff text as lines with a kind; the `diff --git` / index /
-/// `---` / `+++` headers are left out, hunks kept.
-fn parse_diff(text: &str) -> Vec<(LineKind, String)> {
-    let mut out = Vec::new();
-    let mut in_hunk = false;
-    for line in text.lines().take(PREVIEW_LINES) {
-        if line.starts_with("diff --git") {
-            in_hunk = false;
-            continue;
-        }
-        if line.starts_with("@@") {
-            in_hunk = true;
-            out.push((LineKind::Meta, line.to_string()));
-            continue;
-        }
-        if !in_hunk {
-            if line.starts_with("Binary files") {
-                out.push((LineKind::Meta, line.to_string()));
-            }
-            continue;
-        }
-        let kind = match line.as_bytes().first() {
-            Some(b'+') => LineKind::Added,
-            Some(b'-') => LineKind::Removed,
-            Some(b'\\') => LineKind::Meta,
-            _ => LineKind::Context,
-        };
-        out.push((kind, expand_tabs(line)));
-    }
-    out
 }
 
 fn expand_tabs(line: &str) -> String {
@@ -491,7 +389,6 @@ mod tests {
         let c = changes_from_core(&v).unwrap();
         assert_eq!(c.base.as_deref(), Some("origin/main"));
         assert_eq!(c.merged_pr, Some(42));
-        assert!(c.from_core);
         assert_eq!(c.files[0], Change { path: "draft.txt".into(), old_path: None, status: '?', stage: Stage::Uncommitted, added: Some(3), removed: Some(0), conflicted: false });
         assert_eq!((c.files[1].stage, c.files[1].added), (Stage::Uncommitted, None), "a binary or unmeasured file has no counts");
         assert_eq!(c.files[2].old_path.as_deref(), Some("old.rs"));
@@ -533,21 +430,6 @@ mod tests {
         assert_eq!(tree, "def456");
         assert!(conflicted.contains("x.rs") && conflicted.contains("y.rs"));
         assert_eq!(parse_merge_tree(b"usage: ...", 129), None);
-    }
-
-    #[test]
-    fn diffs_keep_hunks_and_drop_headers() {
-        let d = parse_diff("diff --git a/x b/x\nindex 1..2 100644\n--- a/x\n+++ b/x\n@@ -1,2 +1,2 @@\n keep\n-old\n+new\n\\ No newline at end of file\n");
-        assert_eq!(
-            d,
-            vec![
-                (LineKind::Meta, "@@ -1,2 +1,2 @@".into()),
-                (LineKind::Context, " keep".into()),
-                (LineKind::Removed, "-old".into()),
-                (LineKind::Added, "+new".into()),
-                (LineKind::Meta, "\\ No newline at end of file".into()),
-            ]
-        );
     }
 
     #[test]
@@ -609,14 +491,6 @@ mod tests {
         assert_eq!(co, ["feature.txt"], "shared.txt is already in main");
         let feat = c.committed().next().unwrap();
         assert_eq!((feat.added, feat.removed), (Some(2), Some(0)));
-        match preview_change(d, feat, &c) {
-            Preview::Diff(lines) => assert!(lines.contains(&(LineKind::Added, "+b".into()))),
-            other => panic!("{other:?}"),
-        }
-        match preview_change(d, c.uncommitted().nth(1).unwrap(), &c) {
-            Preview::Diff(lines) => assert_eq!(lines, vec![(LineKind::Added, "+x".into())]),
-            other => panic!("{other:?}"),
-        }
         assert_eq!(files(d), ["base.txt", "feature.txt", "new.txt", "shared.txt"]);
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -20,6 +20,8 @@ const USAGE: &str = "usage: seahelm <command>
   pane wait <pane> [--status done|idle|running|waiting] [--timeout SECS]
   worktree create --repo <path> --task <text> [--agent claudeCode|codex]
   habit propose --json '<habit>'
+  schedule list
+  schedule add <name> (--cron <expr> | --at \"YYYY-MM-DD HH:MM\") --brief <text> [--repo <path> [--agent <id>]] [--max-minutes N]
   worktree delete <worktree-path> [--habit <id>]
   propose --json '<{\"summary\": …, \"options\": [{\"label\", \"action\", \"params\"}]}>'
   memory note <repo> <text…>
@@ -154,6 +156,23 @@ fn go(args: &[String]) -> Result<(), Fail> {
             let (named, _) = flags(&rest.iter().map(|s| s.to_string()).collect::<Vec<_>>());
             let habit: Value = serde_json::from_str(flag(&named, "json").ok_or(Fail::Usage)?).map_err(|e| Fail::Call(format!("--json: {e}")))?;
             print(&call("habits.propose", json!({"habit":habit}), short)?);
+            Ok(())
+        }
+        ["schedule", "list"] => { print(&call("schedule.list", json!({}), short)?); Ok(()) }
+        // What First Mate adds waits, disabled, on the user's yes (a card).
+        ["schedule", "add", name, rest @ ..] => {
+            let (named, _) = flags(&rest.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+            let minutes = flag(&named, "max-minutes").and_then(|m| m.parse::<u32>().ok()).unwrap_or(30);
+            let mut p = json!({"name": name, "brief": flag(&named, "brief").ok_or(Fail::Usage)?, "enabled": true,
+                "budget": {"max_minutes": minutes, "pause_above_usage": 80.0}});
+            for key in ["cron", "at", "agent"] {
+                if let Some(v) = flag(&named, key) { p[key] = json!(v); }
+            }
+            if let Some(repo) = flag(&named, "repo") {
+                p["repo"] = json!(repo);
+                p["kind"] = json!("project");
+            }
+            print(&call("schedule.add", p, short)?);
             Ok(())
         }
         ["propose", rest @ ..] => {

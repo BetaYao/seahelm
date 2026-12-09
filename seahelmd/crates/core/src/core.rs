@@ -844,7 +844,7 @@ impl Core {
             "task-source.add" | "task-source.list" | "task-source.remove" | "task-source.test" => first_mate::task_sources::rpc(method, &p),
             "memory.note" | "memory.show" | "memory.undo" | "memory.confirm" => first_mate::memory::rpc(&self, method, &p),
 
-            "schedule.add" | "schedule.list" | "schedule.remove" | "schedule.run_now" | "research.summary" => {
+            "schedule.add" | "schedule.list" | "schedule.update" | "schedule.set_enabled" | "schedule.remove" | "schedule.run_now" | "research.summary" => {
                 match self.first_mate.get() {
                     Some(fm) => fm.research(method, p),
                     None => Err(first_mate::refused("First Mate is not running")),
@@ -1852,7 +1852,16 @@ const CORE_PAYLOADS: [&str; 5] = ["habit.", "autopilot-", "proposal-", "task-sta
 impl Core {
     /// A socket call, after the peer check for the guarded methods. The
     /// verdict is only worked out for those (it reads the process table).
-    fn call_checked(self: Arc<Self>, method: &str, params: Value, pid: Option<u32>, verdict: impl FnOnce() -> crate::peer::Verdict) -> Reply {
+    fn call_checked(self: Arc<Self>, method: &str, mut params: Value, pid: Option<u32>, verdict: impl FnOnce() -> crate::peer::Verdict) -> Reply {
+        // Anyone may add a schedule; only the user's runs as added. What an
+        // agent (or First Mate) adds waits, disabled, on the user's yes.
+        if method == "schedule.add" {
+            let user = self.speaks_for_user(&verdict());
+            if let Some(o) = params.as_object_mut() {
+                o.insert("_proposed".into(), json!(!user));
+            }
+            return self.call_inner(method, params);
+        }
         if crate::peer::guarded_call(method, &params) {
             let verdict = verdict();
             let mate_note = crate::peer::first_mate_memory(method, pid);
@@ -1864,6 +1873,17 @@ impl Core {
             self.presence_signal(now(), Some(channel));
         }
         self.call_inner(method, params)
+    }
+
+    /// Whether `admit` would let this caller speak as the user, asked
+    /// without refusing or auditing anything.
+    fn speaks_for_user(&self, verdict: &crate::peer::Verdict) -> bool {
+        use crate::peer::Verdict;
+        match verdict {
+            Verdict::Client { .. } | Verdict::Outside => true,
+            Verdict::OwnShell { pane } => !self.typed_into_recently(pane),
+            Verdict::InPane(_) | Verdict::Unknown(_) => false,
+        }
     }
 
     fn admit(&self, verdict: &crate::peer::Verdict, pid: Option<u32>, method: &str, p: &Value) -> std::result::Result<(), RpcError> {
@@ -3099,11 +3119,11 @@ mod peer_gate_tests {
         assert!(value(core.clone().call_checked("cards.dismiss", json!({"id": id}), Some(1), own)).is_ok());
         // Right after an agent typed into that pane: refused, with why.
         core.presence.lock().unwrap().typed_into("seahelm-task-x", "seahelm schedule add …", now());
-        let e = value(core.clone().call_checked("schedule.add", json!({"name": "x"}), Some(1), own)).unwrap_err();
+        let e = value(core.clone().call_checked("schedule.remove", json!({"name": "x"}), Some(1), own)).unwrap_err();
         assert_eq!(e.code, rpc::FORBIDDEN);
         assert!(e.message.contains("typed into pane seahelm-task-x"), "{}", e.message);
         // A refused schedule call no longer talks about answering cards.
-        let e = value(core.clone().call_checked("schedule.add", json!({"name": "x"}), Some(1), agent)).unwrap_err();
+        let e = value(core.clone().call_checked("schedule.remove", json!({"name": "x"}), Some(1), agent)).unwrap_err();
         assert!(e.message.contains("manages schedules") && !e.message.contains("answers cards"), "{}", e.message);
     }
 

@@ -1,6 +1,6 @@
 import AppKit
 
-/// Shared Theme · First Mate · Files · Changes icon strip used by both chrome headers.
+/// Shared Theme · First Mate · Files · Schedules icon strip used by both chrome headers.
 final class ChromeIconClusterView: NSView {
     weak var delegate: ChromeHeaderDelegate?
 
@@ -8,7 +8,7 @@ final class ChromeIconClusterView: NSView {
     private let themeButton = ChromeIconButton()
     private let firstMateButton = ChromeIconButton()
     private let filesButton = ChromeIconButton()
-    private let changesButton = ChromeIconButton()
+    private let schedulesButton = ChromeIconButton()
 
     private var activePane: ChromeLeftPane?
     private var worktreeContextEnabled = true
@@ -32,7 +32,8 @@ final class ChromeIconClusterView: NSView {
         applyActiveTint()
     }
 
-    /// When false, Files/Changes are dimmed and disabled; First Mate stays enabled.
+    /// When false, Files is dimmed and disabled; First Mate and Schedules (not
+    /// tied to a worktree) stay enabled.
     func setWorktreeContextEnabled(_ enabled: Bool) {
         worktreeContextEnabled = enabled
         applyWorktreeContext()
@@ -58,11 +59,12 @@ final class ChromeIconClusterView: NSView {
         configure(filesButton, symbol: "folder",
                   identifier: "chrome.icon.files", label: "Files",
                   action: #selector(filesClicked))
-        configure(changesButton, symbol: "plusminus",
-                  identifier: "chrome.icon.changes", label: "Changes",
-                  action: #selector(changesClicked))
+        configure(schedulesButton, symbol: "clock",
+                  identifier: "chrome.icon.schedules", label: "Schedules",
+                  action: #selector(schedulesClicked))
+        schedulesButton.toolTip = "Schedules"
 
-        [themeButton, firstMateButton, filesButton, changesButton].forEach {
+        [themeButton, firstMateButton, filesButton, schedulesButton].forEach {
             stack.addArrangedSubview($0)
         }
 
@@ -103,20 +105,18 @@ final class ChromeIconClusterView: NSView {
     private func applyActiveTint() {
         firstMateButton.contentTintColor = activePane == .firstMate ? Theme.accent : Self.idleTint
         filesButton.contentTintColor = activePane == .files ? Theme.accent : Self.idleTint
-        changesButton.contentTintColor = activePane == .changes ? Theme.accent : Self.idleTint
+        schedulesButton.contentTintColor = activePane == .schedules ? Theme.accent : Self.idleTint
         // Theme is never a pane; keep idle tint.
         themeButton.contentTintColor = Self.idleTint
     }
 
     private func applyWorktreeContext() {
-        for button in [filesButton, changesButton] {
-            button.isEnabled = worktreeContextEnabled
-            button.alphaValue = worktreeContextEnabled ? 1 : 0.3
+        filesButton.isEnabled = worktreeContextEnabled
+        filesButton.alphaValue = worktreeContextEnabled ? 1 : 0.3
+        for button in [firstMateButton, schedulesButton, themeButton] {
+            button.isEnabled = true
+            button.alphaValue = 1
         }
-        firstMateButton.isEnabled = true
-        firstMateButton.alphaValue = 1
-        themeButton.isEnabled = true
-        themeButton.alphaValue = 1
     }
 
     // MARK: - Actions
@@ -133,7 +133,7 @@ final class ChromeIconClusterView: NSView {
         delegate?.chromeDidSelectPane(.files)
     }
 
-    @objc private func changesClicked() {
-        delegate?.chromeDidSelectPane(.changes)
+    @objc private func schedulesClicked() {
+        delegate?.chromeDidSelectPane(.schedules)
     }
 }

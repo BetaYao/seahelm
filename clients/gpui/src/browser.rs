@@ -1,8 +1,8 @@
 //! The Browser column, right of the terminal, as the macOS app's: Fleet |
 //! Terminal | Browser, shown or hidden window-wide by the toggle at the
 //! window's top-right corner or ⇧⌘B (ctrl+alt+b elsewhere: ctrl+shift+b is
-//! the sidebar's there). Files and changes opened from the left column, or
-//! from a pane's Preview, open in the worktree's Browser as tabs, drawn in
+//! the sidebar's there). Files opened from the left column, or from a pane's
+//! Preview, open in the worktree's Browser as tabs, drawn in
 //! the column's header: a new tab right of the one on screen, an open item
 //! reused (and read again). Opening shows the Browser and hands it the
 //! keyboard; hiding it with the keyboard there hands the keyboard back to
@@ -34,7 +34,7 @@ use crate::side_panel::{code_lines, OpenItem};
 use crate::theme;
 use crate::tokens::{self, SYSTEM};
 use crate::user_config;
-use crate::worktree_git::{self as wg, LineKind, Preview, Stage};
+use crate::worktree_git::{self as wg, Preview};
 
 /// The terminal never gives up more than this to the Browser.
 pub const MIN_TERMINAL: f32 = 480.0;
@@ -64,9 +64,6 @@ pub fn drawer_width(preferred: f32, window: f32) -> f32 {
 
 pub struct BrowserTab {
     record: Record,
-    /// What the left column or the pane menu handed over; None for a tab
-    /// put back from disk, whose change is looked up again when it loads.
-    open: Option<OpenItem>,
     preview: Option<Preview>,
 }
 
@@ -75,58 +72,14 @@ impl BrowserTab {
         title_of(&self.record)
     }
 
-    /// The second line: the path, and for a change which side it is on.
+    /// The second line: the path.
     fn detail(&self) -> String {
-        let r = &self.record;
-        if r.kind != "change" {
-            return r.path.clone();
-        }
-        match &self.open {
-            Some(OpenItem::Change { change, changes, .. }) => match (&change.old_path, change.stage) {
-                (Some(old), _) => format!("{} · renamed from {old}", change.path),
-                (None, Stage::Uncommitted) => format!("{} · uncommitted", change.path),
-                (None, Stage::Committed) => {
-                    let b = changes.base.as_deref().unwrap_or("the base");
-                    format!("{} · not in {}", change.path, b.strip_prefix("origin/").unwrap_or(b))
-                }
-            },
-            _ if r.committed() => format!("{} · committed", r.path),
-            _ => format!("{} · uncommitted", r.path),
-        }
+        self.record.path.clone()
     }
 }
 
 fn title_of(r: &Record) -> String {
-    let base = r.path.rsplit('/').next().unwrap_or(&r.path).to_string();
-    if r.kind == "change" {
-        format!("Δ {base}")
-    } else {
-        base
-    }
-}
-
-fn record_of(item: &OpenItem) -> Record {
-    match item {
-        OpenItem::File { worktree, path } => Record::file(worktree, path),
-        OpenItem::Change { worktree, change, .. } => Record::change(worktree, &change.path, change.stage == Stage::Committed),
-    }
-}
-
-/// Read what a tab shows (off the UI thread).
-fn read(record: &Record, open: Option<&OpenItem>) -> Preview {
-    match open {
-        Some(OpenItem::File { worktree, path }) => wg::preview_file(worktree, path),
-        Some(OpenItem::Change { worktree, change, changes }) => wg::preview_change(worktree, change, changes),
-        None if record.kind == "change" => {
-            let changes = wg::changes(&record.worktree);
-            let stage = if record.committed() { Stage::Committed } else { Stage::Uncommitted };
-            match changes.files.iter().find(|c| c.path == record.path && c.stage == stage) {
-                Some(c) => wg::preview_change(&record.worktree, c, &changes),
-                None => Preview::Note("No longer changed here".into()),
-            }
-        }
-        None => wg::preview_file(&record.worktree, &record.path),
-    }
+    r.path.rsplit('/').next().unwrap_or(&r.path).to_string()
 }
 
 /// One worktree's Browser: its tabs, and the keyboard's place in it.
@@ -159,7 +112,7 @@ pub struct Tabs {
 impl Tabs {
     fn restored(state: Option<&State>) -> Self {
         let state = state.cloned().unwrap_or_default();
-        let tabs: Vec<BrowserTab> = state.tabs.into_iter().map(|record| BrowserTab { record, open: None, preview: None }).collect();
+        let tabs: Vec<BrowserTab> = state.tabs.into_iter().map(|record| BrowserTab { record, preview: None }).collect();
         let active = state.active.unwrap_or(0).min(tabs.len().saturating_sub(1));
         Self { tabs, active, recent: state.recent }
     }
@@ -275,23 +228,22 @@ impl Workspace {
     /// Open `item` in its worktree's Browser, show the Browser and hand it the
     /// keyboard.
     pub(super) fn open_in_browser(&mut self, item: OpenItem, cx: &mut Context<Self>) {
-        let record = record_of(&item);
-        self.open_record(record, Some(item), cx);
+        let OpenItem::File { worktree, path } = item;
+        self.open_record(Record::file(&worktree, &path), cx);
     }
 
-    fn open_record(&mut self, record: Record, open: Option<OpenItem>, cx: &mut Context<Self>) {
+    fn open_record(&mut self, record: Record, cx: &mut Context<Self>) {
         let worktree = record.worktree.clone();
         let key = record.key();
         let pane = self.browser_pane(&worktree, cx);
         let at = match pane.tabs.iter().position(|t| t.record.key() == key) {
             Some(i) => {
-                pane.tabs[i].open = open;
                 pane.tabs[i].preview = None;
                 i
             }
             None => {
                 let at = if pane.tabs.is_empty() { 0 } else { pane.active + 1 };
-                pane.tabs.insert(at, BrowserTab { record: record.clone(), open, preview: None });
+                pane.tabs.insert(at, BrowserTab { record: record.clone(), preview: None });
                 at
             }
         };
@@ -315,11 +267,11 @@ impl Workspace {
         }
         // Read once: "Reading…" until it lands.
         tab.preview = Some(Preview::Note("Reading…".into()));
-        let (record, open) = (tab.record.clone(), tab.open.clone());
+        let record = tab.record.clone();
         let key = record.key();
         let worktree = worktree.to_string();
         cx.spawn(async move |this, cx| {
-            let preview = cx.background_executor().spawn(async move { read(&record, open.as_ref()) }).await;
+            let preview = cx.background_executor().spawn(async move { wg::preview_file(&record.worktree, &record.path) }).await;
             let _ = this.update(cx, |w, cx| {
                 if let Some(t) = w.browsers.get_mut(&worktree).and_then(|p| p.tabs.iter_mut().find(|t| t.record.key() == key)) {
                     t.preview = Some(preview);
@@ -542,10 +494,7 @@ impl Workspace {
             (None, _) => self.browser_empty_page(worktree.as_deref(), cx),
             (Some(_), None) => empty("Reading…").into_any_element(),
             (Some(_), Some(Preview::Note(text))) => empty(text).into_any_element(),
-            (Some(_), Some(Preview::Text(lines))) => {
-                code_lines("browser-text", lines.iter().map(|l| (LineKind::Context, SharedString::from(l.clone()))).collect()).into_any_element()
-            }
-            (Some(_), Some(Preview::Diff(lines))) => code_lines("browser-diff", lines.iter().map(|(k, l)| (*k, SharedString::from(l.clone()))).collect()).into_any_element(),
+            (Some(_), Some(Preview::Text(lines))) => code_lines("browser-text", lines.iter().map(|l| SharedString::from(l.clone())).collect()).into_any_element(),
         };
         let detail = tab.map(|t| t.detail());
         let focus = pane.map(|p| p.focus.clone());
@@ -613,7 +562,6 @@ impl Workspace {
             );
             for (i, r) in recent.into_iter().enumerate() {
                 let name = r.path.rsplit('/').next().unwrap_or(&r.path).to_string();
-                let symbol = if r.kind == "change" { "diff" } else { "file-text" };
                 column = column.child(
                     div()
                         .id(("browser-recent", i))
@@ -626,9 +574,9 @@ impl Workspace {
                         .rounded(px(6.))
                         .cursor_pointer()
                         .hover(|s| s.bg(tokens::alpha(tokens::ink(), 0.08)))
-                        .child(svg().path(icon(symbol)).size(px(14.)).flex_none().text_color(tokens::ink_faint()))
+                        .child(svg().path(icon("file-text")).size(px(14.)).flex_none().text_color(tokens::ink_faint()))
                         .child(div().flex_1().min_w_0().truncate().text_size(px(13.)).text_color(tokens::ink()).child(name))
-                        .on_click(cx.listener(move |w, _: &ClickEvent, _, cx| w.open_record(r.clone(), None, cx))),
+                        .on_click(cx.listener(move |w, _: &ClickEvent, _, cx| w.open_record(r.clone(), cx))),
                 );
             }
         }
@@ -700,14 +648,13 @@ mod tests {
     #[test]
     fn a_tab_put_back_from_disk_is_named_like_a_fresh_one() {
         assert_eq!(title_of(&Record::file("/w", "src/a.rs")), "a.rs");
-        assert_eq!(title_of(&Record::change("/w", "src/a.rs", false)), "Δ a.rs");
-        let tab = BrowserTab { record: Record::change("/w", "src/a.rs", true), open: None, preview: None };
-        assert_eq!(tab.detail(), "src/a.rs · committed");
+        let tab = BrowserTab { record: Record::file("/w", "src/a.rs"), preview: None };
+        assert_eq!(tab.detail(), "src/a.rs");
     }
 
     #[test]
     fn closing_a_tab_keeps_the_right_one_on_screen() {
-        let mk = |p: &str| BrowserTab { record: Record::file("/w", p), open: None, preview: None };
+        let mk = |p: &str| BrowserTab { record: Record::file("/w", p), preview: None };
         let mut pane = Tabs { tabs: vec![mk("a"), mk("b"), mk("c")], active: 2, recent: vec![] };
         pane.close(0);
         assert_eq!(pane.active, 1, "c moved left and stays on screen");
