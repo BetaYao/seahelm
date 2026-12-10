@@ -100,6 +100,17 @@ pub fn when_text(j: &Job, lang: Lang) -> String {
     }
     let fields: Vec<&str> = j.cron.split_whitespace().collect();
     let plain = |s: &str| s.parse::<u32>().ok();
+    if let [min, hour, dom, month, "*"] = fields.as_slice() {
+        if let (Some(m), Some(h), Some(d), Some(mo)) = (plain(min), plain(hour), plain(dom), plain(month)) {
+            if (1..=31).contains(&d) && (1..=12).contains(&mo) {
+                const MONTHS_EN: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+                let clock = format!("{h}:{m:02}");
+                let en = format!("Every year, {} {d} {clock}", MONTHS_EN[mo as usize - 1]);
+                let zh = format!("每年 {mo} 月 {d} 日 {clock}");
+                return lang.pick(&en, &zh).to_string();
+            }
+        }
+    }
     if let [min, hour, dom, "*", dow] = fields.as_slice() {
         if let (Some(m), Some(h)) = (plain(min), plain(hour)) {
             let clock = format!("{h}:{m:02}");
@@ -409,6 +420,8 @@ mod tests {
         assert_eq!(when_text(&cron("0 9 * * 1"), Lang::Zh), "每周一 9:00");
         assert_eq!(when_text(&cron("0 9 * * 7"), Lang::En), "Every Sunday 9:00");
         assert_eq!(when_text(&cron("0 18 15 * *"), Lang::Zh), "每月 15 号 18:00");
+        assert_eq!(when_text(&cron("0 9 9 12 *"), Lang::Zh), "每年 12 月 9 日 9:00");
+        assert_eq!(when_text(&cron("30 7 1 3 *"), Lang::En), "Every year, Mar 1 7:30");
         assert_eq!(when_text(&cron("*/5 * * * *"), Lang::En), "cron */5 * * * *");
         let once = Job { cron: String::new(), at: Some("2026-12-10 15:00".into()), ..cron("") };
         assert_eq!(when_text(&once, Lang::Zh), "一次性，2026-12-10 15:00");

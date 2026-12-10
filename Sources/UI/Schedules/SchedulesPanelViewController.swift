@@ -62,7 +62,7 @@ final class SchedulesPanelViewController: NSViewController {
 
         let hairline = NSView()
         hairline.wantsLayer = true
-        hairline.layer?.backgroundColor = hairline.resolvedCGColor(SemanticColors.line)
+        hairline.layer?.backgroundColor = hairline.resolvedCGColor(ScheduleRowView.line)
 
         bannerLabel.font = AppFont.mono(size: 11)
         bannerLabel.textColor = SemanticColors.attention
@@ -75,7 +75,7 @@ final class SchedulesPanelViewController: NSViewController {
         banner.orientation = .horizontal
         banner.spacing = 8
         banner.alignment = .centerY
-        banner.edgeInsets = NSEdgeInsets(top: 8, left: 15, bottom: 0, right: 12)
+        banner.edgeInsets = NSEdgeInsets(top: 8, left: 0, bottom: 0, right: 0)
         banner.isHidden = true
         bannerLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
@@ -99,8 +99,22 @@ final class SchedulesPanelViewController: NSViewController {
         scroll.hasVerticalScroller = true
         scroll.scrollerStyle = .overlay
         scroll.autohidesScrollers = true
+        // The window's content runs under the titlebar; without this the
+        // list starts a titlebar's height below the header.
+        scroll.automaticallyAdjustsContentInsets = false
+        scroll.contentInsets = NSEdgeInsets(top: 4, left: 0, bottom: 8, right: 0)
 
-        for v in [header, hairline, banner, errorLabel, scroll] as [NSView] {
+        // The banner and the error take no room while hidden.
+        let notices = NSStackView(views: [banner, errorLabel])
+        notices.orientation = .vertical
+        notices.alignment = .width
+        notices.spacing = 6
+        notices.edgeInsets = NSEdgeInsets(top: 0, left: 15, bottom: 0, right: 12)
+        notices.detachesHiddenViews = true
+        errorLabel.translatesAutoresizingMaskIntoConstraints = false
+        banner.translatesAutoresizingMaskIntoConstraints = false
+
+        for v in [header, hairline, notices, scroll] as [NSView] {
             v.translatesAutoresizingMaskIntoConstraints = false
             root.addSubview(v)
         }
@@ -115,15 +129,11 @@ final class SchedulesPanelViewController: NSViewController {
             hairline.trailingAnchor.constraint(equalTo: root.trailingAnchor),
             hairline.heightAnchor.constraint(equalToConstant: 1),
 
-            banner.topAnchor.constraint(equalTo: hairline.bottomAnchor),
-            banner.leadingAnchor.constraint(equalTo: root.leadingAnchor),
-            banner.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+            notices.topAnchor.constraint(equalTo: hairline.bottomAnchor),
+            notices.leadingAnchor.constraint(equalTo: root.leadingAnchor),
+            notices.trailingAnchor.constraint(equalTo: root.trailingAnchor),
 
-            errorLabel.topAnchor.constraint(equalTo: banner.bottomAnchor, constant: 6),
-            errorLabel.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 15),
-            errorLabel.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -12),
-
-            scroll.topAnchor.constraint(equalTo: errorLabel.bottomAnchor, constant: 4),
+            scroll.topAnchor.constraint(equalTo: notices.bottomAnchor),
             scroll.leadingAnchor.constraint(equalTo: root.leadingAnchor),
             scroll.trailingAnchor.constraint(equalTo: root.trailingAnchor),
             scroll.bottomAnchor.constraint(equalTo: root.bottomAnchor),
@@ -248,6 +258,7 @@ final class SchedulesPanelViewController: NSViewController {
             row.onDelete = { [weak self] in self?.confirmDelete(job) }
             row.onOpenRun = { [weak self] path, key in self?.onOpenRun?(path, key) }
             row.onOpenReport = { [weak self] path in self?.onOpenReport?(path) }
+            row.showsSeparator = job.name != listing.jobs.last?.name
             listStack.addArrangedSubview(row)
             row.widthAnchor.constraint(equalTo: listStack.widthAnchor).isActive = true
         }
@@ -315,7 +326,9 @@ final class SchedulesPanelViewController: NSViewController {
     }
 }
 
-/// One schedule: name, kind, status and time; its last run; its controls.
+/// One schedule, in four quiet lines: name and kind with its controls; when
+/// it runs; what it does; how it last went. Actions are icons on the first
+/// line and items in its ⋯ menu, not buttons on every row.
 private final class ScheduleRowView: NSView {
     var onToggle: ((Bool) -> Void)?
     var onRunNow: (() -> Void)?
@@ -323,19 +336,62 @@ private final class ScheduleRowView: NSView {
     var onDelete: (() -> Void)?
     var onOpenRun: ((String, String?) -> Void)?
     var onOpenReport: ((String) -> Void)?
+    var showsSeparator = true { didSet { separator.isHidden = !showsSeparator } }
+
+    /// The Files panel's hairline: a tenth of the line colour, not the line itself.
+    static let line = NSColor(name: nil) { appearance in
+        appearance.isDark
+            ? NSColor(srgbRed: 150/255, green: 215/255, blue: 225/255, alpha: 0.10)
+            : NSColor(srgbRed: 0x1f/255, green: 0x23/255, blue: 0x2b/255, alpha: 0.10)
+    }
 
     private let job: ScheduleJob
+    private let text: ScheduleText
     private let toggle = NSSwitch()
+    private let separator = NSView()
+    private var hoverArea: NSTrackingArea?
+    private var hovered = false { didSet { needsDisplay = true } }
 
     init(job: ScheduleJob, text: ScheduleText) {
         self.job = job
+        self.text = text
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
         setAccessibilityIdentifier("schedules.row.\(job.name)")
-        build(text)
+        build()
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
+
+    // MARK: Hover
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let hoverArea { removeTrackingArea(hoverArea) }
+        let area = NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+                                  owner: self, userInfo: nil)
+        addTrackingArea(area)
+        hoverArea = area
+    }
+
+    override func mouseEntered(with event: NSEvent) { hovered = true }
+    override func mouseExited(with event: NSEvent) { hovered = false }
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard hovered else { return }
+        let fill = NSColor(name: nil) { a in
+            a.isDark ? NSColor(white: 1, alpha: 0.035) : NSColor(white: 0, alpha: 0.03)
+        }
+        fill.setFill()
+        NSBezierPath(roundedRect: bounds.insetBy(dx: 6, dy: 2), xRadius: 6, yRadius: 6).fill()
+    }
+
+    /// A double click edits, as the ⋯ menu's Edit does.
+    override func mouseDown(with event: NSEvent) {
+        if event.clickCount == 2 { onEdit?() } else { super.mouseDown(with: event) }
+    }
+
+    // MARK: Building
 
     private func label(_ s: String, size: CGFloat = 11, weight: NSFont.Weight = .regular,
                        color: NSColor = SemanticColors.muted) -> NSTextField {
@@ -347,129 +403,177 @@ private final class ScheduleRowView: NSView {
         return l
     }
 
-    private func linkButton(_ title: String, _ action: Selector) -> NSButton {
-        let b = NSButton(title: title, target: self, action: action)
+    private func iconButton(_ symbol: String, tip: String, _ action: Selector, id: String) -> NSButton {
+        let b = NSButton()
         b.bezelStyle = .recessed
-        b.controlSize = .small
-        b.font = AppFont.mono(size: 11)
+        b.isBordered = false
+        b.imagePosition = .imageOnly
+        b.image = NSImage(systemSymbolName: symbol, accessibilityDescription: tip)?
+            .withSymbolConfiguration(.init(pointSize: 11, weight: .medium))
+        b.contentTintColor = SemanticColors.muted
+        b.toolTip = tip
+        b.target = self
+        b.action = action
+        b.setAccessibilityIdentifier(id)
+        b.widthAnchor.constraint(equalToConstant: 20).isActive = true
         return b
     }
 
-    private func build(_ text: ScheduleText) {
-        let name = label(job.name, size: 12.5, weight: .bold, color: SemanticColors.text)
+    /// The kind as a small tinted chip: Research, or the project's name.
+    private func chip(_ s: String) -> NSView {
+        let l = label(s, size: 10, weight: .medium, color: SemanticColors.accent)
+        l.setContentCompressionResistancePriority(.defaultLow - 1, for: .horizontal)
+        l.translatesAutoresizingMaskIntoConstraints = false
+        let box = NSView()
+        box.wantsLayer = true
+        box.layer?.cornerRadius = 4
+        box.layer?.backgroundColor = box.resolvedCGColor(SemanticColors.accentAlpha15)
+        box.addSubview(l)
+        NSLayoutConstraint.activate([
+            l.leadingAnchor.constraint(equalTo: box.leadingAnchor, constant: 5),
+            l.trailingAnchor.constraint(equalTo: box.trailingAnchor, constant: -5),
+            l.topAnchor.constraint(equalTo: box.topAnchor, constant: 1),
+            l.bottomAnchor.constraint(equalTo: box.bottomAnchor, constant: -1),
+        ])
+        box.setContentHuggingPriority(.required, for: .horizontal)
+        box.setContentCompressionResistancePriority(.defaultLow - 1, for: .horizontal)
+        return box
+    }
+
+    /// "3 天后" / "2 周前": relative only; the full time is the tooltip.
+    private func relative(_ date: Date) -> String {
+        let f = RelativeDateTimeFormatter()
+        f.locale = Locale(identifier: text.language.isChinese ? "zh_CN" : "en_US")
+        f.unitsStyle = .short
+        return f.localizedString(for: date, relativeTo: Date())
+    }
+
+    private func build() {
+        let enabled = job.enabled && job.status == "enabled"
+
+        // 1 — name, kind, actions, switch
+        let name = label(job.name, size: 12.5, weight: .semibold, color: SemanticColors.text)
+        // The name keeps its room; the chip truncates first.
+        name.setContentCompressionResistancePriority(.defaultLow + 1, for: .horizontal)
+        name.toolTip = job.name
         let kindName = job.kind == .research
             ? text.research
             : job.repo.map { URL(fileURLWithPath: $0).lastPathComponent } ?? text.projectTask
-        let badge = label(kindName, size: 10.5, weight: .medium, color: SemanticColors.accent)
-        badge.wantsLayer = true
-        badge.toolTip = job.kind == .project ? "\(text.projectTask): \(job.repo ?? "")" : nil
-        badge.setContentCompressionResistancePriority(.defaultLow - 1, for: .horizontal)
+        let kind = chip(kindName)
+        kind.toolTip = job.kind == .project ? "\(text.projectTask): \(job.repo ?? "")" : nil
+
+        var actions: [NSView] = []
+        if job.kind == .project, job.lastRun?.worktreePath != nil {
+            actions.append(iconButton("arrow.up.forward.square", tip: text.open, #selector(openRunClicked),
+                                      id: "schedules.open.\(job.name)"))
+        }
+        if let report = job.lastRun?.report {
+            let b = iconButton("doc.text", tip: text.report, #selector(openReportClicked),
+                               id: "schedules.report.\(job.name)")
+            b.toolTip = "\(text.report): \(report)"
+            actions.append(b)
+        }
+        if !job.running {
+            actions.append(iconButton("play.fill", tip: text.runNow, #selector(runNowClicked),
+                                      id: "schedules.runNow.\(job.name)"))
+        }
+
+        let more = iconButton("ellipsis", tip: "", #selector(moreClicked(_:)), id: "schedules.more.\(job.name)")
+        more.toolTip = nil
+        let menu = NSMenu()
+        menu.addItem(withTitle: text.edit, action: #selector(editClicked), keyEquivalent: "").target = self
+        if !job.running {
+            menu.addItem(withTitle: text.runNow, action: #selector(runNowClicked), keyEquivalent: "").target = self
+        }
+        menu.addItem(.separator())
+        menu.addItem(withTitle: text.delete, action: #selector(deleteClicked), keyEquivalent: "").target = self
+        more.menu = menu
 
         toggle.controlSize = .mini
-        toggle.state = job.enabled && job.status == "enabled" ? .on : .off
+        toggle.state = enabled ? .on : .off
         toggle.target = self
         toggle.action = #selector(toggled)
         toggle.setAccessibilityIdentifier("schedules.toggle.\(job.name)")
 
-        let more = NSButton()
-        more.bezelStyle = .recessed
-        more.isBordered = false
-        more.imagePosition = .imageOnly
-        more.image = NSImage(systemSymbolName: "ellipsis", accessibilityDescription: "More")
-        more.contentTintColor = SemanticColors.muted
-        more.target = self
-        more.action = #selector(moreClicked(_:))
-        more.widthAnchor.constraint(equalToConstant: 20).isActive = true
-        let menu = NSMenu()
-        menu.addItem(withTitle: text.edit, action: #selector(editClicked), keyEquivalent: "").target = self
-        menu.addItem(withTitle: text.delete, action: #selector(deleteClicked), keyEquivalent: "").target = self
-        more.menu = menu
-
         let spacer = NSView()
         spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        let top = NSStackView(views: [name, badge, spacer, toggle, more])
+        let top = NSStackView(views: [name, kind, spacer] + actions + [more, toggle])
         top.orientation = .horizontal
-        top.spacing = 6
+        top.spacing = 4
+        top.setCustomSpacing(6, after: name)
+        top.setCustomSpacing(8, after: more)
         top.alignment = .centerY
 
         var lines: [NSView] = [top]
 
-        let attention = job.status == "pending" || job.status == "unconfirmed"
-        let status = label(text.status(job.status), color: attention ? SemanticColors.attention : SemanticColors.muted)
-        let when = label(job.whenText, color: SemanticColors.text)
-        when.toolTip = job.cron ?? job.at
-        lines.append(row([status, label("·"), when]))
-
+        // 2 — when, then next run / running / why it does not run
+        var timeViews: [NSView] = [label(job.whenText, color: enabled ? SemanticColors.text : SemanticColors.muted)]
+        timeViews[0].toolTip = job.cron ?? job.at
         if job.running {
             let spinner = NSProgressIndicator()
             spinner.style = .spinning
             spinner.controlSize = .mini
             spinner.startAnimation(nil)
-            lines.append(row([spinner, label(text.running, color: SemanticColors.running)]))
-        } else if job.status == "enabled", let next = job.nextRun {
-            lines.append(label("\(text.next): \(text.when(next))"))
+            timeViews += [label("·"), spinner, label(text.running, color: SemanticColors.running)]
+        } else if enabled, let next = job.nextRun {
+            let n = label("\(text.next) \(relative(next))")
+            n.toolTip = text.when(next)
+            timeViews += [label("·"), n]
+        } else if !enabled {
+            let attention = job.status == "pending" || job.status == "unconfirmed"
+            timeViews += [label("·"), label(text.status(job.status),
+                                            color: attention ? SemanticColors.attention : SemanticColors.muted)]
         }
+        lines.append(row(timeViews))
 
-        let brief = NSTextField(wrappingLabelWithString: job.brief)
-        brief.font = AppFont.mono(size: 11)
-        brief.textColor = SemanticColors.subtle
-        brief.maximumNumberOfLines = 2
-        brief.lineBreakMode = .byTruncatingTail
-        brief.cell?.truncatesLastVisibleLine = true
+        // 3 — what it does, one line
+        let brief = label(job.brief.replacingOccurrences(of: "\n", with: " "), color: SemanticColors.subtle)
         brief.toolTip = job.brief
-        brief.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         lines.append(brief)
 
-        var actions: [NSView] = [linkButton(text.runNow, #selector(runNowClicked))]
-        if let last = job.lastRun {
+        // 4 — how it last went
+        if let last = job.lastRun, last.finished {
+            let (glyph, color): (String, NSColor) = last.timedOut ? ("⏱", SemanticColors.attention)
+                : last.ok ? ("✓", SemanticColors.running) : ("✕", SemanticColors.danger)
             var parts: [String] = []
-            if let started = last.started { parts.append("\(text.last): \(text.when(started))") }
-            parts.append(!last.finished ? text.inProgress : last.timedOut ? text.timedOut : last.ok ? text.ok : text.failed)
-            let outcome = label(parts.joined(separator: " · "),
-                                color: last.finished && !last.ok ? SemanticColors.attention : SemanticColors.muted)
+            if let started = last.started { parts.append(relative(started)) }
+            parts.append(last.timedOut ? text.timedOut : last.ok ? text.ok : text.failed)
+            var views: [NSView] = [label(glyph, color: color), label(parts.joined(separator: " · "))]
+            if let summary = last.summary?.replacingOccurrences(of: "\n", with: " "), !summary.isEmpty {
+                let s = label("— \(summary)", color: SemanticColors.text)
+                s.toolTip = last.summary
+                views.append(s)
+            }
+            let outcome = row(views)
+            outcome.toolTip = last.started.map { "\(text.last): \(text.when($0))" }
             lines.append(outcome)
-            if let summary = last.summary, !summary.isEmpty {
-                let s = label(summary.replacingOccurrences(of: "\n", with: " "), color: SemanticColors.text)
-                s.toolTip = summary
-                lines.append(s)
-            }
-            if job.kind == .project, last.worktreePath != nil {
-                actions.append(linkButton(text.open, #selector(openRunClicked)))
-            }
-            if let report = last.report {
-                let b = linkButton(text.report, #selector(openReportClicked))
-                b.toolTip = report
-                actions.append(b)
-            }
         }
-        lines.append(row(actions))
 
         let stack = NSStackView(views: lines)
         stack.orientation = .vertical
         stack.alignment = .leading
-        stack.spacing = 4
+        stack.spacing = 3
+        stack.setCustomSpacing(5, after: top)
         stack.translatesAutoresizingMaskIntoConstraints = false
         addSubview(stack)
 
-        let hairline = NSView()
-        hairline.wantsLayer = true
-        hairline.layer?.backgroundColor = hairline.resolvedCGColor(SemanticColors.line)
-        hairline.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(hairline)
+        separator.wantsLayer = true
+        separator.layer?.backgroundColor = separator.resolvedCGColor(Self.line)
+        separator.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(separator)
 
         NSLayoutConstraint.activate([
-            stack.topAnchor.constraint(equalTo: topAnchor, constant: 10),
+            stack.topAnchor.constraint(equalTo: topAnchor, constant: 11),
             stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 15),
-            stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10),
+            stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
             top.widthAnchor.constraint(equalTo: stack.widthAnchor),
-            brief.widthAnchor.constraint(equalTo: stack.widthAnchor),
-            hairline.topAnchor.constraint(equalTo: stack.bottomAnchor, constant: 10),
-            hairline.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 15),
-            hairline.trailingAnchor.constraint(equalTo: trailingAnchor),
-            hairline.heightAnchor.constraint(equalToConstant: 1),
-            hairline.bottomAnchor.constraint(equalTo: bottomAnchor),
+            separator.topAnchor.constraint(equalTo: stack.bottomAnchor, constant: 11),
+            separator.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 15),
+            separator.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
+            separator.heightAnchor.constraint(equalToConstant: 1),
+            separator.bottomAnchor.constraint(equalTo: bottomAnchor),
         ])
-        for line in lines where line !== top && line !== brief {
+        for line in lines where line !== top {
             line.widthAnchor.constraint(lessThanOrEqualTo: stack.widthAnchor).isActive = true
         }
     }

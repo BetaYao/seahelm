@@ -23,7 +23,8 @@ final class ScheduleEditorViewController: NSViewController, NSTextFieldDelegate 
     private let timePicker = NSDatePicker()
     private let oncePicker = NSDatePicker()
     private let cronField = NSTextField()
-    private let briefView = NSTextView()
+    private let briefScroll = NSTextView.scrollableTextView()
+    private var briefView: NSTextView { briefScroll.documentView as! NSTextView }
     private let minutesField = NSTextField()
     private let errorLabel = NSTextField(wrappingLabelWithString: "")
     private let saveButton = NSButton()
@@ -41,6 +42,9 @@ final class ScheduleEditorViewController: NSViewController, NSTextFieldDelegate 
     override func loadView() {
         let root = NSView()
         root.setAccessibilityIdentifier("schedules.editor")
+        // A sheet takes its size from the view; without a width the grid's
+        // fields collapsed and the buttons ran off the right edge.
+        root.widthAnchor.constraint(equalToConstant: 520).isActive = true
 
         let title = NSTextField(labelWithString: original == nil ? text.newTitle : text.editTitle)
         title.font = .systemFont(ofSize: 15, weight: .semibold)
@@ -50,10 +54,12 @@ final class ScheduleEditorViewController: NSViewController, NSTextFieldDelegate 
         nameField.setAccessibilityIdentifier("schedules.editor.name")
         nameError.font = .systemFont(ofSize: 11)
         nameError.textColor = SemanticColors.danger
+        nameError.isHidden = true
         let nameColumn = NSStackView(views: [nameField, nameError])
         nameColumn.orientation = .vertical
         nameColumn.alignment = .leading
-        nameColumn.spacing = 2
+        nameColumn.spacing = 3
+        nameField.widthAnchor.constraint(equalTo: nameColumn.widthAnchor).isActive = true
 
         typePopup.addItems(withTitles: [text.research, text.projectTask])
         typePopup.target = self
@@ -77,15 +83,12 @@ final class ScheduleEditorViewController: NSViewController, NSTextFieldDelegate 
         briefView.isRichText = false
         briefView.font = .systemFont(ofSize: 13)
         briefView.isAutomaticQuoteSubstitutionEnabled = false
-        briefView.textContainerInset = NSSize(width: 4, height: 4)
-        let briefScroll = NSScrollView()
-        briefScroll.documentView = briefView
-        briefScroll.hasVerticalScroller = true
+        briefView.isAutomaticDashSubstitutionEnabled = false
+        briefView.textContainerInset = NSSize(width: 4, height: 6)
+        briefView.setAccessibilityIdentifier("schedules.editor.brief")
         briefScroll.borderType = .bezelBorder
-        briefView.autoresizingMask = [.width]
-        briefView.isVerticallyResizable = true
         briefScroll.translatesAutoresizingMaskIntoConstraints = false
-        briefScroll.heightAnchor.constraint(equalToConstant: 96).isActive = true
+        briefScroll.heightAnchor.constraint(equalToConstant: 110).isActive = true
 
         minutesField.formatter = {
             let f = NumberFormatter()
@@ -94,7 +97,11 @@ final class ScheduleEditorViewController: NSViewController, NSTextFieldDelegate 
             f.maximum = 1440
             return f
         }()
-        minutesField.widthAnchor.constraint(equalToConstant: 70).isActive = true
+        minutesField.widthAnchor.constraint(equalToConstant: 60).isActive = true
+        minutesField.alignment = .right
+        let minutesRow = NSStackView(views: [minutesField, NSTextField(labelWithString: text.minutesUnit)])
+        minutesRow.orientation = .horizontal
+        minutesRow.spacing = 6
 
         grid.addRow(with: [formLabel(text.name), nameColumn])
         grid.addRow(with: [formLabel(text.type), typePopup])
@@ -103,7 +110,7 @@ final class ScheduleEditorViewController: NSViewController, NSTextFieldDelegate 
         grid.addRow(with: [formLabel(text.time), timeRow])
         grid.addRow(with: [NSGridCell.emptyContentView, cronField])
         grid.addRow(with: [formLabel(text.brief), briefScroll])
-        grid.addRow(with: [formLabel(text.maxMinutes), minutesField])
+        grid.addRow(with: [formLabel(text.maxMinutes), minutesRow])
         grid.rowSpacing = 10
         grid.columnSpacing = 10
         grid.column(at: 0).xPlacement = .trailing
@@ -112,7 +119,9 @@ final class ScheduleEditorViewController: NSViewController, NSTextFieldDelegate 
         grid.row(at: 6).yPlacement = .top
         grid.row(at: 0).rowAlignment = .none
         grid.row(at: 0).yPlacement = .top
-        grid.column(at: 1).width = 380
+        grid.column(at: 0).width = 84
+        // Fields fill the column (popups and the time row keep their own width).
+        for row in [0, 5, 6] { grid.cell(atColumnIndex: 1, rowIndex: row).xPlacement = .fill }
 
         errorLabel.font = .systemFont(ofSize: 11)
         errorLabel.textColor = SemanticColors.danger
@@ -127,7 +136,10 @@ final class ScheduleEditorViewController: NSViewController, NSTextFieldDelegate 
         saveButton.target = self
         saveButton.action = #selector(saveClicked)
         saveButton.setAccessibilityIdentifier("schedules.editor.save")
-        let buttons = NSStackView(views: [NSView(), cancel, saveButton])
+        cancel.bezelStyle = .rounded
+        let spacer = NSView()
+        spacer.setContentHuggingPriority(.init(1), for: .horizontal)
+        let buttons = NSStackView(views: [spacer, cancel, saveButton])
         buttons.orientation = .horizontal
         buttons.spacing = 8
 
@@ -143,6 +155,7 @@ final class ScheduleEditorViewController: NSViewController, NSTextFieldDelegate 
             stack.leadingAnchor.constraint(equalTo: root.leadingAnchor),
             stack.trailingAnchor.constraint(equalTo: root.trailingAnchor),
             stack.bottomAnchor.constraint(equalTo: root.bottomAnchor),
+            grid.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -40),
             buttons.widthAnchor.constraint(equalTo: grid.widthAnchor),
             errorLabel.widthAnchor.constraint(equalTo: grid.widthAnchor),
         ])
@@ -267,6 +280,7 @@ final class ScheduleEditorViewController: NSViewController, NSTextFieldDelegate 
         guard (obj.object as? NSTextField) === nameField else { return }
         let name = nameField.stringValue
         nameError.stringValue = name.isEmpty || ScheduleJob.isValidName(name) ? "" : text.nameInvalid
+        nameError.isHidden = nameError.stringValue.isEmpty
     }
 
     // MARK: - Saving

@@ -66,8 +66,9 @@ struct ScheduleText {
     var on: String { t("on", "于") }
     func dayOfMonth(_ d: Int) -> String { t("day \(d)", "\(d) 日") }
     var cronPlaceholder: String { t("minute hour day month weekday, e.g. 0 9 * * 1", "分 时 日 月 周，例如 0 9 * * 1") }
-    var brief: String { t("What should it do?", "要做什么？") }
-    var maxMinutes: String { t("Max minutes", "最长分钟数") }
+    var brief: String { t("Task", "内容") }
+    var maxMinutes: String { t("Time limit", "时长上限") }
+    var minutesUnit: String { t("minutes", "分钟") }
     var briefRequired: String { t("Say what it should do", "请写下要做什么") }
     var projectRequired: String { t("Pick a project", "请选择项目") }
     var cronRequired: String { t("Enter a cron expression", "请填写 cron 表达式") }
