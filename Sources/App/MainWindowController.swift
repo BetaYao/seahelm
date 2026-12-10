@@ -1550,7 +1550,9 @@ dashboard.stationManager = terminalCoordinator.stationManager
     /// tracked worktree and its session can be forked.
     private func updateForkOffer(station: Station?) {
         updateForkedBadge(station: station)
-        guard let station, case .success(let plan) = tabCoordinator.forkPlan(stationId: station.id),
+        // Runs on every selection, focus change and title refresh: never wait
+        // on the core here (a slow core froze worktree switching).
+        guard let station, case .success(let plan) = tabCoordinator.forkPlan(stationId: station.id, askCore: false),
               forkedInto[station.id] != plan.destination.path else {
             forkOfferStationId = nil
             windowChrome?.updateForkTarget(nil)

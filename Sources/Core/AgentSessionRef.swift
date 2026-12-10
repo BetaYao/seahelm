@@ -235,9 +235,12 @@ extension AgentSessionRef {
 
     /// A pane's resume reference. seahelm-core keeps them (from the agents'
     /// hooks); the app only asks. Main thread; asks the core directly when
-    /// the client has not heard from it yet.
-    static func forPane(_ paneSessionKey: String) -> AgentSessionRef? {
+    /// the client has not heard from it yet, unless `askCore` is false — the
+    /// call blocks up to 2 s, so what runs on every selection or title
+    /// refresh (the fork offer) reads only what the client has heard.
+    static func forPane(_ paneSessionKey: String, askCore: Bool = true) -> AgentSessionRef? {
         if let ref = CoreClient.shared.sessions[paneSessionKey] { return AgentSessionRef(dict: ref) }
+        guard askCore else { return nil }
         guard case .success(let r) = CoreSocketClient.call("agent.sessions", timeout: 2),
               let ref = (r["agent_sessions"] as? [String: [String: Any]])?[paneSessionKey] else { return nil }
         return AgentSessionRef(dict: ref)

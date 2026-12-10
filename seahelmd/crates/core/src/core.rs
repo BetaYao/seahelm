@@ -80,6 +80,23 @@ pub struct Core {
     /// When the user is there (`first_mate::presence`): the activity
     /// profile behind the daily brief. Its own lock, never taken with `state`.
     presence: Mutex<first_mate::presence::Tracker>,
+    /// `repos()`'s last answer, with what it was worked out from: First Mate
+    /// asks several times a tick, and each answer costs a git call per
+    /// listed worktree (`ReposMemo`).
+    repos_memo: Mutex<Option<ReposMemo>>,
+}
+
+/// One `Core::repos` answer, reused while the worktrees and client projects
+/// it came from are unchanged and it is younger than `ReposMemo::TTL`.
+struct ReposMemo {
+    at: std::time::Instant,
+    listed: Vec<String>,
+    projects: Vec<String>,
+    repos: Vec<String>,
+}
+
+impl ReposMemo {
+    const TTL: std::time::Duration = std::time::Duration::from_secs(30);
 }
 
 struct CursorWorker {
@@ -333,6 +350,7 @@ impl Core {
             presence: Mutex::new(first_mate::presence::Tracker::open(Some(audit_path.with_file_name(first_mate::presence::FILE_NAME)))),
             audit_path,
             audited_clients: Mutex::new(HashSet::new()),
+            repos_memo: Mutex::new(None),
         })
     }
 
@@ -1671,10 +1689,25 @@ impl Core {
 
     /// The repos of the worktrees clients list (each worktree's main checkout).
     pub fn repos(&self) -> Vec<String> {
+        let config_dir = crate::rpc::config_dir();
+        let listed = self.prs.listed();
+        let projects = crate::discovery::client_projects(&config_dir);
+        if let Some(memo) = self.repos_memo.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+            if memo.at.elapsed() < ReposMemo::TTL && memo.listed == listed && memo.projects == projects {
+                return memo.repos.clone();
+            }
+        }
+        let repos = Self::repos_of(&config_dir, &listed);
+        *self.repos_memo.lock().unwrap_or_else(|e| e.into_inner()) =
+            Some(ReposMemo { at: std::time::Instant::now(), listed, projects, repos: repos.clone() });
+        repos
+    }
+
+    fn repos_of(config_dir: &std::path::Path, listed: &[String]) -> Vec<String> {
         // Folder projects are their own "repo": a task there opens a pane in
         // the folder (`actions::folder_task`).
-        let mut out: Vec<String> = crate::discovery::folder_projects(&crate::rpc::config_dir());
-        for w in self.prs.listed() {
+        let mut out: Vec<String> = crate::discovery::folder_projects(config_dir);
+        for w in listed {
             if out.contains(&crate::discovery::canon(&w)) {
                 continue;
             }
