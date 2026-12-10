@@ -1058,7 +1058,9 @@ class TabCoordinator {
     /// What a fork of `stationId` would do: the session to copy and the worktree
     /// to open it in. Main thread. Side-effect free, so the header can ask it on
     /// every title refresh to decide whether to offer the button.
-    func forkPlan(stationId: String, toWorktreePath explicit: String? = nil)
+    /// `askCore: false` reads the resume reference only from what the core
+    /// has pushed (`AgentSessionRef.forPane`), never blocking on its socket.
+    func forkPlan(stationId: String, toWorktreePath explicit: String? = nil, askCore: Bool = true)
         -> Result<(ref: AgentSessionRef, destination: WorktreeInfo), PaneForkError> {
         guard let station = StationRegistry.shared.station(forId: stationId),
               let located = terminalCoordinator.stationManager.locate(stationId: stationId) else {
@@ -1067,7 +1069,7 @@ class TabCoordinator {
         guard runtimeBackend == "seahelmd", let key = station.paneSessionKey, !key.isEmpty else {
             return .failure(.noPersistentBackend)
         }
-        guard let ref = AgentSessionRef.forPane(key) else { return .failure(.noSession) }
+        guard let ref = AgentSessionRef.forPane(key, askCore: askCore) else { return .failure(.noSession) }
         guard ref.supportsFork else { return .failure(.unsupportedAgent) }
         let filed = located.tree.worktreePath
         guard let target = PaneFork.target(explicit: explicit, filedWorktree: filed,
