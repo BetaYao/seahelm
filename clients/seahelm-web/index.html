@@ -3044,7 +3044,7 @@ function renderAttachments(){
       f.className = 'mc-att-file';
       f.innerHTML = FILE_ICON;
       const span = document.createElement('span');
-      span.textContent = a.name;
+      span.textContent = a.progress && !a.path && !a.error ? `${a.name} · ${a.progress}` : a.name;
       f.appendChild(span);
       el.appendChild(f);
     }
@@ -3077,15 +3077,44 @@ function attachFiles(files){
     };
     attachments = attachments.concat(a);
     const fail = (msg) => { a.error = msg; renderAttachments(); showActionToast(`${a.name}: ${msg}`, true); };
-    file.arrayBuffer().then((buf) => {
+    const failed = (r) => fail(linkLost(r) ? 'connection lost' : ((r && r.error && r.error.message) || 'not attached'));
+    const gone = () => !attachments.includes(a);   // removed by its ×: stop sending
+    if (!SeahelmComposerAttach.inPieces(file)) {
+      file.arrayBuffer().then((buf) => {
+        if (!isLinked()) { fail('not connected'); return; }
+        sendCommand('file.upload', { name: a.name, b64: SeahelmComposerAttach.toBase64(buf) }, (r) => {
+          const path = r && r.ok !== false && r.result && r.result.path;
+          if (!path) { failed(r); return; }
+          a.path = path;
+          renderAttachments();
+        });
+      }, () => fail('could not be read'));
+      continue;
+    }
+    // A video and the like: one piece at a time, each read only when the
+    // last has landed (file.upload_part).
+    const PIECE = SeahelmComposerAttach.PIECE;
+    const sendPiece = (offset, upload) => {
+      if (gone()) return;
       if (!isLinked()) { fail('not connected'); return; }
-      sendCommand('file.upload', { name: a.name, b64: SeahelmComposerAttach.toBase64(buf) }, (r) => {
-        const path = r && r.ok !== false && r.result && r.result.path;
-        if (!path) { fail(linkLost(r) ? 'connection lost' : ((r && r.error && r.error.message) || 'not attached')); return; }
-        a.path = path;
-        renderAttachments();
-      });
-    }, () => fail('could not be read'));
+      file.slice(offset, offset + PIECE).arrayBuffer().then((buf) => {
+        if (gone()) return;
+        const params = { offset, b64: SeahelmComposerAttach.toBase64(buf) };
+        if (upload) params.upload = upload;
+        else { params.name = a.name; params.total = file.size; }
+        sendCommand('file.upload_part', params, (r) => {
+          const res = r && r.ok !== false && r.result;
+          if (!res) { failed(r); return; }
+          if (res.path) { a.path = res.path; a.progress = ''; renderAttachments(); return; }
+          const next = offset + buf.byteLength;
+          a.progress = SeahelmComposerAttach.progressLabel(next, file.size);
+          renderAttachments();
+          sendPiece(next, res.upload);
+        });
+      }, () => fail('could not be read'));
+    };
+    a.progress = SeahelmComposerAttach.progressLabel(0, file.size);
+    sendPiece(0, null);
   }
   renderAttachments();
   const input = $('msgInput');

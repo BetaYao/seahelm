@@ -1,6 +1,6 @@
 // Files attached to the composer: a pasted screenshot, a picked or dropped
 // file. The page runs on another device, so each one is sent to the gateway
-// (`file.upload`) as soon as it is attached and kept on the machine the panes
+// (`file.upload`, or `file.upload_part` in pieces when large) as soon as it is attached and kept on the machine the panes
 // run on. The composer shows it as a thumbnail above the field, not as a path
 // in the text; on send its path goes after the words — an agent opens a path
 // it is given, a shell takes it as an argument. The gateway names the file so
@@ -16,6 +16,23 @@
 
   // What the gateway takes in one message (its `upload::MAX_BYTES`).
   const MAX_BYTES = 10 * 1024 * 1024;
+  // A larger file goes in pieces of this size, read one at a time, so a
+  // phone's video is never held in memory whole as base64 (a Telegram web
+  // view is short of memory) and each piece fits a message.
+  const PIECE = 4 * 1024 * 1024;
+  // The most the gateway takes in pieces (its `upload::MAX_TOTAL`).
+  const MAX_TOTAL = 512 * 1024 * 1024;
+
+  /** Whether a file goes in pieces rather than in one `file.upload`. */
+  function inPieces(file) {
+    return !!file && file.size > PIECE;
+  }
+
+  /** How far along an upload is, as the attachment shows it: "37%". */
+  function progressLabel(sent, total) {
+    if (!total) return '';
+    return `${Math.min(99, Math.floor((sent / total) * 100))}%`;
+  }
 
   /** The files on a paste or drop: `DataTransfer.files`, else its file items
    *  (some browsers hand a pasted screenshot over only as an item). */
@@ -76,7 +93,8 @@
   /** Why a file cannot go, or '' when it can. */
   function refusal(file) {
     if (!file) return 'Nothing to attach';
-    if (file.size > MAX_BYTES) return `${file.name || 'File'} is over ${MAX_BYTES >> 20} MB`;
+    if (file.size > MAX_TOTAL) return `${file.name || 'File'} is over ${MAX_TOTAL >> 20} MB`;
+    if (!file.size) return `${file.name || 'File'} is empty`;
     return '';
   }
 
@@ -91,5 +109,5 @@
     return typeof btoa === 'function' ? btoa(bin) : Buffer.from(bin, 'binary').toString('base64');
   }
 
-  return { MAX_BYTES, filesOf, uploadName, insertPath, composeMessage, pendingCount, isImage, refusal, toBase64 };
+  return { MAX_BYTES, PIECE, MAX_TOTAL, inPieces, progressLabel, filesOf, uploadName, insertPath, composeMessage, pendingCount, isImage, refusal, toBase64 };
 });

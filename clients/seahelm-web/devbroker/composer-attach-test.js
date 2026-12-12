@@ -3,7 +3,7 @@
 // Run:  node devbroker/composer-attach-test.js
 'use strict';
 
-const { filesOf, uploadName, insertPath, composeMessage, pendingCount, isImage, refusal, toBase64, MAX_BYTES } = require('../composer-attach.js');
+const { filesOf, uploadName, insertPath, composeMessage, pendingCount, isImage, refusal, toBase64, MAX_BYTES, PIECE, MAX_TOTAL, inPieces, progressLabel } = require('../composer-attach.js');
 
 let pass = 0, fail = 0;
 const check = (ok, name, extra = '') => {
@@ -48,7 +48,12 @@ check(pendingCount(atts) === 1, 'one still uploading');
 check(isImage({ type: 'image/png' }) && !isImage({ type: 'application/pdf' }), 'images are told apart');
 
 check(refusal({ name: 'a', size: 10 }) === '', 'a small file goes');
-check(/over 10 MB/.test(refusal({ name: 'big.mov', size: MAX_BYTES + 1 })), 'an oversized one is refused by name');
+check(refusal({ name: 'clip.mov', size: 80 * 1024 * 1024 }) === '', "a phone's video goes");
+check(/over 512 MB/.test(refusal({ name: 'big.mov', size: MAX_TOTAL + 1 })), 'an oversized one is refused by name');
+check(/empty/.test(refusal({ name: 'e.txt', size: 0 })), 'an empty one is refused');
+check(!inPieces({ size: PIECE }) && inPieces({ size: PIECE + 1 }), 'past one piece it goes in pieces');
+check(PIECE * 4 / 3 < MAX_BYTES, 'a piece as base64 fits one message');
+check(progressLabel(0, 100) === '0%' && progressLabel(50, 100) === '50%' && progressLabel(100, 100) === '99%', 'progress stops short of 100 until the path is back');
 
 const buf = new Uint8Array(70000).map((_, i) => i % 251).buffer;
 check(toBase64(buf) === Buffer.from(buf).toString('base64'), 'base64 of a buffer larger than one slice');

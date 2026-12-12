@@ -91,6 +91,8 @@ struct Session {
     screen_clipboard_seq: u64,
     /// This page's bitrate, following its link.
     screen_adapt: screen::Adapt,
+    /// Files this page is sending in pieces, by upload id.
+    uploads: HashMap<String, super::upload::Partial>,
 }
 
 /// What the page knows a pane runs: its agent, and the model and effort
@@ -128,6 +130,7 @@ pub async fn run(gw: Arc<Gateway>, socket: WebSocket, meta: Meta) {
         screen_displays_seq: 0,
         screen_clipboard_seq: 0,
         screen_adapt: screen::Adapt::new(None, Instant::now()),
+        uploads: HashMap::new(),
     };
     let mut screen_rx: Option<watch::Receiver<screen::Shared>> = None;
     let mut ticker = tokio::time::interval(PING_EVERY);
@@ -422,7 +425,7 @@ impl Session {
             "ping" | "session.snapshot" | "pane.list" | "fleet.groups" => None,
             // A guest may already type into the pane; a file it attaches only
             // lands on this machine for the message that names it.
-            "file.upload" => None,
+            "file.upload" | "file.upload_part" => None,
             "cards.answer" | "cards.dismiss" | "cards.page" => {
                 let id = str_of(p, "id")?;
                 let cards = self.gw.core.cards().borrow().clone();
@@ -561,6 +564,48 @@ impl Session {
                 match tokio::task::spawn_blocking(move || super::upload::save(&root, &name, &bytes)).await {
                     Ok(Ok(path)) => Ok(json!({"path": path.to_string_lossy()})),
                     Ok(Err(e)) => Err(RpcError::internal(e.to_string())),
+                    Err(e) => Err(RpcError::internal(e.to_string())),
+                }
+            }
+            // A file too large for one message (a phone's video), in pieces
+            // of at most MAX_BYTES, in order: the first (`offset` 0, with
+            // `name` and `total`) answers an `upload` id the rest name; the
+            // last answers the file's `path`, as `file.upload` does. The
+            // pieces of an upload cut off by a dropped socket are swept with
+            // the other drops.
+            "file.upload_part" => {
+                let Some(bytes) = str_of(&p, "b64").and_then(|b| base64::Engine::decode(&base64::engine::general_purpose::STANDARD, b).ok()) else {
+                    return Some(Err(RpcError::invalid_params("b64 required")));
+                };
+                if bytes.len() > super::upload::MAX_BYTES {
+                    return Some(Err(RpcError::invalid_params(format!("a piece is at most {} MB", super::upload::MAX_BYTES >> 20))));
+                }
+                let offset = p.get("offset").and_then(Value::as_u64).unwrap_or(0);
+                let (id, mut part) = match str_of(&p, "upload") {
+                    Some(id) => match self.uploads.remove(id) {
+                        Some(part) => (id.to_string(), part),
+                        None => return Some(Err(RpcError::invalid_params("no such upload"))),
+                    },
+                    None => {
+                        let name = str_of(&p, "name").unwrap_or("file").to_string();
+                        let total = p.get("total").and_then(Value::as_u64).unwrap_or(0);
+                        let root = super::upload::root();
+                        match tokio::task::spawn_blocking(move || super::upload::begin(&root, &name, total)).await {
+                            Ok(Ok(part)) => (format!("{:016x}", rand::random::<u64>()), part),
+                            Ok(Err(e)) => return Some(Err(RpcError::invalid_params(e))),
+                            Err(e) => return Some(Err(RpcError::internal(e.to_string()))),
+                        }
+                    }
+                };
+                let wrote = tokio::task::spawn_blocking(move || super::upload::append(&mut part, offset, &bytes).map(|done| (done, part))).await;
+                match wrote {
+                    Ok(Ok((true, part))) => Ok(json!({"path": part.path.to_string_lossy()})),
+                    Ok(Ok((false, part))) => {
+                        let received = part.written;
+                        self.uploads.insert(id.clone(), part);
+                        Ok(json!({"upload": id, "received": received}))
+                    }
+                    Ok(Err(e)) => Err(RpcError::invalid_params(e)),
                     Err(e) => Err(RpcError::internal(e.to_string())),
                 }
             }
