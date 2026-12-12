@@ -1149,7 +1149,7 @@ const S = {
   // Paging older timeline pages in, per pane: {loading, done}.
   history:{},
   // Pane key → 'text' | 'vt', loaded by surfaceModes(); a pane not in it
-  // takes defaultSurfaceMode() (seahelm's worktrees and phones: text).
+  // takes defaultSurfaceMode() (the timeline).
   surfaceModes: null,
   // paneSessionKey → {cols, rows}, learned from vt.snapshot and remembered so
   // the next mount can decide its layout without attaching first. Persisted
@@ -2561,19 +2561,21 @@ function interruptPane(){
 // Timeline or Terminal is chosen per pane: a shell pane read as a terminal
 // and an agent pane read as a timeline sit side by side in one worktree, and
 // switching one leaves the others as they were. A pane never chosen for opens
-// on the timeline on a share link, or when seahelm opened its worktree (the
-// core's `seahelm_worktree`: a `/new`, First Mate, an agent's `git worktree
-// add`), else as the screen suits (the timeline on a phone). Remembered by pane key,
+// on the timeline, on any screen: only the user's own switch to the terminal
+// (the ⋯ menu's Timeline / Terminal, a shell pane's "Open terminal", a click
+// into a pane on the terminal layout) is remembered. Remembered by pane key,
 // the most recent choices kept.
-const SURFACE_KEY = 'seahelm_surface_modes';
+const SURFACE_KEY = 'seahelm_surface_modes_v2';
 const SURFACE_KEEP = 200;
-try { localStorage.removeItem('seahelm_surface_mode'); } catch (e) {}   // the old page-wide choice
-function defaultSurfaceMode(key){
-  // A shared pane is read by someone following along: the timeline first.
-  if (SHARE_PANE) return 'text';
-  const pane = key && S.panes.get(key);
-  if (pane && pane.seahelm_worktree) return 'text';
-  return (window.innerWidth || 900) <= 760 ? 'text' : 'vt';
+// The old page-wide choice, and the per-pane map from when a desktop screen
+// defaulted to the terminal and a remount remembered it unasked: neither
+// tells a pane the user switched from one they never touched.
+try {
+  localStorage.removeItem('seahelm_surface_mode');
+  localStorage.removeItem('seahelm_surface_modes');
+} catch (e) {}
+function defaultSurfaceMode(){
+  return 'text';
 }
 function surfaceModes(){
   if (!S.surfaceModes) {
@@ -5377,8 +5379,8 @@ function buildLayoutLeaf(node){
   entry.touch = SeahelmTouchScroll.attach(host, {
     target: () => host.querySelector('.xterm-viewport') || t.element || host,
   });
-  el.addEventListener('mousedown', () => focusPane(key));
-  el.addEventListener('touchstart', () => focusPane(key), { passive: true });
+  el.addEventListener('mousedown', () => focusPane(key, true));
+  el.addEventListener('touchstart', () => focusPane(key, true), { passive: true });
 
   // xterm paints its selection onto the canvas, so the browser has no DOM range
   // covering it. A native copy therefore falls back to whatever the browser does
@@ -5451,13 +5453,17 @@ function restoreTermFocus(){
   if (entry) { try { entry.term.focus(); } catch (e) {} }
 }
 
-function focusPane(key){
+/** Move the keyboard to a mounted pane. `byUser` is a click or tap into it:
+ *  only then is its terminal remembered as that pane's choice. A remount (a
+ *  pane closed, the layout changed) moves focus too, and must not make a
+ *  timeline pane a terminal one. */
+function focusPane(key, byUser){
   S.vt.focus = key;
   for (const [k, entry] of S.vt.panes) entry.el.classList.toggle('on', k === key);
   // Clicking into a mirrored pane is choosing it: the tabs follow.
   if (key && key !== S.selPane && S.panes.has(key)) {
     // Its terminal is what was picked, whatever that pane showed before.
-    if (S.vt.panes.has(key)) rememberSurfaceMode(key, 'vt');
+    if (byUser && S.vt.panes.has(key)) rememberSurfaceMode(key, 'vt');
     setSelectedPane(key);
     renderDetailChrome();
     renderSendButton();
