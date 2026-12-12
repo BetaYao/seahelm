@@ -170,10 +170,16 @@ final class ProcessProbeTests: XCTestCase {
         // the same process — on a busy machine it may have exited, or had its pid
         // reused by something unrelated, and the comparison then failed over
         // process mortality rather than buffer hygiene.
-        let padding = String(repeating: "Z", count: 4096)
+        //
+        // The long one is `sleep` itself, given a second interval of zero
+        // written 4 KB long (`sleep` sums its intervals): its argv stays put.
+        // It used to be `sh -c "sleep 5 # <padding>"`, but sh execs a lone
+        // last command, so the padding was gone whenever the read came after
+        // that exec — on a slow CI runner, often.
+        let padding = "0." + String(repeating: "0", count: 4096)
         let long = Process()
-        long.executableURL = URL(fileURLWithPath: "/bin/sh")
-        long.arguments = ["-c", "sleep 5 # \(padding)"]
+        long.executableURL = URL(fileURLWithPath: "/bin/sleep")
+        long.arguments = ["5", padding]
         let short = Process()
         short.executableURL = URL(fileURLWithPath: "/bin/sleep")
         short.arguments = ["5"]
@@ -181,12 +187,11 @@ final class ProcessProbeTests: XCTestCase {
         try short.run()
         defer { long.terminate(); short.terminate() }
 
-        // `run()` returns once the fork is under way; argv is only readable after
-        // the exec has landed.
+        // `run()` returns once the spawn is under way; wait until each reads
+        // as its own command line, not empty nor whatever came before the exec.
+        let landed = { (pid: Int32) in ProcessProbe.argv(of: pid).first?.hasSuffix("sleep") == true }
         let deadline = Date().addingTimeInterval(5)
-        while Date() < deadline,
-              ProcessProbe.argv(of: long.processIdentifier).isEmpty
-                || ProcessProbe.argv(of: short.processIdentifier).isEmpty {
+        while Date() < deadline, !landed(long.processIdentifier) || !landed(short.processIdentifier) {
             usleep(20_000)
         }
 
@@ -202,7 +207,7 @@ final class ProcessProbeTests: XCTestCase {
         XCTAssertEqual(batch[1].argv.count, 2, "short argv came back as \(batch[1].argv)")
         XCTAssertTrue(batch[1].argv[0].hasSuffix("sleep"))
         XCTAssertEqual(batch[1].argv[1], "5")
-        XCTAssertFalse(batch[1].argv.joined().contains("Z"),
+        XCTAssertFalse(batch[1].argv.joined().contains("0000"),
                        "the previous process's bytes bled through the reused buffer")
     }
 
