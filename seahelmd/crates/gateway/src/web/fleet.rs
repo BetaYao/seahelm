@@ -35,6 +35,8 @@ pub fn groups(mode: &str, worktrees: &[Value], panes: &[Value], now: f64) -> Val
                 "id": path, "worktree_path": path, "repository": repo,
                 "status": w["group_status"].as_str().or(w["status"].as_str()).unwrap_or("Unknown"),
                 "is_main_worktree": std::path::Path::new(path).join(".git").is_dir(),
+                // A linked worktree (`.git` a file): the only kind `worktree.delete` takes.
+                "is_linked_worktree": std::path::Path::new(path).join(".git").is_file(),
             });
             for k in ["last_activity_at", "running_since", "title", "pr"] {
                 if !w[k].is_null() {

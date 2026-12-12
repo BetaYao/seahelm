@@ -241,7 +241,9 @@
   #leftcol .fm-rows{background:var(--panel)}
   @media (min-width:761px){ #leftcol .fm-rows{background:transparent;border-radius:0} }
   .fm-row{width:100%;display:flex;gap:12px;padding:12px 16px;min-height:76px;border:0;
-    background:transparent;text-align:left;cursor:pointer;color:inherit;align-items:flex-start}
+    background:transparent;text-align:left;cursor:pointer;color:inherit;align-items:flex-start;
+    /* A long press opens the row's menu: not iOS's own callout or a selection. */
+    -webkit-touch-callout:none;-webkit-user-select:none;user-select:none}
   .fm-row + .fm-row{box-shadow:inset 0 0.5px 0 var(--sep)}
   .fm-row:hover{background:rgba(255,255,255,.04)}
   .fm-row.sel{background:var(--panel2)}
@@ -967,6 +969,18 @@
     <button id="renamePaneBtn" type="button" role="menuitem">Rename pane…</button>
     <button id="splitBtn" type="button" role="menuitem">New pane</button>
     <button id="closePaneBtn" type="button" role="menuitem" class="danger">Close pane…</button>
+    <hr />
+    <button type="button" role="menuitem" data-wt-act="copy">Copy worktree path</button>
+    <button type="button" role="menuitem" data-wt-act="pr">Open pull request</button>
+    <button type="button" role="menuitem" data-wt-act="delete" class="danger">Delete worktree…</button>
+  </div>
+  <!-- A worktree row's menu: a long press on a touch screen, a right click
+       with a mouse. The same items close the pane menu above. -->
+  <div class="menu" id="wtMenu" role="menu" hidden>
+    <button type="button" role="menuitem" data-wt-act="copy">Copy path</button>
+    <button type="button" role="menuitem" data-wt-act="pr">Open pull request</button>
+    <hr />
+    <button type="button" role="menuitem" data-wt-act="delete" class="danger">Delete worktree…</button>
   </div>
 
   <div class="sheet" id="nwSheet" hidden>
@@ -1019,6 +1033,7 @@
 <!-- xterm.js (~120KB on the wire) loads on first use: see loadXterm(). -->
 <script src="./input-coalescer.js"></script>
 <script src="./touch-scroll.js"></script>
+<script src="./long-press.js"></script>
 <script src="./reconnect.js"></script>
 <script src="./vt-apply.js"></script>
 <script src="./term-focus.js"></script>
@@ -1151,6 +1166,8 @@ const S = {
   // Pane key → 'text' | 'vt', loaded by surfaceModes(); a pane not in it
   // takes defaultSurfaceMode() (the timeline).
   surfaceModes: null,
+  // The worktree the open worktree menu acts on (wtMenu, or the pane ⋯).
+  wtMenuPath: null,
   // paneSessionKey → {cols, rows}, learned from vt.snapshot and remembered so
   // the next mount can decide its layout without attaching first. Persisted
   // because that decision happens *before* anything attaches: on a cold visit
@@ -4013,6 +4030,9 @@ function buildFleet(){
       git: w.git || null,
       // The branch's PR, its CI and review — fleet.groups, from the Mac.
       pr: macRow.pr || null,
+      // Whether `worktree.delete` takes it: not a main checkout or a folder.
+      // Unknown (a gateway from before it said) counts as yes; the core still refuses.
+      linked: macRow.is_linked_worktree !== false,
       // First Mate's own "worktree": opened from the title bar, never listed.
       firstMate: entry.panes.some(([, p]) => p && p.first_mate),
       paneCount: w.pane_count || entry.panes.length,
@@ -4202,7 +4222,9 @@ function renderTree(){
          </span>`);
       setText(row.querySelector('.fm-time'), timeText);
       // The row object is rebuilt every paint; the handler must see this one.
-      row.onclick = () => selectWorktree(r);
+      row._wt = r;
+      if (!row._press) wireRowMenu(row);
+      row.onclick = () => { if (!row._press.takeClick()) selectWorktree(r); };
       placeChild(box, row, ri++);
     }
     while (box.children.length > ri) box.lastElementChild.remove();
@@ -4346,6 +4368,99 @@ function showScreen(screen){
     });
   }
   renderMateTodoToggle();
+}
+
+// ── a worktree's menu ──────────────────────────────────────────────────────
+// What the desktop's fleet row offers on a right click and makes sense away
+// from the Mac: its path, its pull request, and deleting it. Opened by a long
+// press or a right click on a row (wtMenu), and at the bottom of the detail's
+// ⋯ for the worktree on screen, so it is found without knowing the gesture.
+// Share pages get none: they may not touch the owner's worktrees.
+
+/** Long press and right click on one list row, wired once per element. */
+function wireRowMenu(row){
+  row._press = SeahelmLongPress.createLongPress({
+    fire: (x, y) => {
+      if (SHARE_PANE || !row._wt) return;
+      if (navigator.vibrate) { try { navigator.vibrate(10); } catch (e) {} }
+      openWorktreeMenu(row._wt, x, y);
+    },
+  });
+  if (SHARE_PANE) return;
+  // Every press starts clean (a right click leaves no click to swallow);
+  // only a primary touch can become a long press.
+  row.addEventListener('pointerdown', (ev) => {
+    row._press.down(ev.button === 0 ? ev.pointerType : 'mouse', ev.clientX, ev.clientY);
+  });
+  row.addEventListener('pointermove', (ev) => row._press.move(ev.clientX, ev.clientY));
+  row.addEventListener('pointerup', () => row._press.up());
+  row.addEventListener('pointercancel', () => row._press.up());
+  row.addEventListener('contextmenu', (ev) => {
+    ev.preventDefault();
+    row._press.contextmenu(ev.clientX, ev.clientY);
+  });
+}
+
+function openWorktreeMenu(row, x, y){
+  const m = $('wtMenu');
+  fillWorktreeItems(m, row);
+  openMenuAt(m, x, y);
+}
+
+/** Show the worktree items in `menu` that fit `row`; none without a row. */
+function fillWorktreeItems(menu, row){
+  S.wtMenuPath = row ? row.path : null;
+  const items = menu.querySelectorAll('[data-wt-act]');
+  const own = !!row && !row.firstMate && !SHARE_PANE;
+  for (const b of items) {
+    const act = b.dataset.wtAct;
+    b.hidden = !own || (act === 'pr' && !(row.pr && row.pr.url));
+    if (act === 'pr' && row && row.pr && row.pr.number) {
+      b.textContent = `Open pull request #${row.pr.number}`;
+    }
+    if (act === 'delete') {
+      if (row && !row.linked) b.hidden = true;
+      b.disabled = !isLinked();
+    }
+  }
+  // A separator shows only between items that do.
+  for (const hr of menu.querySelectorAll('hr')) {
+    const shown = (el, step) => { for (el = el[step]; el && el.tagName !== 'HR'; el = el[step]) if (!el.hidden) return true; return false; };
+    hr.hidden = !shown(hr, 'previousElementSibling') || !shown(hr, 'nextElementSibling');
+  }
+}
+
+function worktreeAction(act){
+  const path = S.wtMenuPath;
+  const row = path && buildFleet().find(r => r.path === path);
+  if (!row) return;
+  if (act === 'copy') {
+    copyToClipboard(row.path).then(() => showActionToast('Path copied')).catch(() => showActionToast('Copy failed', true));
+  } else if (act === 'pr') {
+    if (row.pr && row.pr.url) window.open(row.pr.url, '_blank', 'noopener');
+  } else if (act === 'delete') {
+    deleteWorktree(row);
+  }
+}
+
+/** seahelm-core's `worktree.delete`: its panes end and the directory goes;
+ *  the branch stays, so committed work is never lost. The core refuses a
+ *  worktree with uncommitted changes, and the main checkout, and says why. */
+function deleteWorktree(row){
+  const name = row.title || row.branch || row.path.split('/').pop();
+  const panes = row.panes.length;
+  const ended = panes ? ` Its ${panes === 1 ? 'pane is' : `${panes} panes are`} closed, and anything running in ${panes === 1 ? 'it' : 'them'} is killed.` : '';
+  if (!confirm(`Delete worktree "${name}"?${ended} The branch${row.branch ? ` ${row.branch}` : ''} is kept.`)) return;
+  showActionToast('Deleting…');
+  sendCommand('worktree.delete', { worktree_path: row.path }, (r) => {
+    if (r && r.ok === false) {
+      showActionToast((r.error && r.error.message) || 'Delete failed', true);
+      return;
+    }
+    showActionToast('Worktree deleted');
+    if (S.sel === row.path) backToList();
+    refreshFleetSoon(true);
+  });
 }
 
 function backToList(){
@@ -5650,7 +5765,7 @@ function sendCommand(method, params, onReply){
   if (USER_ACTIONS.has(method)) probeLink(HEARTBEAT_TIMEOUT_MS);
 }
 const USER_ACTIONS = new Set([
-  'pane.send_text', 'cards.answer', 'cards.dismiss', 'worktree.create', 'pane.new', 'pane.close',
+  'pane.send_text', 'cards.answer', 'cards.dismiss', 'worktree.create', 'worktree.delete', 'pane.new', 'pane.close',
   'autopilot.say', 'pane.rename', 'schedule.add', 'schedule.update', 'schedule.set_enabled', 'schedule.remove',
   'schedule.run_now',
 ]);
@@ -5746,6 +5861,7 @@ if (!NARROW.matches) {
 function openMenu(menu, anchor){
   closeMenus();
   menu.hidden = false;
+  menu.style.right = menu.style.bottom = '';
   const r = anchor.getBoundingClientRect();
   const w = menu.offsetWidth;
   menu.style.top = Math.round(r.bottom + 6) + 'px';
@@ -5756,6 +5872,25 @@ function openMenu(menu, anchor){
   const first = menu.querySelector('button[role="menuitem"]:not([hidden]):not(:disabled)')
     || menu.querySelector('button:not([hidden]):not(:disabled)');
   if (first && !COARSE.matches) first.focus({ preventScroll: true });
+}
+/** Open `menu` where a press or a right click landed. On a touch screen it
+ *  rises from the bottom edge instead, under the thumb, as a sheet would. */
+function openMenuAt(menu, x, y){
+  closeMenus();
+  menu.hidden = false;
+  if (COARSE.matches) {
+    menu.style.left = '12px';
+    menu.style.right = '12px';
+    menu.style.top = '';
+    menu.style.bottom = 'calc(12px + env(safe-area-inset-bottom, 0px))';
+    return;
+  }
+  menu.style.right = menu.style.bottom = '';
+  const w = menu.offsetWidth, h = menu.offsetHeight;
+  menu.style.left = Math.round(Math.max(12, Math.min(window.innerWidth - w - 12, x))) + 'px';
+  menu.style.top = Math.round(Math.max(12, Math.min(window.innerHeight - h - 12, y))) + 'px';
+  const first = menu.querySelector('button[role="menuitem"]:not([hidden]):not(:disabled)');
+  if (first) first.focus({ preventScroll: true });
 }
 function closeMenus(){
   for (const m of document.querySelectorAll('.menu')) m.hidden = true;
@@ -5796,9 +5931,13 @@ $('paneMenuBtn').onclick = (ev) => {
   $('splitBtn').disabled = !live || (S.vt.focus || S.selPane) === FM_KEY;
   $('closePaneBtn').disabled = !live;
   $('renamePaneBtn').disabled = !live || (S.vt.focus || S.selPane) === FM_KEY;
+  fillWorktreeItems(m, S.sel && buildFleet().find(r => r.path === S.sel));
   openMenu(m, ev.currentTarget);
 };
 $('copyBtn').onclick = () => copySelection();
+for (const b of document.querySelectorAll('[data-wt-act]')) {
+  b.addEventListener('click', () => worktreeAction(b.dataset.wtAct));
+}
 $('splitBtn').onclick = () => paneAction('pane.new');
 $('renamePaneBtn').onclick = () => {
   closeMenus();
