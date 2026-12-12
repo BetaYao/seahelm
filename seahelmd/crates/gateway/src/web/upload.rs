@@ -7,9 +7,12 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-/// The most one file may be. The socket takes 16 MiB a message and base64
+/// The most one message may carry: a whole file by `file.upload`, or one
+/// piece by `file.upload_part`. The socket takes 16 MiB a message and base64
 /// is 4/3 of the bytes.
 pub const MAX_BYTES: usize = 10 << 20;
+/// The most a file sent in pieces may be: a phone's video, not a disk image.
+pub const MAX_TOTAL: u64 = 512 << 20;
 /// Drops older than this are swept on the next upload.
 const KEEP: Duration = Duration::from_secs(7 * 24 * 3600);
 
@@ -42,6 +45,40 @@ pub fn save(root: &Path, name: &str, bytes: &[u8]) -> std::io::Result<PathBuf> {
     let path = dir.join(safe_name(name));
     std::fs::write(&path, bytes)?;
     Ok(path)
+}
+
+/// A file arriving in pieces (`file.upload_part`), written as they come.
+#[derive(Debug)]
+pub struct Partial {
+    pub path: PathBuf,
+    pub written: u64,
+    pub total: u64,
+}
+
+/// Start a file of `total` bytes: its directory and an empty file.
+pub fn begin(root: &Path, name: &str, total: u64) -> Result<Partial, String> {
+    if total == 0 || total > MAX_TOTAL {
+        return Err(format!("a file must be 1 byte to {} MB", MAX_TOTAL >> 20));
+    }
+    let path = save(root, name, b"").map_err(|e| e.to_string())?;
+    Ok(Partial { path, written: 0, total })
+}
+
+/// Add the piece that starts at `offset`; whether the file is now whole.
+/// Pieces come in order: one for anywhere else is refused, so a lost or
+/// repeated piece never leaves a file that looks whole and is not.
+pub fn append(p: &mut Partial, offset: u64, bytes: &[u8]) -> Result<bool, String> {
+    use std::io::Write;
+    if offset != p.written {
+        return Err(format!("expected the piece at {}, got {offset}", p.written));
+    }
+    if p.written + bytes.len() as u64 > p.total {
+        return Err("more bytes than the file was said to have".into());
+    }
+    let mut f = std::fs::OpenOptions::new().append(true).open(&p.path).map_err(|e| e.to_string())?;
+    f.write_all(bytes).map_err(|e| e.to_string())?;
+    p.written += bytes.len() as u64;
+    Ok(p.written == p.total)
 }
 
 /// Remove drop directories last changed more than `KEEP` before `now`.
@@ -80,6 +117,26 @@ mod tests {
         assert_eq!(std::fs::read(&a).unwrap(), b"one");
         assert_eq!(a.file_name().unwrap(), "shot.png");
         assert!(a.starts_with(tmp.path()));
+    }
+
+    #[test]
+    fn a_file_arrives_in_pieces_in_order() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut p = begin(tmp.path(), "clip.mov", 6).unwrap();
+        assert_eq!(append(&mut p, 0, b"abc"), Ok(false));
+        assert!(append(&mut p, 0, b"abc").is_err(), "a repeated piece is refused");
+        assert!(append(&mut p, 4, b"ef").is_err(), "a gap is refused");
+        assert!(append(&mut p, 3, b"defg").is_err(), "past the total is refused");
+        assert_eq!(append(&mut p, 3, b"def"), Ok(true));
+        assert_eq!(std::fs::read(&p.path).unwrap(), b"abcdef");
+        assert_eq!(p.path.file_name().unwrap(), "clip.mov");
+    }
+
+    #[test]
+    fn sizes_out_of_range_are_refused() {
+        let tmp = tempfile::tempdir().unwrap();
+        assert!(begin(tmp.path(), "a", 0).is_err());
+        assert!(begin(tmp.path(), "a", MAX_TOTAL + 1).is_err());
     }
 
     #[test]
