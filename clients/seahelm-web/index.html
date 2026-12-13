@@ -247,6 +247,10 @@
   .fm-row + .fm-row{box-shadow:inset 0 0.5px 0 var(--sep)}
   .fm-row:hover{background:rgba(255,255,255,.04)}
   .fm-row.sel{background:var(--panel2)}
+  /* Being deleted: dimmed and still, until the core answers. */
+  .fm-row.deleting{cursor:default;pointer-events:none}
+  .fm-row.deleting .fm-txt{opacity:.5}
+  .fm-row.deleting .fm-spin{border-color:var(--muted);border-right-color:transparent}
   @media (min-width:761px){
     .fm-row{min-height:0;padding:10px 12px;border-radius:10px;gap:10px;margin-bottom:2px}
     .fm-row + .fm-row{box-shadow:none}
@@ -1034,6 +1038,7 @@
 <script src="./input-coalescer.js"></script>
 <script src="./touch-scroll.js"></script>
 <script src="./long-press.js"></script>
+<script src="./worktree-removal.js"></script>
 <script src="./reconnect.js"></script>
 <script src="./vt-apply.js"></script>
 <script src="./term-focus.js"></script>
@@ -1136,6 +1141,9 @@ const SHARE_TOKEN = (() => {
   try { return SHARE_PANE && new URLSearchParams(location.search).get('share') || null; }
   catch (e) { return null; }
 })();
+
+// Worktrees being deleted from here, and just deleted (worktree-removal.js).
+const removals = SeahelmWorktreeRemoval.createRemovals();
 
 const S = {
   mac:'testmac', transport:null,   // transport: null | 'gateway'
@@ -4068,7 +4076,7 @@ function buildFleet(){
       panes: entry.panes,
     });
   }
-  return rows;
+  return removals.apply(rows);
 }
 
 /**
@@ -4214,8 +4222,9 @@ function renderTree(){
         treeRowEls.set(r.path, row);
       }
       const st = shownStatus(r.status, r.unseen);
-      const sel = S.sel === r.path;
-      row.className = 'fm-row' + (sel ? ' sel' : '');
+      const sel = S.sel === r.path && !r.deleting;
+      row.className = 'fm-row' + (sel ? ' sel' : '') + (r.deleting ? ' deleting' : '');
+      if (r.deleting) row.setAttribute('aria-busy', 'true'); else row.removeAttribute('aria-busy');
       if (sel) row.setAttribute('aria-current', 'true'); else row.removeAttribute('aria-current');
       const [, lead] = leadPane(r);
       const who = r.panes.length > 1 ? `${r.panes.length} panes`
@@ -4227,15 +4236,16 @@ function renderTree(){
       if (r.subtitle && r.subtitle !== r.title) meta.push(r.subtitle);
       // An open decision speaks louder than the status: a suggestion comes in
       // as the agent goes idle, and "Idle" is exactly what it is not asking for.
-      const decision = rowDecision(r);
-      const label = decision ? SeahelmPanePick.decisionLabel(decision.type) : SeahelmPanePick.statusLabel(st);
-      const labelColor = decision ? STC.waiting : STC[st];
-      const msg = decision ? decisionSummary(decision) : String(lead.last_message || '').trim();
+      const decision = r.deleting ? null : rowDecision(r);
+      const label = r.deleting ? 'Deleting…'
+        : decision ? SeahelmPanePick.decisionLabel(decision.type) : SeahelmPanePick.statusLabel(st);
+      const labelColor = r.deleting ? 'var(--muted)' : decision ? STC.waiting : STC[st];
+      const msg = r.deleting ? '' : decision ? decisionSummary(decision) : String(lead.last_message || '').trim();
       const timeText = rowTimeText(r.runningSince, r.lastActivityAt);
       // The clock goes in after, as text: it moves every second, and inside the
       // HTML it would make every row look changed on every paint.
       setHTML(row,
-        statusDotHTML(st, 'fm-dot') +
+        (r.deleting ? '<span class="fm-dot"><span class="fm-spin"></span></span>' : statusDotHTML(st, 'fm-dot')) +
         `<span class="fm-txt">
            <span class="fm-l1">
              <span class="fm-name">${esc(r.title)}</span>
@@ -4253,7 +4263,7 @@ function renderTree(){
       // The row object is rebuilt every paint; the handler must see this one.
       row._wt = r;
       if (!row._press) wireRowMenu(row);
-      row.onclick = () => { if (!row._press.takeClick()) selectWorktree(r); };
+      row.onclick = () => { if (!row._press.takeClick() && !r.deleting) selectWorktree(r); };
       placeChild(box, row, ri++);
     }
     while (box.children.length > ri) box.lastElementChild.remove();
@@ -4431,6 +4441,7 @@ function wireRowMenu(row){
 }
 
 function openWorktreeMenu(row, x, y){
+  if (row && row.deleting) return;
   const m = $('wtMenu');
   fillWorktreeItems(m, row);
   openMenuAt(m, x, y);
@@ -4480,14 +4491,21 @@ function deleteWorktree(row){
   const panes = row.panes.length;
   const ended = panes ? ` Its ${panes === 1 ? 'pane is' : `${panes} panes are`} closed, and anything running in ${panes === 1 ? 'it' : 'them'} is killed.` : '';
   if (!confirm(`Delete worktree "${name}"?${ended} The branch${row.branch ? ` ${row.branch}` : ''} is kept.`)) return;
-  showActionToast('Deleting…');
+  // The row stays where it is, marked, until the core answers; its panes
+  // end along the way, so the worktree on screen is no place to wait.
+  if (!isLinked()) { showActionToast('Not connected', true); return; }
+  removals.begin(row);
+  if (S.sel === row.path) backToList();
+  renderTree();
   sendCommand('worktree.delete', { worktree_path: row.path }, (r) => {
     if (r && r.ok === false) {
+      removals.fail(row.path);
       showActionToast((r.error && r.error.message) || 'Delete failed', true);
+      refreshFleetSoon(true);
       return;
     }
+    removals.done(row.path);
     showActionToast('Worktree deleted');
-    if (S.sel === row.path) backToList();
     refreshFleetSoon(true);
   });
 }
