@@ -56,6 +56,18 @@ final class GatewaySettingsPages: NSObject {
     private let screenPermissionLabel = NSTextField(labelWithString: "")
     private lazy var screenPermissionButton = SettingsControls.button(
         "Grant permissions\u{2026}", target: self, action: #selector(grantScreenPermissionsClicked))
+    private lazy var voiceToggle = SettingsControls.toggle(
+        on: false, target: self, action: #selector(voiceChanged))
+    private let voiceModelPopup = NSPopUpButton()
+    private let voiceLanguagePopup = NSPopUpButton()
+    private let voiceStatusLabel = NSTextField(labelWithString: "")
+    private lazy var voiceRetryButton = SettingsControls.button(
+        "Try again", target: self, action: #selector(voiceRetryClicked))
+    private var voice = GatewayVoiceStatus()
+    /// Languages offered, as config writes them; "" detects it.
+    private static let voiceLanguages: [(code: String, title: String)] = [
+        ("", "Detect"), ("zh", "中文"), ("en", "English"), ("ja", "日本語"),
+    ]
     private var pairingPane: PairingPaneView?
     private var devicesList: GatewayDevicesListView?
     private var shareLinksList: ShareLinksListView?
@@ -106,6 +118,8 @@ final class GatewaySettingsPages: NSObject {
             reload()
         case "gateway.status_changed":
             refreshStatus()
+        case "voice.changed":
+            refreshVoice()
         case "devices.changed":
             devicesList?.reload()
         case "share.changed":
@@ -131,6 +145,7 @@ final class GatewaySettingsPages: NSObject {
             telegramTokenField, telegramDefaultChatField, telegramAPIField, telegramMiniAppField, telegramEnabledToggle,
             telegramSetupButton, telegramTestButton, copyMiniAppButton,
             webEnabledToggle, webPortField, webPublicURLField, webOpenPageButton,
+            voiceToggle, voiceModelPopup, voiceLanguagePopup, voiceRetryButton,
         ]
         for control in controls { control.isEnabled = up }
         telegramUsersView.isEditable = up
@@ -170,7 +185,39 @@ final class GatewaySettingsPages: NSObject {
         webPublicURLField.placeholderString = "http://127.0.0.1:\(w.port)/"
         screenControlToggle.state = w.screenControl ? .on : .off
         refreshScreenPermissions()
+        voiceToggle.state = settings.voice.enabled ? .on : .off
+        voiceModelPopup.selectItem(withTitle: settings.voice.model)
+        let language = settings.voice.language ?? ""
+        let index = Self.voiceLanguages.firstIndex { $0.code == language } ?? 0
+        voiceLanguagePopup.selectItem(at: index)
+        refreshVoice()
         renderStatus()
+    }
+
+    private func refreshVoice() {
+        GatewayClient.voiceStatus { [weak self] result in
+            guard let self, case .success(let voice) = result else { return }
+            self.voice = voice
+            self.renderVoice()
+        }
+    }
+
+    private func renderVoice() {
+        if voiceModelPopup.numberOfItems != voice.models.count, !voice.models.isEmpty {
+            voiceModelPopup.removeAllItems()
+            for m in voice.models {
+                voiceModelPopup.addItem(withTitle: m.name)
+                voiceModelPopup.lastItem?.toolTip = "\(m.note), about \(m.megabytes) MB"
+            }
+            voiceModelPopup.selectItem(withTitle: settings.voice.model)
+        }
+        voiceStatusLabel.stringValue = voice.summary
+        voiceStatusLabel.textColor = voice.state == "failed" ? .systemRed : SettingsPalette.secondary
+        voiceRetryButton.isHidden = voice.state != "failed"
+        let usable = reachable && voice.compiled
+        voiceToggle.isEnabled = usable
+        voiceModelPopup.isEnabled = usable && settings.voice.enabled
+        voiceLanguagePopup.isEnabled = usable && settings.voice.enabled
     }
 
     private func renderStatus() {
@@ -521,6 +568,18 @@ final class GatewaySettingsPages: NSObject {
         screenPermissionLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         refreshScreenPermissions()
 
+        voiceStatusLabel.font = .systemFont(ofSize: 11)
+        voiceStatusLabel.textColor = SettingsPalette.secondary
+        voiceStatusLabel.lineBreakMode = .byTruncatingTail
+        voiceStatusLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        voiceModelPopup.target = self
+        voiceModelPopup.action = #selector(voiceChanged)
+        voiceLanguagePopup.removeAllItems()
+        voiceLanguagePopup.addItems(withTitles: Self.voiceLanguages.map(\.title))
+        voiceLanguagePopup.target = self
+        voiceLanguagePopup.action = #selector(voiceChanged)
+        voiceRetryButton.isHidden = true
+
         let pane = PairingPaneView()
         let devices = GatewayDevicesListView()
         let links = ShareLinksListView()
@@ -556,6 +615,18 @@ final class GatewaySettingsPages: NSObject {
                                  control: screenControlToggle,
                                  accessibilityId: "settings.hostGateway.screenControl"),
                 SettingsRow.actions([screenPermissionButton], leading: [screenPermissionLabel]),
+            ]),
+            SettingsGroupView(title: "Voice input", rows: [
+                SettingsRow.make("Write down what you say",
+                                 subtitle: "The microphone in the web client and voice notes sent to the Telegram bot are written down on this Mac by whisper.cpp \u{2014} the sound never leaves it. The web client puts the words in the message field for you to read before sending; Telegram shows them back and runs them. Turning it on downloads the speech model once (about 550 MB, kept in ~/.cache/seahelm/whisper).",
+                                 control: voiceToggle,
+                                 accessibilityId: "settings.voice.enabled"),
+                SettingsRow.make("Model", control: voiceModelPopup, accessibilityId: "settings.voice.model"),
+                SettingsRow.make("Language",
+                                 subtitle: "Detect follows each recording; fixing one helps with short clips.",
+                                 control: voiceLanguagePopup,
+                                 accessibilityId: "settings.voice.language"),
+                SettingsRow.actions([voiceRetryButton], leading: [voiceStatusLabel]),
             ]),
             SettingsGroupView(title: "Browser access", rows: [
                 SettingsRow.stacked(nil,
@@ -599,6 +670,23 @@ final class GatewaySettingsPages: NSObject {
         if on { ScreenShareService.requestPermissions() }
         write(["web": ["screen_control": on]])
         refreshScreenPermissions()
+    }
+
+    @objc private func voiceChanged() {
+        var patch: [String: Any] = ["enabled": voiceToggle.state == .on]
+        if let model = voiceModelPopup.titleOfSelectedItem { patch["model"] = model }
+        let index = max(0, voiceLanguagePopup.indexOfSelectedItem)
+        let code = Self.voiceLanguages[min(index, Self.voiceLanguages.count - 1)].code
+        patch["language"] = code.isEmpty ? NSNull() : code
+        write(["voice": patch])
+    }
+
+    @objc private func voiceRetryClicked() {
+        GatewayClient.fetchVoiceModel { [weak self] result in
+            guard let self, case .success(let voice) = result else { return }
+            self.voice = voice
+            self.renderVoice()
+        }
     }
 
     @objc private func grantScreenPermissionsClicked() {

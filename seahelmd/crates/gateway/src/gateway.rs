@@ -54,6 +54,8 @@ pub struct Gateway {
     pub runtime: tokio::runtime::Handle,
     /// The remote screen: the app's frames, the pages watching them.
     pub screen: Arc<crate::screen::ScreenHub>,
+    /// Speech to text for the web's microphone and Telegram's voice notes.
+    pub voice: Arc<crate::voice::Voice>,
 }
 
 impl Gateway {
@@ -71,6 +73,7 @@ impl Gateway {
             connected_devices: Mutex::new(Default::default()),
             runtime,
             screen: crate::screen::ScreenHub::new(),
+            voice: crate::voice::Voice::new(),
         })
     }
 
@@ -120,6 +123,7 @@ impl Gateway {
                          "bot_username": tg.bot_username, "error": tg.error},
             "core": {"reachable": self.core.reachable()},
             "screen": {"control": cfg.web.screen_control, "provider": self.screen.provider_connected(), "viewers": self.screen.viewer_labels()},
+            "voice": self.voice.status(&cfg.voice),
         })
     }
 

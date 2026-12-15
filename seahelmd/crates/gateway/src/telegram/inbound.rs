@@ -69,6 +69,20 @@ pub fn addressing_hint(bot_username: Option<&str>) -> String {
 /// How long a group goes between addressing hints.
 pub const ADDRESSING_HINT_WINDOW: f64 = 600.0;
 
+/// Whether a voice note is worth listening to: what it says could be an
+/// order. In a private chat any is; in a group only a reply to the bot, the
+/// one way a voice note can be aimed at it. The sender gate is the caller's.
+pub fn voice_is_for_bot(message: &Message, bot_username: Option<&str>) -> bool {
+    if message.voice.is_none() {
+        return false;
+    }
+    if message.chat.is_private() {
+        return true;
+    }
+    let replied = message.reply_to_message.as_ref().and_then(|r| r.from.as_ref()).and_then(|f| f.username.as_deref());
+    matches!((replied, bot_username), (Some(r), Some(b)) if !b.is_empty() && r.eq_ignore_ascii_case(b))
+}
+
 /// Bot commands are `/name` (optionally `/name@bot`); a path is not one.
 /// `//name` is one too: the agent's own command, passed on with one slash by
 /// the command language, so in a group it is aimed at the bot as `/name` is.
@@ -239,6 +253,7 @@ pub(crate) mod tests {
             caption: None,
             photo: None,
             document: None,
+            voice: None,
             reply_to_message: None,
         }
     }
@@ -278,6 +293,23 @@ pub(crate) mod tests {
         assert!(order(&to_other, "yes", &c, BOT).is_none());
         // Someone off the list in a group is never an unaddressed order.
         assert!(!is_unaddressed_order(&msg(-5, "group", Some(user(9, None)), "hello"), &c, BOT));
+    }
+
+    #[test]
+    fn voice_notes_are_listened_to_where_they_could_be_orders() {
+        use crate::telegram::api::VoiceNote;
+        let note = Some(VoiceNote { file_id: "v".into(), duration: 3, file_size: None });
+        let mut private = msg(7, "private", Some(user(7, None)), "");
+        assert!(!voice_is_for_bot(&private, BOT), "no voice, nothing to hear");
+        private.voice = note.clone();
+        assert!(voice_is_for_bot(&private, BOT));
+        let mut group = msg(-5, "supergroup", Some(user(42, None)), "");
+        group.voice = note;
+        assert!(!voice_is_for_bot(&group, BOT));
+        group.reply_to_message = Some(ReplyTarget { message_id: 3, from: Some(user(1, Some("Helm_Bot"))) });
+        assert!(voice_is_for_bot(&group, BOT));
+        group.reply_to_message = Some(ReplyTarget { message_id: 3, from: Some(user(2, Some("bob"))) });
+        assert!(!voice_is_for_bot(&group, BOT));
     }
 
     #[test]

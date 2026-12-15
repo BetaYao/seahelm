@@ -29,11 +29,32 @@ impl Adapter {
         // otherwise have every stranger's image fetched onto this disk.
         let may_order = m.from.as_ref().is_some_and(|f| cfg.allows(f.id, f.username.as_deref()));
         let paths = if may_order { self.download_media(&m).await } else { Vec::new() };
-        let text = inbound::compose_order_text(&paths, m.body());
+        let chat = m.chat.id.to_string();
+        // A voice note stands for what it says: written down here, shown back
+        // so a mishearing is seen, then taken as if typed.
+        let spoken = if may_order && inbound::voice_is_for_bot(&m, bot_name) {
+            match self.hear(&m).await {
+                Ok(words) => {
+                    self.say(&chat, &format!("🎙 {words}"));
+                    Some(words)
+                }
+                Err(why) => {
+                    self.say(&chat, &format!("🎙 {why}"));
+                    return;
+                }
+            }
+        } else {
+            None
+        };
+        let body = match (&spoken, m.body()) {
+            (Some(words), Some(caption)) if !caption.trim().is_empty() => Some(format!("{}\n{words}", caption.trim())),
+            (Some(words), _) => Some(words.clone()),
+            (None, b) => b.map(str::to_string),
+        };
+        let text = inbound::compose_order_text(&paths, body.as_deref());
         if text.is_empty() {
             return;
         }
-        let chat = m.chat.id.to_string();
 
         // `/start` is Telegram's own front door (the Start button, and a
         // deep link carrying a pairing code). Answered here, never run.
@@ -334,6 +355,23 @@ impl Adapter {
                 eprintln!("seahelm-gateway: telegram: rule prompt to {} failed: {e}", pane.session_key);
             }
         });
+    }
+
+    /// What a voice note says, or why it was not written down.
+    async fn hear(&self, m: &Message) -> Result<String, String> {
+        let note = m.voice.as_ref().ok_or("no voice note")?;
+        let live = self.live().ok_or("Telegram is not connected")?;
+        if note.file_size.is_some_and(|s| s as usize > super::api::MAX_FILE_BYTES) {
+            return Err("That voice note is too long to download.".into());
+        }
+        let file = live.bot.get_file(&note.file_id).await.map_err(|e| format!("Could not fetch the voice note: {e}"))?;
+        let path = file.file_path.filter(|p| !p.is_empty()).ok_or("Could not fetch the voice note.")?;
+        let bytes = live.bot.download_file(&path).await.map_err(|e| format!("Could not fetch the voice note: {e}"))?;
+        let words = self.gw.voice.transcribe(&self.gw, crate::voice::Audio::OggOpus(bytes), None).await?;
+        if note.duration > crate::voice::audio::MAX_SECONDS {
+            return Ok(format!("{words} …"));
+        }
+        Ok(words)
     }
 
     /// The largest photo, or an image sent as a file, saved under

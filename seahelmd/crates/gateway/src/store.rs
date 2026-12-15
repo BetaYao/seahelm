@@ -104,6 +104,27 @@ pub fn url_host(url: &str) -> Option<String> {
 pub struct Config {
     pub web: WebConfig,
     pub telegram: TelegramConfig,
+    pub voice: VoiceConfig,
+}
+
+/// Speech to text for seahelm-web's microphone and Telegram's voice notes,
+/// done on this machine by whisper.cpp (`crate::voice`).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct VoiceConfig {
+    pub enabled: bool,
+    /// Which whisper model to fetch (`crate::voice::model::MODELS`).
+    pub model: String,
+    /// A model file already on this machine, used instead of fetching one.
+    pub model_path: Option<String>,
+    /// `zh`, `en`, … to fix the language; empty or `auto` detects it.
+    pub language: Option<String>,
+}
+
+impl Default for VoiceConfig {
+    fn default() -> Self {
+        Self { enabled: false, model: crate::voice::model::DEFAULT.into(), model_path: None, language: None }
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]

@@ -29,6 +29,18 @@ percent-encoding = "2"
 regex = "1"
 fancy-regex = "0.14"
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
+# Voice input (`voice` feature): whisper.cpp for speech to text, libopus and
+# an Ogg reader for Telegram's voice notes. Off by default: whisper.cpp and
+# libopus build with cmake and a C++ compiler; scripts/build-seahelmd.sh turns
+# it on for the macOS app.
+whisper-rs = { version = "0.16", optional = true }
+opus = { version = "0.4", optional = true }
+ogg = { version = "0.9", optional = true }
+
+[features]
+voice = ["dep:whisper-rs", "dep:opus", "dep:ogg"]
+# Voice with whisper.cpp on the GPU (Apple Silicon and Intel Macs).
+voice-metal = ["voice", "whisper-rs/metal"]
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

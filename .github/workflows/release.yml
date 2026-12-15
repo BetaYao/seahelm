@@ -295,6 +295,7 @@ jobs:
           cargo build --release --locked
           -p seahelmd -p seahelm-core -p seahelm-cli -p seahelm-gateway -p seahelm-core-hooks
           --bin seahelmd --bin seahelm-core --bin seahelm --bin seahelm-gateway --bin seahelm-hook
+          ${{ matrix.name == 'macos-arm64' && '--features seahelm-gateway/voice-metal' || '' }}
 
       - name: Build the client
         working-directory: clients/gpui
