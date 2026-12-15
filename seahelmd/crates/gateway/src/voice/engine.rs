@@ -29,6 +29,27 @@ pub fn unload_if_idle(idle: Duration) {
 
 /// `pcm` (16 kHz mono) as text. `language` None detects it.
 pub fn transcribe(model: &Path, pcm: &[f32], language: Option<&str>, prompt: &str) -> Result<String, String> {
+    run(model, pcm, language, prompt, None)
+}
+
+/// Load the model and write down a second of quiet, so the Metal shaders
+/// whisper.cpp compiles from source on its first use (seconds, the first
+/// time after a whisper.cpp or macOS update; cached by the system after)
+/// are compiled while nobody waits; then let the model go.
+pub fn warm_up(model: &Path) -> Result<(), String> {
+    // Already loaded: a clip came first and compiled them.
+    if ENGINE.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|l| l.path == model) {
+        return Ok(());
+    }
+    let started = Instant::now();
+    let quiet: Vec<f32> = (0..super::audio::RATE).map(|i| ((i * 7919) % 200) as f32 / 200.0 * 1e-3).collect();
+    run(model, &quiet, None, "", Some(4))?;
+    unload_if_idle(Duration::ZERO);
+    eprintln!("seahelm-gateway: voice: warmed up in {:.1}s", started.elapsed().as_secs_f32());
+    Ok(())
+}
+
+fn run(model: &Path, pcm: &[f32], language: Option<&str>, prompt: &str, max_tokens: Option<i32>) -> Result<String, String> {
     // Without this whisper.cpp prints every layer it loads to stderr, which
     // is the gateway's log.
     whisper_rs::install_logging_hooks();
@@ -39,7 +60,11 @@ pub fn transcribe(model: &Path, pcm: &[f32], language: Option<&str>, prompt: &st
     if slot.is_none() {
         let started = Instant::now();
         let path = model.to_str().ok_or("model path is not UTF-8")?;
-        let ctx = WhisperContext::new_with_params(path, WhisperContextParameters::default()).map_err(|e| format!("loading {}: {e}", model.display()))?;
+        // Flash attention: what whisper-cli runs with; whisper-rs leaves it
+        // off. The same words, the encoder a little faster on the GPU.
+        let mut cp = WhisperContextParameters::default();
+        cp.flash_attn(true);
+        let ctx = WhisperContext::new_with_params(path, cp).map_err(|e| format!("loading {}: {e}", model.display()))?;
         eprintln!("seahelm-gateway: voice: loaded {} in {:.1}s", model.display(), started.elapsed().as_secs_f32());
         *slot = Some(Loaded { path: model.to_path_buf(), ctx, used: Instant::now() });
     }
@@ -51,6 +76,9 @@ pub fn transcribe(model: &Path, pcm: &[f32], language: Option<&str>, prompt: &st
     params.set_n_threads(std::thread::available_parallelism().map(|n| n.get().min(8)).unwrap_or(4) as i32);
     if !prompt.is_empty() {
         params.set_initial_prompt(prompt);
+    }
+    if let Some(n) = max_tokens {
+        params.set_max_tokens(n);
     }
     params.set_no_context(true);
     params.set_no_timestamps(true);
@@ -72,6 +100,8 @@ pub fn transcribe(model: &Path, pcm: &[f32], language: Option<&str>, prompt: &st
             text.push_str(&s);
         }
     }
-    eprintln!("seahelm-gateway: voice: {:.1}s of audio in {:.1}s", pcm.len() as f32 / super::audio::RATE as f32, started.elapsed().as_secs_f32());
+    if max_tokens.is_none() {
+        eprintln!("seahelm-gateway: voice: {:.1}s of audio in {:.1}s", pcm.len() as f32 / super::audio::RATE as f32, started.elapsed().as_secs_f32());
+    }
     Ok(text)
 }
