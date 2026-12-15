@@ -3,7 +3,7 @@
 // Run:  node devbroker/voice-input-test.js
 'use strict';
 
-const { RATE, offered, available, encodeWav, insertWords, clockLabel, toBase64 } = require('../voice-input.js');
+const { RATE, HOLD_MS, offered, available, encodeWav, insertWords, clockLabel, toBase64, Downsampler, toPcm16, pressOutcome } = require('../voice-input.js');
 
 let pass = 0, fail = 0;
 const check = (ok, name, extra = '') => {
@@ -50,6 +50,26 @@ check(!available({ isSecureContext: true, navigator: {}, MediaRecorder: function
 
 const big = new Uint8Array(100000).map((_, i) => i & 255);
 check(Buffer.from(toBase64(big.buffer), 'base64').equals(Buffer.from(big)), 'base64 survives a large buffer');
+
+// Live recording: 48 kHz in, 16 kHz out, a chunk at a time.
+const down = new Downsampler(48000, RATE);
+const a = down.push(new Float32Array([0, 0.3, 0.6, 0.9, 0.9, 0.9, 1]));
+check(a.length === 2 && Math.abs(a[0] - 0.3) < 1e-6 && Math.abs(a[1] - 0.9) < 1e-6, 'each output is the mean of three inputs');
+const b = down.push(new Float32Array([1, 1, 0, 0, 0]));
+check(b.length === 2 && b[0] === 1 && b[1] === 0, 'a sample left over carries into the next chunk');
+const odd = new Downsampler(44100, RATE);
+let n = 0;
+for (let i = 0; i < 10; i++) n += odd.push(new Float32Array(4410)).length;
+check(Math.abs(n - 16000) <= 1, 'one second at 44.1 kHz is one second at 16 kHz', String(n));
+const pcm = new DataView(toPcm16(new Float32Array([0.5, -1, 2])));
+check(pcm.byteLength === 6 && pcm.getInt16(0, true) === 16383 && pcm.getInt16(2, true) === -32768 && pcm.getInt16(4, true) === 32767,
+  'PCM is little-endian 16-bit, clipped');
+
+check(pressOutcome(100, 0, 0) === 'tap', 'a short press is a tap');
+check(pressOutcome(HOLD_MS, 3, -10) === 'hold', 'held, a little wobble is still a hold');
+check(pressOutcome(2000, 0, -70) === 'cancel', 'held and slid up cancels');
+check(pressOutcome(2000, 130, 0) === 'cancel', 'held and slid far sideways cancels');
+check(pressOutcome(2000, 0, 50) === 'hold', 'down a little does not');
 
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

@@ -12,7 +12,10 @@ pub mod audio;
 mod engine;
 pub mod model;
 pub mod prompt;
+pub mod stream;
 
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -54,6 +57,8 @@ pub struct Voice {
     busy: tokio::sync::Mutex<()>,
     /// The model this process has warmed up (`warm_up`), or is warming.
     warmed: Mutex<Option<std::path::PathBuf>>,
+    /// Raised to cut a provisional pass short when final words are wanted.
+    abort_partial: Arc<AtomicBool>,
 }
 
 /// Why a clip was not transcribed, said to the user as is.
@@ -154,13 +159,83 @@ impl Voice {
     /// its worktree first among the names whisper is taught.
     pub async fn transcribe(&self, gw: &Arc<Gateway>, audio: Audio, pane: Option<&str>) -> Result<String, Refusal> {
         let cfg = gw.store().config.voice.clone();
+        let path = self.usable(&cfg)?;
+        let language = fixed_language(&cfg);
+        let prompt = self.prompt(gw, language.as_deref(), pane).await;
+        let _turn = self.busy.lock().await;
+        let text = tokio::task::spawn_blocking(move || listen(&path, audio, language.as_deref(), &prompt).map(|t| prompt::clean(&t, &prompt)))
+            .await
+            .map_err(|e| e.to_string())??;
+        if text.is_empty() {
+            return Err("Heard nothing to write down.".into());
+        }
+        Ok(text)
+    }
+
+    /// A stream for words said live (`stream`), its prompt worked out now,
+    /// and the model loaded meanwhile, so it is in memory by the time the
+    /// user stops speaking.
+    pub async fn open_stream(&self, gw: &Arc<Gateway>, pane: Option<&str>) -> Result<stream::Stream, Refusal> {
+        let cfg = gw.store().config.voice.clone();
+        let path = self.usable(&cfg)?;
+        #[cfg(feature = "voice")]
+        {
+            let model = path.clone();
+            tokio::task::spawn_blocking(move || {
+                if let Err(e) = engine::preload(&model) {
+                    eprintln!("seahelm-gateway: voice: {e}");
+                }
+            });
+        }
+        let language = fixed_language(&cfg);
+        let prompt = self.prompt(gw, language.as_deref(), pane).await;
+        Ok(stream::Stream::new(path, prompt, language))
+    }
+
+    /// The words so far, written down quickly; None when another pass holds
+    /// the model (this one is skipped: the next half second brings another),
+    /// or when there was nothing to hear. With the language whisper heard.
+    pub async fn partial(&self, model: PathBuf, job: &stream::PartialJob, prompt: String) -> Option<(String, Option<String>)> {
+        let _turn = self.busy.try_lock().ok()?;
+        // Final words are waiting for the model: leave it to them. (`finish`
+        // lowers the flag once it holds the model, so it never stays up.)
+        if self.abort_partial.load(Ordering::Relaxed) {
+            return None;
+        }
+        let (pcm, language, abort) = (job.pcm.clone(), job.language.clone(), self.abort_partial.clone());
+        let heard = tokio::task::spawn_blocking(move || listen_pcm(&model, &pcm, language.as_deref(), &prompt, true, Some(abort)).map(|(t, l)| (prompt::clean(&t, &prompt), l)))
+            .await
+            .ok()?
+            .ok()?;
+        Some(heard)
+    }
+
+    /// The words that stay: the whole stream, the careful way. A provisional
+    /// pass still running is cut short rather than waited out.
+    pub async fn finish(&self, stream: &mut stream::Stream) -> Result<String, Refusal> {
+        let (model, prompt, language) = (stream.model.clone(), stream.prompt.clone(), stream.language());
+        let pcm = stream.take_pcm();
+        self.abort_partial.store(true, Ordering::Relaxed);
+        let _turn = self.busy.lock().await;
+        self.abort_partial.store(false, Ordering::Relaxed);
+        let text = tokio::task::spawn_blocking(move || listen_pcm(&model, &pcm, language.as_deref(), &prompt, false, None).map(|(t, _)| prompt::clean(&t, &prompt)))
+            .await
+            .map_err(|e| e.to_string())??;
+        if text.is_empty() {
+            return Err("Heard nothing to write down.".into());
+        }
+        Ok(text)
+    }
+
+    /// The model to listen with, or why there is none to use.
+    fn usable(&self, cfg: &VoiceConfig) -> Result<PathBuf, Refusal> {
         if !COMPILED {
             return Err("This seahelm-gateway was built without voice input.".into());
         }
         if !cfg.enabled {
             return Err("Voice input is off. Turn it on in Seahelm Settings ▸ Pairing ▸ Voice input.".into());
         }
-        if !self.ready(&cfg) {
+        if !self.ready(cfg) {
             let f = self.lock();
             return Err(if f.running && f.total > 0 {
                 format!("The speech model is still downloading ({}%).", f.got * 100 / f.total)
@@ -170,25 +245,18 @@ impl Voice {
                 format!("The speech model is not on this Mac yet{}.", f.error.as_deref().map(|e| format!(" ({e})")).unwrap_or_default())
             });
         }
-        let path = model::path_for(&cfg.model, cfg.model_path.as_deref())?;
-        let language = cfg.language.clone().filter(|l| !l.is_empty() && l != "auto");
-        let prompt = {
-            // The words are in the language First Mate speaks with this user,
-            // unless the user fixed one.
-            let lang = match &language {
-                Some(l) => Some(l.clone()),
-                None => gw.core.call("autopilot.state", json!({})).await.ok().and_then(|s| s["language"].as_str().map(str::to_string)),
-            };
-            prompt::initial_prompt(lang.as_deref(), &self.terms(gw, pane).await)
+        model::path_for(&cfg.model, cfg.model_path.as_deref())
+    }
+
+    /// What whisper is told first: a line in the language the words are in
+    /// — the user's fixed one, else the one First Mate speaks with them —
+    /// and the fleet's names, `pane`'s worktree first.
+    async fn prompt(&self, gw: &Arc<Gateway>, language: Option<&str>, pane: Option<&str>) -> String {
+        let lang = match language {
+            Some(l) => Some(l.to_string()),
+            None => gw.core.call("autopilot.state", json!({})).await.ok().and_then(|s| s["language"].as_str().map(str::to_string)),
         };
-        let _turn = self.busy.lock().await;
-        let text = tokio::task::spawn_blocking(move || listen(&path, audio, language.as_deref(), &prompt).map(|t| prompt::clean(&t, &prompt)))
-            .await
-            .map_err(|e| e.to_string())??;
-        if text.is_empty() {
-            return Err("Heard nothing to write down.".into());
-        }
-        Ok(text)
+        prompt::initial_prompt(lang.as_deref(), &self.terms(gw, pane).await)
     }
 
     /// Once per process and model, after `delay`: load the model and write
@@ -275,6 +343,27 @@ fn warm(model: &std::path::Path) -> Result<(), Refusal> {
 #[cfg(not(feature = "voice"))]
 fn warm(_: &std::path::Path) -> Result<(), Refusal> {
     Ok(())
+}
+
+/// `pcm` (16 kHz mono) written down: the raw text and the language heard.
+/// `fast` for words shown while the user still speaks. Blocking.
+#[cfg(feature = "voice")]
+fn listen_pcm(model: &std::path::Path, pcm: &[f32], language: Option<&str>, prompt: &str, fast: bool, abort: Option<Arc<AtomicBool>>) -> Result<(String, Option<String>), Refusal> {
+    if pcm.len() < (audio::RATE / 4) as usize || !audio::loud_enough(pcm) {
+        return Ok((String::new(), None));
+    }
+    let heard = engine::transcribe_with(model, pcm, &engine::Pass { language, prompt, fast, abort, max_tokens: None })?;
+    Ok((heard.text, heard.language))
+}
+
+#[cfg(not(feature = "voice"))]
+fn listen_pcm(_: &std::path::Path, _: &[f32], _: Option<&str>, _: &str, _: bool, _: Option<Arc<AtomicBool>>) -> Result<(String, Option<String>), Refusal> {
+    Err("This seahelm-gateway was built without voice input.".into())
+}
+
+/// The language the user fixed in settings; None detects it.
+fn fixed_language(cfg: &VoiceConfig) -> Option<String> {
+    cfg.language.clone().filter(|l| !l.is_empty() && l != "auto")
 }
 
 #[cfg(not(feature = "voice"))]

@@ -93,7 +93,12 @@ struct Session {
     screen_adapt: screen::Adapt,
     /// Files this page is sending in pieces, by upload id.
     uploads: HashMap<String, super::upload::Partial>,
+    /// Recordings arriving as the user speaks (`voice.stream_*`), by id;
+    /// shared with the passes that write them down.
+    voice_streams: VoiceStreams,
 }
+
+type VoiceStreams = Arc<std::sync::Mutex<HashMap<String, crate::voice::stream::Stream>>>;
 
 /// What the page knows a pane runs: its agent, and the model and effort
 /// when the core has named them. Compared, so a change is told once.
@@ -131,6 +136,7 @@ pub async fn run(gw: Arc<Gateway>, socket: WebSocket, meta: Meta) {
         screen_clipboard_seq: 0,
         screen_adapt: screen::Adapt::new(None, Instant::now()),
         uploads: HashMap::new(),
+        voice_streams: Arc::default(),
     };
     let mut screen_rx: Option<watch::Receiver<screen::Shared>> = None;
     let mut ticker = tokio::time::interval(PING_EVERY);
@@ -265,6 +271,10 @@ fn pane_ref(p: &Value) -> Option<String> {
 
 /// Input on a screen that is not open.
 const SCREEN_CLOSED: i64 = -32010;
+
+fn lock<T>(m: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
 
 /// A recording not transcribed; the message says why, to show as is.
 const VOICE_REFUSED: i64 = -32070;
@@ -630,6 +640,74 @@ impl Session {
                 });
                 return None;
             }
+            // The microphone as the user speaks: open a stream (answered
+            // once the model is on its way into memory), send 16 kHz 16-bit
+            // PCM every half second (`voice.partial` notifications bring the
+            // words so far), close it for the words that stay — or cancel.
+            "voice.stream_open" => {
+                let (gw, out, id, streams) = (self.gw.clone(), self.out.clone(), id.clone(), self.voice_streams.clone());
+                let pane = pane_ref(&p);
+                tokio::spawn(async move {
+                    let r = match gw.voice.open_stream(&gw, pane.as_deref()).await {
+                        Ok(stream) => {
+                            let key = format!("{:016x}", rand::random::<u64>());
+                            lock(&streams).insert(key.clone(), stream);
+                            Ok(json!({"stream": key}))
+                        }
+                        Err(e) => Err(RpcError::new(VOICE_REFUSED, e)),
+                    };
+                    let _ = out.send(response(&id, r)).await;
+                });
+                return None;
+            }
+            "voice.stream_append" => {
+                let key = str_of(&p, "stream").unwrap_or_default().to_string();
+                let Some(bytes) = str_of(&p, "b64").and_then(|b| base64::Engine::decode(&base64::engine::general_purpose::STANDARD, b).ok()) else {
+                    return Some(Err(RpcError::invalid_params("b64 required")));
+                };
+                let job = {
+                    let mut streams = lock(&self.voice_streams);
+                    let Some(stream) = streams.get_mut(&key) else {
+                        return Some(Err(RpcError::invalid_params("no such stream")));
+                    };
+                    if let Err(e) = stream.append_pcm16(&bytes) {
+                        return Some(Err(RpcError::new(VOICE_REFUSED, e)));
+                    }
+                    stream.next_partial().map(|job| (job, stream.model.clone(), stream.prompt.clone()))
+                };
+                if let Some((job, model, prompt)) = job {
+                    let (gw, out, streams) = (self.gw.clone(), self.out.clone(), self.voice_streams.clone());
+                    tokio::spawn(async move {
+                        let heard = gw.voice.partial(model, &job, prompt).await;
+                        let open = match lock(&streams).get_mut(&key) {
+                            Some(stream) => {
+                                stream.partial_done(&job, heard.as_ref().and_then(|(_, l)| l.clone()));
+                                true
+                            }
+                            None => false,
+                        };
+                        if let Some((text, _)) = heard.filter(|(t, _)| open && !t.is_empty()) {
+                            let _ = out.send(notify("voice.partial", json!({"stream": key, "seq": job.seq, "text": text, "clipped": job.clipped}))).await;
+                        }
+                    });
+                }
+                Ok(json!({"ok": true}))
+            }
+            "voice.stream_close" => {
+                let key = str_of(&p, "stream").unwrap_or_default();
+                let Some(mut stream) = lock(&self.voice_streams).remove(key) else {
+                    return Some(Err(RpcError::invalid_params("no such stream")));
+                };
+                if p["cancel"].as_bool() == Some(true) {
+                    return Some(Ok(json!({"ok": true})));
+                }
+                let (gw, out, id) = (self.gw.clone(), self.out.clone(), id.clone());
+                tokio::spawn(async move {
+                    let r = gw.voice.finish(&mut stream).await.map(|text| json!({"text": text})).map_err(|e| RpcError::new(VOICE_REFUSED, e));
+                    let _ = out.send(response(&id, r)).await;
+                });
+                return None;
+            }
             "screen.open" => Ok(self.screen_open(&p)),
             "screen.quality" => {
                 if let Some(w) = &self.screen {
@@ -949,6 +1027,8 @@ impl Session {
         if !matches!(self.who, Who::Share(_)) {
             let voice = self.gw.store().config.voice.clone();
             result["voice"] = self.gw.voice.status(&voice)["state"].clone();
+            // `voice.stream_*`: words shown as they are said.
+            result["voice_stream"] = json!(true);
         }
         if let Some(t) = token {
             result["token"] = json!(t);

@@ -785,6 +785,14 @@
   .mc-mic[data-state="rec"] .mc-mic-clock{display:inline}
   .mc-mic[data-state="rec"] .ic-mic{display:none}
   .mc-mic[data-state="rec"] .ic-mic-stop{display:inline}
+  .mc-field button.mc-mic{touch-action:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
+  .mc-field button.mc-mic[data-state="cancel"]{color:var(--faint)}
+  .mc-mic[data-state="cancel"] .mc-mic-clock{display:inline;text-decoration:line-through}
+  .mc-mic[data-state="cancel"] .ic-mic{display:none}
+  .mc-mic[data-state="cancel"] .ic-mic-stop{display:inline}
+  /* Words still being heard: shown as they come, a shade lighter until the
+     Mac has written the whole of it down. */
+  .msg-composer.voice-live textarea{color:var(--muted)}
   .mc-field button.mc-mic[data-state="busy"]{color:var(--accent)}
   .mc-mic[data-state="busy"] svg{animation:fmpulse 1s ease-in-out infinite alternate}
   /* The agent's slash commands, above the field while the message starts with
@@ -983,6 +991,7 @@
     </div>
     <hr />
     <button id="logBtn" type="button" role="menuitem">Message log <span class="val"></span></button>
+    <button id="voiceSendBtn" type="button" role="menuitem" hidden title="Letting go of a held microphone sends the words as soon as they are written down">Send voice on release <span class="val"></span></button>
     <button id="disconnectBtn" type="button" role="menuitem" class="danger">Disconnect</button>
   </div>
   <div class="menu" id="paneMenu" role="menu" hidden>
@@ -1129,6 +1138,13 @@ let attachSeq = 0;
 const voiceRec = new SeahelmVoice.Recorder();
 let voiceBusy = false;
 let voiceTicker = null;
+// The live recording with a gateway that streams (S.voiceStream): its
+// recorder, the stream's id once open (chunks wait in `queue` until then),
+// the field as it was before (`base`: the words go in at its caret, the
+// provisional ones replaced as better ones come), the press that started it,
+// and how it ends — `hold` (let go), `tap` (the next tap), or `cancel`.
+let voiceLive = null;
+const VOICE_SEND_KEY = 'seahelm_voice_send_on_release';
 // Each pane's unsent words and files, by pane key, while another pane is on
 // screen: the one field shows the selected pane's draft (setSelectedPane), so
 // what was written to one agent never goes to another.
@@ -1191,6 +1207,8 @@ const S = {
   // The gateway's voice state at sign-in (`voice.transcribe`): 'ready',
   // 'fetching', 'absent', 'failed'; null or 'off' offers no microphone.
   voice:null,
+  // The gateway takes `voice.stream_*`: words shown as they are said.
+  voiceStream:false,
   authPass:null, pendingCode:null,   // authPass = long-lived token; pendingCode for first pair
   // VT terminal: `open` is the pane key currently streaming
   // One entry per mirrored pane, keyed by paneSessionKey; `focus` is the pane
@@ -1224,7 +1242,13 @@ const FM_KEY = 'seahelm-first-mate';
 function setSelectedPane(key){
   if (S.selPane === FM_KEY && key !== FM_KEY && S.todoFilter) S.todoFilter = false;
   const prev = S.selPane;
-  if (prev !== key) { closeSlash(); stashDraft(prev); }
+  if (prev !== key) {
+    // Words being said were for the pane that was on screen: drop them
+    // rather than let them land in another pane's field.
+    if (voiceLive) cancelVoice();
+    closeSlash();
+    stashDraft(prev);
+  }
   S.selPane = key;
   if (prev !== key) restoreDraft(key);
   // Every way a pane gets chosen in a worktree — its tab, its terminal, a new
@@ -1515,6 +1539,7 @@ function openGatewaySocket(){
       S.gw.keysBinary = !!(r && r.keys_binary);
       if (r.mac_id) S.mac = r.mac_id;
       S.voice = r.voice || null;
+      S.voiceStream = !!r.voice_stream;
       // Every paired sign-in (code, token, Telegram) hands back the token to
       // use next time, possibly a fresh one: keep whatever comes. A share
       // sign-in is scoped to one pane, so its token never replaces the pairing.
@@ -1725,6 +1750,10 @@ function onGatewayFrame(msg){
 }
 
 function onGatewayNotify(method, params){
+  if (method === 'voice.partial') {
+    onVoicePartial(params);
+    return;
+  }
   if (method === 'screen.state') {
     ScreenView.onState(params);
     return;
@@ -3029,10 +3058,10 @@ function slashKey(ev){
     picker.onchange = () => attachFiles(Array.from(picker.files || []));
   }
   const mic = $('msgMic');
-  if (mic) mic.onclick = () => toggleMic();
+  if (mic) wireMic(mic);
   // Esc drops a recording before it does anything else.
   document.addEventListener('keydown', (ev) => {
-    if (ev.key !== 'Escape' || !voiceRec.recording) return;
+    if (ev.key !== 'Escape' || !(voiceRec.recording || voiceLive)) return;
     ev.preventDefault();
     ev.stopPropagation();
     cancelVoice();
@@ -3072,14 +3101,68 @@ function canAttach(){
 function renderMicButton(){
   const b = $('msgMic');
   if (!b) return;
-  b.hidden = !(SeahelmVoice.offered(S.voice) && SeahelmVoice.available());
-  b.disabled = !(voiceRec.recording || (!voiceBusy && canAttach()));
-  b.dataset.state = voiceRec.recording ? 'rec' : (voiceBusy ? 'busy' : '');
-  const label = voiceRec.recording ? 'Stop and write it down' : (voiceBusy ? 'Writing it down…' : 'Speak — tap again to stop');
+  const offered = SeahelmVoice.offered(S.voice) && SeahelmVoice.available();
+  b.hidden = !offered;
+  const recording = voiceRec.recording || !!voiceLive;
+  b.disabled = !(recording || (!voiceBusy && canAttach()));
+  b.dataset.state = voiceLive && voiceLive.cancelArmed ? 'cancel' : (recording ? 'rec' : (voiceBusy ? 'busy' : ''));
+  const label = voiceLive && voiceLive.cancelArmed ? 'Let go to cancel'
+    : voiceLive && voiceLive.press ? 'Let go to finish — slide away to cancel'
+    : recording ? 'Tap to finish — Esc to cancel'
+    : voiceBusy ? 'Writing it down…'
+    : S.voiceStream ? 'Hold to speak, or tap to start' : 'Speak — tap again to stop';
   b.title = label;
   b.setAttribute('aria-label', label);
+  const send = $('voiceSendBtn');
+  if (send) {
+    send.hidden = !(offered && S.voiceStream);
+    const on = voiceSendOnRelease();
+    send.classList.toggle('on', on);
+    send.querySelector('.val').textContent = on ? 'On' : 'Off';
+  }
 }
-/** Start recording, or stop and send what was said to be written down. */
+function voiceSendOnRelease(){ try { return localStorage.getItem(VOICE_SEND_KEY) === '1'; } catch (e) { return false; } }
+/** The microphone's presses. With a streaming gateway: a press starts at
+ *  once; held, letting go finishes (and sends, when the user chose that),
+ *  sliding away cancels; a short tap leaves it recording until the next tap.
+ *  A keyboard (Enter or Space on the button) toggles. */
+function wireMic(mic){
+  mic.addEventListener('contextmenu', (ev) => ev.preventDefault());
+  mic.addEventListener('pointerdown', (ev) => {
+    if (ev.button !== 0 || !S.voiceStream) return;
+    ev.preventDefault();             // keep the field's caret, and no text selection
+    if (voiceLive) { voiceLive.endOnUp = true; return; }
+    if (voiceBusy || !canAttach()) return;
+    try { mic.setPointerCapture(ev.pointerId); } catch (e) {}
+    startVoiceStream({ x: ev.clientX, y: ev.clientY, at: Date.now() });
+  });
+  mic.addEventListener('pointermove', (ev) => {
+    const press = voiceLive && voiceLive.press;
+    if (!press) return;
+    const armed = SeahelmVoice.pressOutcome(Date.now() - press.at, ev.clientX - press.x, ev.clientY - press.y) === 'cancel';
+    if (armed !== voiceLive.cancelArmed) { voiceLive.cancelArmed = armed; renderMicButton(); }
+  });
+  mic.addEventListener('pointerup', (ev) => {
+    if (!S.voiceStream || !voiceLive) return;
+    if (voiceLive.endOnUp) { finishVoiceStream('tap'); return; }
+    const press = voiceLive.press;
+    if (!press) return;
+    voiceLive.press = null;
+    const outcome = SeahelmVoice.pressOutcome(Date.now() - press.at, ev.clientX - press.x, ev.clientY - press.y);
+    if (outcome === 'cancel') cancelVoice();
+    else if (outcome === 'hold') finishVoiceStream('hold');
+    else { voiceLive.cancelArmed = false; renderMicButton(); }   // a tap: go on until the next
+  });
+  mic.addEventListener('pointercancel', () => { if (voiceLive && voiceLive.press) cancelVoice(); });
+  mic.addEventListener('click', (ev) => {
+    if (!S.voiceStream) { toggleMic(); return; }
+    if (ev.detail !== 0) return;     // pointers are handled above; this is a key
+    if (voiceLive) finishVoiceStream('tap');
+    else if (!voiceBusy && canAttach()) startVoiceStream(null);
+  });
+}
+/** Start recording, or stop and send what was said to be written down
+ *  (a gateway that does not stream: the whole clip at the end). */
 async function toggleMic(){
   if (voiceBusy) return;
   if (voiceRec.recording) { finishVoice(); return; }
@@ -3087,20 +3170,27 @@ async function toggleMic(){
   try {
     await voiceRec.start();
   } catch (e) {
-    const name = e && e.name;
-    showActionToast(name === 'NotAllowedError' ? 'Microphone access was refused — allow it in this site\'s settings'
-      : name === 'NotFoundError' ? 'No microphone found' : `Microphone: ${(e && e.message) || e}`, true);
+    micRefused(e);
     return;
   }
+  startTicker(() => voiceRec.startedAt, finishVoice);
+  renderMicButton();
+}
+function micRefused(e){
+  const name = e && e.name;
+  if (name === 'AbortError') return;
+  showActionToast(name === 'NotAllowedError' ? 'Microphone access was refused — allow it in this site\'s settings'
+    : name === 'NotFoundError' ? 'No microphone found' : `Microphone: ${(e && e.message) || e}`, true);
+}
+function startTicker(startedAt, atLimit){
   const clock = $('msgMicClock');
   const tick = () => {
-    const ms = Date.now() - voiceRec.startedAt;
+    const ms = Date.now() - startedAt();
     if (clock) clock.textContent = SeahelmVoice.clockLabel(ms);
-    if (ms >= SeahelmVoice.MAX_SECONDS * 1000) finishVoice();
+    if (ms >= SeahelmVoice.MAX_SECONDS * 1000) atLimit();
   };
   tick();
   voiceTicker = setInterval(tick, 250);
-  renderMicButton();
 }
 function stopTicker(){ if (voiceTicker) clearInterval(voiceTicker); voiceTicker = null; }
 /** Stop, decode, send; the words go into the field at the caret. */
@@ -3142,8 +3232,142 @@ async function finishVoice(){
     done();
   });
 }
-/** Drop a recording: Esc while it runs. */
+/** Words said live: record, open a stream on the Mac, and send the sound as
+ *  it comes. The field is held (read-only) while the words come in. */
+function startVoiceStream(press){
+  const input = $('msgInput');
+  const pane = S.selPane;
+  const p = pane && S.panes.get(pane);
+  const live = voiceLive = {
+    pane, press, endOnUp: false, cancelArmed: false, stream: null, queue: [], closing: null, seq: 0,
+    base: input ? { value: input.value, start: input.selectionStart ?? input.value.length, end: input.selectionEnd ?? input.value.length, placeholder: input.placeholder } : null,
+    rec: null,
+  };
+  live.rec = new SeahelmVoice.StreamRecorder((buf) => {
+    if (live.stream) appendVoice(live, buf);
+    else live.queue.push(buf);
+  });
+  // Started before anything else: the press is the gesture the browser wants.
+  live.rec.start().then(() => {
+    if (voiceLive === live) startTicker(() => live.rec.startedAt, () => finishVoiceStream('tap'));
+  }, (e) => {
+    if (voiceLive !== live) return;
+    micRefused(e);
+    dropVoiceStream(live);
+  });
+  sendCommand('voice.stream_open', { pane_session_key: (p && p.pane_session_key) || pane }, (r) => {
+    const id = r && r.ok !== false && r.result && r.result.stream;
+    if (!id) {
+      if (voiceLive === live) {
+        showActionToast(linkLost(r) ? 'Connection lost' : ((r && r.error && r.error.message) || 'Voice input is not available'), true);
+        dropVoiceStream(live);
+      }
+      return;
+    }
+    live.stream = id;
+    for (const buf of live.queue.splice(0)) appendVoice(live, buf);
+    if (voiceLive !== live) { sendCommand('voice.stream_close', { stream: id, cancel: true }); return; }
+    if (live.closing) closeVoiceStream(live);
+  });
+  if (input) {
+    input.readOnly = true;
+    if (!input.value) input.placeholder = 'Listening…';
+    $('msgComposer')?.classList.add('voice-live');
+  }
+  renderMicButton();
+}
+function appendVoice(live, buf){
+  sendCommand('voice.stream_append', { stream: live.stream, b64: SeahelmVoice.toBase64(buf) }, (r) => {
+    if (r && r.ok === false && voiceLive === live && !linkLost(r)) {
+      showActionToast((r.error && r.error.message) || 'Recording refused', true);
+      finishVoiceStream('tap');
+    }
+  });
+}
+/** The words so far, in the field where the caret was. */
+function showVoiceWords(live, text){
+  const input = $('msgInput');
+  if (!input || !live.base) return;
+  const at = SeahelmVoice.insertWords(live.base.value, live.base.start, live.base.end, text);
+  input.value = at.value;
+  input.setSelectionRange(at.caret, at.caret);
+  autoGrowComposer();
+}
+function onVoicePartial(params){
+  const live = voiceLive;
+  if (!live || !params || params.stream !== live.stream || live.closing || params.seq <= live.seq) return;
+  live.seq = params.seq;
+  showVoiceWords(live, (params.clipped ? '… ' : '') + (params.text || ''));
+}
+/** Stop recording; the Mac writes the whole of it down, and those words
+ *  replace the provisional ones. `how`: `hold` sends them when the user
+ *  chose to send on letting go. */
+function finishVoiceStream(how){
+  const live = voiceLive;
+  if (!live || live.closing) return;
+  live.closing = how;
+  live.press = null;
+  stopTicker();
+  live.rec.stop();
+  voiceBusy = true;
+  renderMicButton();
+  if (live.stream) closeVoiceStream(live);
+  // else: closed once the stream is open (startVoiceStream).
+}
+function closeVoiceStream(live){
+  sendCommand('voice.stream_close', { stream: live.stream }, (r) => {
+    if (voiceLive !== live) return;
+    const text = r && r.ok !== false && r.result && r.result.text;
+    const input = $('msgInput');
+    releaseVoiceField(live);
+    voiceLive = null;
+    voiceBusy = false;
+    // Another pane came on screen meanwhile: its field is not where these
+    // words were meant to go.
+    if (S.selPane !== live.pane) { renderMicButton(); return; }
+    if (!text) {
+      if (input && live.base) { input.value = live.base.value; autoGrowComposer(); }
+      showActionToast(linkLost(r) ? 'Connection lost — nothing written down' : ((r && r.error && r.error.message) || 'Nothing written down'), true);
+      renderMicButton();
+      return;
+    }
+    showVoiceWords(live, text);
+    if (input) {
+      input.focus();
+      // The field grows, Send lights up, the draft is kept: as if typed.
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+    renderMicButton();
+    if (live.closing === 'hold' && voiceSendOnRelease()) sendComposerText(false);
+  });
+}
+function releaseVoiceField(live){
+  const input = $('msgInput');
+  if (input) {
+    input.readOnly = false;
+    if (live.base) input.placeholder = live.base.placeholder;
+  }
+  $('msgComposer')?.classList.remove('voice-live');
+}
+/** End a live recording that wrote nothing: the field as it was. */
+function dropVoiceStream(live){
+  stopTicker();
+  live.rec.cancel();
+  if (live.stream) sendCommand('voice.stream_close', { stream: live.stream, cancel: true });
+  const input = $('msgInput');
+  if (input && live.base) { input.value = live.base.value; autoGrowComposer(); }
+  releaseVoiceField(live);
+  if (voiceLive === live) voiceLive = null;
+  voiceBusy = false;
+  renderMicButton();
+}
+/** Drop a recording: Esc, or a held press slid away. Once its words are on
+ *  their way (finishing), there is nothing left to drop. */
 function cancelVoice(){
+  if (voiceLive) {
+    if (!voiceLive.closing) dropVoiceStream(voiceLive);
+    return;
+  }
   if (!voiceRec.recording) return;
   stopTicker();
   voiceRec.cancel();
@@ -6001,6 +6225,10 @@ $('disconnectBtn').onclick = () => {
   disconnectAll();
   unmountPanes();
   setStatus(false, 'Offline');
+};
+$('voiceSendBtn').onclick = () => {
+  try { localStorage.setItem(VOICE_SEND_KEY, voiceSendOnRelease() ? '0' : '1'); } catch (e) {}
+  renderMicButton();
 };
 $('logBtn').onclick = () => {
   localStorage.setItem(LOG_SHOWN_KEY, logShown() ? '0' : '1');

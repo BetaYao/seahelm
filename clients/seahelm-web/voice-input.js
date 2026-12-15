@@ -1,12 +1,17 @@
-// The composer's microphone. The page records what the user says, decodes
-// it here — whatever the browser recorded, webm/Opus in Chrome, mp4/AAC in
-// Safari — into 16 kHz mono 16-bit WAV, and sends that to the gateway
-// (`voice.transcribe`), where whisper.cpp writes it down on the Mac. The
-// words go into the field at the caret for the user to read before sending:
-// a misheard order to an agent costs more than a tap.
+// The composer's microphone. With a gateway that streams (`voice_stream` at
+// sign-in), `StreamRecorder` sends 16 kHz 16-bit PCM every half second
+// (`voice.stream_append`) and the words so far come back as the user speaks
+// (`voice.partial`); closing the stream gives the words that stay. With an
+// older gateway, `Recorder` records the whole clip, decodes it here —
+// webm/Opus in Chrome, mp4/AAC in Safari — into a 16 kHz mono WAV, and
+// sends that (`voice.transcribe`). Either way whisper.cpp writes the words
+// down on the Mac and they go into the field at the caret, for the user to
+// read before sending — a misheard order to an agent costs more than a tap —
+// unless the user chose to send on letting go of a held microphone.
 //
-// `encodeWav`, `insertWords`, `clockLabel` and `available` know nothing of the
-// DOM and are tested in node; `Recorder` and `toWav` need a browser.
+// `encodeWav`, `insertWords`, `clockLabel`, `available`, `Downsampler`,
+// `toPcm16` and `pressOutcome` know nothing of the DOM and are tested in
+// node; `Recorder`, `StreamRecorder` and `toWav` need a browser.
 (function (root, factory) {
   const api = factory();
   if (typeof module === 'object' && module.exports) module.exports = api;
@@ -158,6 +163,120 @@
     return encodeWav(mixed.getChannelData(0), RATE);
   }
 
+  /** Sound at `from` Hz brought down to `to` Hz as it arrives, a chunk at a
+   *  time: each output sample is the mean of the input samples it stands for
+   *  (a box filter — enough to keep speech from aliasing). */
+  class Downsampler {
+    constructor(from, to) { this.step = from / to; this.next = this.step; this.at = 0; this.sum = 0; this.n = 0; }
+    push(input) {
+      const out = new Float32Array(Math.ceil((input.length + 1) / this.step) + 1);
+      let k = 0;
+      for (let i = 0; i < input.length; i++) {
+        this.sum += input[i]; this.n++; this.at++;
+        if (this.at >= this.next) { out[k++] = this.sum / this.n; this.sum = 0; this.n = 0; this.next += this.step; }
+      }
+      return out.subarray(0, k);
+    }
+  }
+
+  /** Floats in −1…1 as little-endian 16-bit PCM. */
+  function toPcm16(samples) {
+    const buf = new ArrayBuffer(samples.length * 2);
+    const v = new DataView(buf);
+    for (let i = 0; i < samples.length; i++) {
+      const s = Math.max(-1, Math.min(1, samples[i]));
+      v.setInt16(i * 2, s < 0 ? s * 0x8000 : s * 0x7fff, true);
+    }
+    return buf;
+  }
+
+  // A press of the microphone held this long records until it is let go;
+  // shorter is a tap, and recording goes on until the next one.
+  const HOLD_MS = 350;
+  // Held, the pointer moved this far up — or this far any way — cancels.
+  const CANCEL_UP_PX = 60;
+  const CANCEL_ANY_PX = 120;
+
+  /** What a press of the microphone meant once let go or moved: `cancel`
+   *  (slid away, as in a messaging app), `hold` (talked while holding), or
+   *  `tap`. `dy` is negative upwards. */
+  function pressOutcome(heldMs, dx, dy) {
+    if (-dy >= CANCEL_UP_PX || Math.hypot(dx, dy) >= CANCEL_ANY_PX) return 'cancel';
+    return heldMs >= HOLD_MS ? 'hold' : 'tap';
+  }
+
+  /** Records 16 kHz mono PCM and hands it on every half second
+   *  (`onChunk(ArrayBuffer)`), so the Mac writes the words down while the
+   *  user is still speaking. Taps the microphone through Web Audio, which
+   *  every browser that has getUserMedia has (a ScriptProcessor: an
+   *  AudioWorklet would need a module URL the page's policy may refuse). */
+  class StreamRecorder {
+    constructor(onChunk) { this.onChunk = onChunk; this.ctx = null; this.stream = null; this.timer = null; this.pending = []; this.startedAt = 0; this.samples = 0; }
+
+    get recording() { return !!this.ctx; }
+
+    async start() {
+      if (this.ctx) return;
+      // Made before the first await, while the press still counts as the
+      // user's gesture: Safari keeps an AudioContext made later suspended.
+      const Ctx = self.AudioContext || self.webkitAudioContext;
+      const ctx = this.ctx = new Ctx();
+      if (ctx.resume) ctx.resume().catch(() => {});
+      this.startedAt = Date.now();
+      let stream;
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, channelCount: 1 } });
+      } catch (e) {
+        this.release();
+        throw e;
+      }
+      if (this.ctx !== ctx) {   // cancelled while the browser asked
+        stream.getTracks().forEach((t) => t.stop());
+        const e = new Error('cancelled'); e.name = 'AbortError'; throw e;
+      }
+      this.stream = stream;
+      const down = new Downsampler(ctx.sampleRate, RATE);
+      const src = ctx.createMediaStreamSource(stream);
+      const tap = ctx.createScriptProcessor(4096, 1, 1);
+      const mute = ctx.createGain();
+      mute.gain.value = 0;
+      tap.onaudioprocess = (e) => {
+        const out = down.push(e.inputBuffer.getChannelData(0));
+        if (out.length) { this.pending.push(Float32Array.from(out)); this.samples += out.length; }
+      };
+      src.connect(tap); tap.connect(mute); mute.connect(ctx.destination);
+      this.nodes = [src, tap, mute];
+      this.timer = setInterval(() => this.flush(), 500);
+    }
+
+    flush() {
+      if (!this.pending.length) return;
+      const n = this.pending.reduce((a, b) => a + b.length, 0);
+      const all = new Float32Array(n);
+      let at = 0;
+      for (const p of this.pending) { all.set(p, at); at += p.length; }
+      this.pending = [];
+      this.onChunk(toPcm16(all));
+    }
+
+    /** Hand on what is left and let the microphone go. */
+    stop() { this.flush(); this.release(); }
+
+    /** Let the microphone go, dropping what was not handed on. */
+    cancel() { this.pending = []; this.release(); }
+
+    release() {
+      if (this.timer) clearInterval(this.timer);
+      this.timer = null;
+      for (const n of this.nodes || []) { try { n.disconnect(); } catch (e) {} }
+      this.nodes = null;
+      if (this.stream) this.stream.getTracks().forEach((t) => t.stop());
+      this.stream = null;
+      if (this.ctx && this.ctx.close) this.ctx.close().catch(() => {});
+      this.ctx = null;
+    }
+  }
+
   /** An ArrayBuffer as base64, a slice at a time (one big apply overflows). */
   function toBase64(buf) {
     const bytes = new Uint8Array(buf);
@@ -166,5 +285,6 @@
     return typeof btoa === 'function' ? btoa(s) : Buffer.from(s, 'binary').toString('base64');
   }
 
-  return { RATE, MAX_SECONDS, offered, available, encodeWav, insertWords, clockLabel, toBase64, Recorder };
+  return { RATE, MAX_SECONDS, HOLD_MS, offered, available, encodeWav, insertWords, clockLabel, toBase64, Recorder,
+    Downsampler, toPcm16, pressOutcome, StreamRecorder };
 });
