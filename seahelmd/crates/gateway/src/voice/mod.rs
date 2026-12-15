@@ -26,6 +26,9 @@ pub const COMPILED: bool = cfg!(feature = "voice");
 
 /// How long the model stays loaded unused.
 const IDLE_UNLOAD: Duration = Duration::from_secs(10 * 60);
+/// How long after the gateway starts before the model is warmed up: the app
+/// that started it is still launching.
+const WARM_UP_DELAY: Duration = Duration::from_secs(20);
 
 /// Sound to transcribe, as it arrived.
 #[cfg_attr(not(feature = "voice"), allow(dead_code))]
@@ -49,6 +52,8 @@ pub struct Voice {
     fetch: Mutex<Fetch>,
     /// One transcription at a time; the next waits its turn.
     busy: tokio::sync::Mutex<()>,
+    /// The model this process has warmed up (`warm_up`), or is warming.
+    warmed: Mutex<Option<std::path::PathBuf>>,
 }
 
 /// Why a clip was not transcribed, said to the user as is.
@@ -136,6 +141,7 @@ impl Voice {
             match result {
                 Ok(p) => {
                     eprintln!("seahelm-gateway: voice: model ready at {}", p.display());
+                    me.warm_up(&gw, Duration::ZERO);
                     // Another model picked meanwhile: fetch that one now.
                     me.fetch(&gw);
                 }
@@ -185,6 +191,37 @@ impl Voice {
         Ok(text)
     }
 
+    /// Once per process and model, after `delay`: load the model and write
+    /// down a moment of quiet, then let it go (`engine::warm_up`). whisper.cpp
+    /// compiles its Metal shaders from source on first use, and the first
+    /// clip after a whisper.cpp or macOS update waited seconds for that; the
+    /// system keeps what it compiled, so this pays it while nobody waits.
+    /// A clip that arrives meanwhile waits its turn, as behind any other.
+    pub fn warm_up(self: &Arc<Self>, gw: &Arc<Gateway>, delay: Duration) {
+        let cfg = gw.store().config.voice.clone();
+        if !self.ready(&cfg) {
+            return;
+        }
+        let Ok(path) = model::path_for(&cfg.model, cfg.model_path.as_deref()) else { return };
+        {
+            let mut warmed = self.warmed.lock().unwrap_or_else(|e| e.into_inner());
+            if warmed.as_ref() == Some(&path) {
+                return;
+            }
+            *warmed = Some(path.clone());
+        }
+        let me = self.clone();
+        gw.runtime.clone().spawn(async move {
+            tokio::time::sleep(delay).await;
+            let _turn = me.busy.lock().await;
+            match tokio::task::spawn_blocking(move || warm(&path)).await {
+                Ok(Ok(())) => {}
+                Ok(Err(e)) => eprintln!("seahelm-gateway: voice: warm-up failed: {e}"),
+                Err(e) => eprintln!("seahelm-gateway: voice: warm-up failed: {e}"),
+            }
+        });
+    }
+
     /// The fleet's names, `pane`'s worktree first.
     async fn terms(&self, gw: &Arc<Gateway>, pane: Option<&str>) -> Vec<String> {
         let (wts, panes) = tokio::join!(gw.core.call("worktree.list", json!({})), gw.core.call("pane.list", json!({})));
@@ -230,6 +267,16 @@ pub fn listen(model: &std::path::Path, audio: Audio, language: Option<&str>, pro
     engine::transcribe(model, &pcm, language, prompt)
 }
 
+#[cfg(feature = "voice")]
+fn warm(model: &std::path::Path) -> Result<(), Refusal> {
+    engine::warm_up(model)
+}
+
+#[cfg(not(feature = "voice"))]
+fn warm(_: &std::path::Path) -> Result<(), Refusal> {
+    Ok(())
+}
+
 #[cfg(not(feature = "voice"))]
 pub fn listen(_: &std::path::Path, _: Audio, _: Option<&str>, _: &str) -> Result<String, Refusal> {
     Err("This seahelm-gateway was built without voice input.".into())
@@ -245,6 +292,7 @@ pub async fn follow_config(gw: Arc<Gateway>) {
         };
         if wants {
             gw.voice.fetch(&gw);
+            gw.voice.warm_up(&gw, WARM_UP_DELAY);
         }
         if config.changed().await.is_err() {
             return;
