@@ -11,7 +11,10 @@
 # once per version and architecture (the official XCFramework: no Zig) and
 # cached under ~/.cache/seahelm/libghostty-vt (SEAHELMD_VT_CACHE to move it).
 #
-# Needs cargo (rustup) and, on a cache miss, network.
+# seahelm-gateway is built with voice input (whisper.cpp on Metal, libopus for
+# Telegram's voice notes), which compiles C and C++ with cmake.
+#
+# Needs cargo (rustup), cmake and, on a cache miss, network.
 set -euo pipefail
 
 DEST="${1:?usage: build-seahelmd.sh <dest>}"
@@ -30,6 +33,7 @@ case "$ARCH" in
 esac
 
 command -v cargo >/dev/null || { echo "build-seahelmd: cargo is required (https://rustup.rs)" >&2; exit 1; }
+command -v cmake >/dev/null || { echo "build-seahelmd: cmake is required for seahelm-gateway's voice input (brew install cmake)" >&2; exit 1; }
 
 VERSION="$(sed -n 's/^VERSION="\([^"]*\)"$/\1/p' "$CRATE/vendor/build-vt.sh")"
 [ -n "$VERSION" ] || { echo "build-seahelmd: no pinned libghostty-vt version in vendor/build-vt.sh" >&2; exit 1; }
@@ -57,7 +61,7 @@ fi
 # build the other checkout's seahelmd library, and the core failed to compile
 # against it. SEAHELMD_TARGET_DIR overrides on purpose.
 export CARGO_TARGET_DIR="${SEAHELMD_TARGET_DIR:-$CRATE/target}"
-cargo build --release --locked --quiet --manifest-path "$CRATE/Cargo.toml" -p seahelmd -p seahelm-core -p seahelm-cli -p seahelm-gateway -p seahelm-core-hooks --bin seahelmd --bin seahelm-core --bin seahelm --bin seahelm-gateway --bin seahelm-hook --target "$TRIPLE"
+cargo build --release --locked --quiet --manifest-path "$CRATE/Cargo.toml" -p seahelmd -p seahelm-core -p seahelm-cli -p seahelm-gateway -p seahelm-core-hooks --bin seahelmd --bin seahelm-core --bin seahelm --bin seahelm-gateway --bin seahelm-hook --features seahelm-gateway/voice-metal --target "$TRIPLE"
 TARGET_DIR="$CARGO_TARGET_DIR"
 mkdir -p "$(dirname "$DEST")"
 install -m 755 "$TARGET_DIR/$TRIPLE/release/seahelmd" "$DEST"

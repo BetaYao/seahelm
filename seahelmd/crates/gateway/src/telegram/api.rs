@@ -99,6 +99,17 @@ pub struct PhotoSize {
     pub file_size: Option<i64>,
 }
 
+/// A voice note: Ogg Opus, as Telegram's record button makes it.
+#[derive(Debug, Clone, Deserialize, PartialEq)]
+pub struct VoiceNote {
+    pub file_id: String,
+    /// Seconds.
+    #[serde(default)]
+    pub duration: u32,
+    #[serde(default)]
+    pub file_size: Option<i64>,
+}
+
 #[derive(Debug, Clone, Deserialize, PartialEq)]
 pub struct Document {
     pub file_id: String,
@@ -140,6 +151,8 @@ pub struct Message {
     pub photo: Option<Vec<PhotoSize>>,
     #[serde(default)]
     pub document: Option<Document>,
+    #[serde(default)]
+    pub voice: Option<VoiceNote>,
     #[serde(default)]
     pub reply_to_message: Option<ReplyTarget>,
 }

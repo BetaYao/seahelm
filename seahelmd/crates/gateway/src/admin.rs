@@ -78,10 +78,27 @@ fn dispatch(gw: &Arc<Gateway>, method: &str, p: &Value) -> RpcResult {
                         st.save_secrets().map_err(|e| RpcError::internal(e.to_string()))?;
                     }
                 }
+                if let Some(voice) = p.get("voice").and_then(Value::as_object) {
+                    let mut cur = serde_json::to_value(&st.config.voice).unwrap_or_default();
+                    for (k, v) in voice {
+                        cur[k] = v.clone();
+                    }
+                    let next: crate::store::VoiceConfig = serde_json::from_value(cur).map_err(|e| RpcError::invalid_params(format!("voice: {e}")))?;
+                    if crate::voice::model::find(&next.model).is_none() {
+                        return Err(RpcError::invalid_params(format!("voice: unknown model {}", next.model)));
+                    }
+                    st.config.voice = next;
+                }
                 st.save_config().map_err(|e| RpcError::internal(e.to_string()))?;
             }
             gw.config_changed();
             Ok(config_json(gw))
+        }
+        "voice.status" => Ok(gw.voice.status(&gw.store().config.voice.clone())),
+        // Try the model again after a failed fetch.
+        "voice.fetch" => {
+            gw.voice.fetch(gw);
+            Ok(gw.voice.status(&gw.store().config.voice.clone()))
         }
         "pairing.code.get" => Ok(code_json(gw)),
         "pairing.code.refresh" => {
@@ -252,7 +269,7 @@ fn config_json(gw: &Gateway) -> Value {
     let st = gw.store();
     let mut tg = serde_json::to_value(&st.config.telegram).unwrap_or_default();
     tg["bot_token_set"] = json!(st.bot_token().is_some());
-    json!({"web": st.config.web, "telegram": tg})
+    json!({"web": st.config.web, "telegram": tg, "voice": st.config.voice})
 }
 
 /// `blocking_recv` with a timeout, for the admin threads: `Some(Err)` when

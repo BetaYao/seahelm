@@ -266,6 +266,9 @@ fn pane_ref(p: &Value) -> Option<String> {
 /// Input on a screen that is not open.
 const SCREEN_CLOSED: i64 = -32010;
 
+/// A recording not transcribed; the message says why, to show as is.
+const VOICE_REFUSED: i64 = -32070;
+
 fn u32_of(p: &Value, k: &str) -> Option<u32> {
     p.get(k).and_then(Value::as_u64).map(|n| n.min(u32::MAX as u64) as u32)
 }
@@ -609,6 +612,24 @@ impl Session {
                     Err(e) => Err(RpcError::internal(e.to_string())),
                 }
             }
+            // The page's microphone: a recording it decoded to 16 kHz WAV,
+            // answered with the words once whisper is done with them (a
+            // second or two), the socket free meanwhile. Not for share pages.
+            "voice.transcribe" => {
+                let Some(bytes) = str_of(&p, "b64").and_then(|b| base64::Engine::decode(&base64::engine::general_purpose::STANDARD, b).ok()) else {
+                    return Some(Err(RpcError::invalid_params("b64 required")));
+                };
+                let gw = self.gw.clone();
+                let out = self.out.clone();
+                let id = id.clone();
+                let pane = pane_ref(&p);
+                tokio::spawn(async move {
+                    let r = gw.voice.transcribe(&gw, crate::voice::Audio::Wav(bytes), pane.as_deref()).await;
+                    let r = r.map(|text| json!({"text": text})).map_err(|e| RpcError::new(VOICE_REFUSED, e));
+                    let _ = out.send(response(&id, r)).await;
+                });
+                return None;
+            }
             "screen.open" => Ok(self.screen_open(&p)),
             "screen.quality" => {
                 if let Some(w) = &self.screen {
@@ -924,6 +945,11 @@ impl Session {
             "ok": true, "vt_binary": self.vt_binary, "vt_deflate": self.vt_deflate, "keys_binary": self.keys_binary,
             "mac_id": self.gw.store().secrets.mac_id,
         });
+        // Whether to offer the microphone: on, and not a share page.
+        if !matches!(self.who, Who::Share(_)) {
+            let voice = self.gw.store().config.voice.clone();
+            result["voice"] = self.gw.voice.status(&voice)["state"].clone();
+        }
         if let Some(t) = token {
             result["token"] = json!(t);
         }

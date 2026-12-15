@@ -21,6 +21,7 @@ mod rpc;
 mod screen;
 mod store;
 mod telegram;
+mod voice;
 mod web;
 
 use std::time::{Duration, Instant};
@@ -77,6 +78,37 @@ fn run(args: &[String]) -> Result<()> {
             };
             print(admin_call(method, params)?)
         }
+        // Write down a recording here, without the service: a check that the
+        // model loads and the sound decodes. WAV (16-bit) or Ogg Opus.
+        "transcribe" => {
+            let usage = "usage: transcribe FILE [--language zh|en|auto] [--model NAME|PATH]";
+            let file = rest.first().ok_or_else(|| anyhow::anyhow!(usage))?;
+            let (mut language, mut model) = (None, store::VoiceConfig::default().model);
+            let mut i = 1;
+            while i < rest.len() {
+                let v = rest.get(i + 1).cloned().ok_or_else(|| anyhow::anyhow!(usage))?;
+                match rest[i].as_str() {
+                    "--language" => language = Some(v).filter(|l| l != "auto"),
+                    "--model" => model = v,
+                    other => bail!("unknown option {other}"),
+                }
+                i += 2;
+            }
+            let path = match voice::model::find(&model) {
+                Some(_) => voice::model::path_for(&model, None).map_err(anyhow::Error::msg)?,
+                None => std::path::PathBuf::from(&model),
+            };
+            let bytes = std::fs::read(file)?;
+            let audio = if bytes.starts_with(b"OggS") { voice::Audio::OggOpus(bytes) } else { voice::Audio::Wav(bytes) };
+            let prompt = voice::prompt::initial_prompt(language.as_deref(), &[]);
+            let started = Instant::now();
+            let text = voice::listen(&path, audio, language.as_deref(), &prompt);
+            voice::unload();
+            let text = text.map_err(anyhow::Error::msg)?;
+            println!("{}", voice::prompt::clean(&text, &prompt));
+            eprintln!("({:.1}s)", started.elapsed().as_secs_f32());
+            Ok(())
+        }
         "version" => {
             println!("seahelm-gateway {}", env!("CARGO_PKG_VERSION"));
             Ok(())
@@ -123,6 +155,8 @@ fn serve() -> Result<()> {
             eprintln!("seahelm-gateway: screen: {e:#}");
         }
         tokio::spawn(screen_follows_config(gw.clone()));
+        tokio::spawn(voice::follow_config(gw.clone()));
+        tokio::spawn(gw.voice.clone().unload_when_idle());
         telegram::spawn(gw.clone());
         web::run(gw).await;
     });

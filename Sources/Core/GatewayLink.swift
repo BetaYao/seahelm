@@ -154,6 +154,15 @@ enum GatewayClient {
         request("gateway.config.set", patch, timeout: 15) { done($0.map(GatewaySettings.init)) }
     }
 
+    static func voiceStatus(_ done: @escaping (Result<GatewayVoiceStatus, Failure>) -> Void) {
+        request("voice.status") { done($0.map(GatewayVoiceStatus.init)) }
+    }
+
+    /// Try the speech model again after a failed download.
+    static func fetchVoiceModel(_ done: @escaping (Result<GatewayVoiceStatus, Failure>) -> Void) {
+        request("voice.fetch") { done($0.map(GatewayVoiceStatus.init)) }
+    }
+
     static func pairingCode(_ done: @escaping (Result<GatewayPairingCode, Failure>) -> Void) {
         request("pairing.code.get") { done($0.map(GatewayPairingCode.init)) }
     }
@@ -276,6 +285,7 @@ struct GatewayStatus: Equatable {
     var web = Web()
     var telegram = Telegram()
     var coreReachable = false
+    var voice = GatewayVoiceStatus()
 
     init() {}
 
@@ -294,6 +304,60 @@ struct GatewayStatus: Equatable {
                             botUsername: string(t["bot_username"]),
                             error: string(t["error"]))
         coreReachable = (r["core"] as? [String: Any])?["reachable"] as? Bool ?? false
+        voice = GatewayVoiceStatus(r["voice"] as? [String: Any] ?? [:])
+    }
+}
+
+/// `voice.status`: speech to text for seahelm-web's microphone and Telegram's
+/// voice notes, done by whisper.cpp inside seahelm-gateway.
+struct GatewayVoiceStatus: Equatable {
+    struct Model: Equatable {
+        var name: String
+        var megabytes: Int
+        var note: String
+    }
+    /// The gateway was built with voice (the macOS app's is).
+    var compiled = false
+    var enabled = false
+    /// `unavailable`, `off`, `absent`, `fetching`, `failed` or `ready`.
+    var state = "unavailable"
+    var model = ""
+    var path: String?
+    var got: Int64 = 0
+    var total: Int64 = 0
+    var error: String?
+    var models: [Model] = []
+
+    init() {}
+
+    init(_ r: [String: Any]) {
+        compiled = r["compiled"] as? Bool ?? false
+        enabled = r["enabled"] as? Bool ?? false
+        state = string(r["state"]) ?? "unavailable"
+        model = string(r["model"]) ?? ""
+        path = string(r["path"])
+        got = (r["got"] as? NSNumber)?.int64Value ?? 0
+        total = (r["total"] as? NSNumber)?.int64Value ?? 0
+        error = string(r["error"])
+        models = (r["models"] as? [[String: Any]] ?? []).compactMap { m in
+            guard let name = string(m["name"]) else { return nil }
+            return Model(name: name, megabytes: (m["megabytes"] as? NSNumber)?.intValue ?? 0, note: string(m["note"]) ?? "")
+        }
+    }
+
+    /// One line for the settings page.
+    var summary: String {
+        switch state {
+        case "unavailable": return "This seahelm-gateway was built without voice input."
+        case "off": return "Off."
+        case "ready": return "Ready."
+        case "fetching":
+            guard total > 0 else { return "Downloading the speech model\u{2026}" }
+            let mb = { (b: Int64) in b / 1_000_000 }
+            return "Downloading the speech model\u{2026} \(got * 100 / total)% (\(mb(got)) of \(mb(total)) MB)"
+        case "failed": return "Could not download the speech model: \(error ?? "unknown error")"
+        default: return "Waiting to download the speech model\u{2026}"
+        }
     }
 }
 
@@ -330,12 +394,26 @@ struct GatewaySettings: Equatable {
         /// reach api.telegram.org; nil uses Telegram's own.
         var apiURL: String?
     }
+    struct Voice: Equatable {
+        var enabled = false
+        var model = "large-v3-turbo-q5_0"
+        /// A model file the user already has, used instead of fetching one.
+        var modelPath: String?
+        /// `zh`, `en`, …; nil detects it.
+        var language: String?
+    }
     var web = Web()
     var telegram = Telegram()
+    var voice = Voice()
 
     init() {}
 
     init(_ r: [String: Any]) {
+        let v = r["voice"] as? [String: Any] ?? [:]
+        voice = Voice(enabled: v["enabled"] as? Bool ?? false,
+                      model: string(v["model"]) ?? "large-v3-turbo-q5_0",
+                      modelPath: string(v["model_path"]),
+                      language: string(v["language"]))
         let w = r["web"] as? [String: Any] ?? [:]
         web = Web(enabled: w["enabled"] as? Bool ?? false,
                   port: (w["port"] as? NSNumber)?.intValue ?? 2783,

@@ -770,6 +770,23 @@
   body[data-share="pane"] .mc-field button.mc-attach{display:none}
   body[data-share="pane"] .mc-field{padding-left:16px}
   .msg-composer.dropping .mc-field{border-color:var(--accent);border-style:dashed}
+  /* The microphone (voice-input.js): words spoken here are written down on
+     the Mac and land in the field. Quiet like Attach; while it records it
+     turns red with a clock, and while the Mac writes it down it pulses. */
+  .mc-field button.mc-mic{width:auto;min-width:40px;background:none;color:var(--muted);padding:0 8px;
+    display:inline-flex;align-items:center;justify-content:center;gap:6px}
+  .mc-field button.mc-mic[hidden]{display:none}
+  .mc-field button.mc-mic:hover{color:var(--text)}
+  .mc-field button.mc-mic:disabled{background:none;color:var(--faint)}
+  .mc-field button.mc-mic svg{stroke-width:2}
+  .mc-mic .mc-mic-clock{display:none;font-size:var(--fs-cap);font-variant-numeric:tabular-nums}
+  .mc-mic .ic-mic-stop{display:none}
+  .mc-field button.mc-mic[data-state="rec"]{color:var(--danger)}
+  .mc-mic[data-state="rec"] .mc-mic-clock{display:inline}
+  .mc-mic[data-state="rec"] .ic-mic{display:none}
+  .mc-mic[data-state="rec"] .ic-mic-stop{display:inline}
+  .mc-field button.mc-mic[data-state="busy"]{color:var(--accent)}
+  .mc-mic[data-state="busy"] svg{animation:fmpulse 1s ease-in-out infinite alternate}
   /* The agent's slash commands, above the field while the message starts with
      a slash: its name, what it takes, what it does, and — when it is not just
      a turn in the timeline — where its result shows. */
@@ -922,6 +939,11 @@
           <input id="msgFile" type="file" multiple hidden>
           <span class="mc-prompt" aria-hidden="true">$</span>
           <textarea id="msgInput" rows="1" placeholder="Send to this pane…" autocomplete="off" aria-label="Message"></textarea>
+          <button id="msgMic" class="mc-mic" type="button" title="Speak — tap again to stop" aria-label="Voice input" hidden disabled>
+            <svg class="ic-mic" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0"/><path d="M12 18v3"/></svg>
+            <svg class="ic-mic-stop" viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2.5"/></svg>
+            <span class="mc-mic-clock" id="msgMicClock">0:00</span>
+          </button>
           <!-- Send, stop and the pane's status in one control — see
                composer-action.js. Both glyphs stay in the DOM and `data-action`
                picks one; icon only, so the label lives in the accessible name. -->
@@ -1053,6 +1075,7 @@
 <script src="./pane-pick.js"></script>
 <script src="./composer-action.js"></script>
 <script src="./composer-attach.js"></script>
+<script src="./voice-input.js"></script>
 <script src="./slash-complete.js"></script>
 <script src="./card-model.js"></script>
 <script src="./card-timeline.js"></script>
@@ -1101,6 +1124,11 @@ function scrollbackForLeafCount(count){
 // renderSendButton reads it during load.
 let attachments = [];
 let attachSeq = 0;
+// The composer's microphone (voice-input.js), declared up here for the same
+// reason: the first render reaches renderMicButton.
+const voiceRec = new SeahelmVoice.Recorder();
+let voiceBusy = false;
+let voiceTicker = null;
 // Each pane's unsent words and files, by pane key, while another pane is on
 // screen: the one field shows the selected pane's draft (setSelectedPane), so
 // what was written to one agent never goes to another.
@@ -1160,6 +1188,9 @@ const S = {
   toolOpen:new Set(),
   // `sel` is the selected worktree path; `selPane` the pane whose terminal is shown.
   sel:null, selPane:null,
+  // The gateway's voice state at sign-in (`voice.transcribe`): 'ready',
+  // 'fetching', 'absent', 'failed'; null or 'off' offers no microphone.
+  voice:null,
   authPass:null, pendingCode:null,   // authPass = long-lived token; pendingCode for first pair
   // VT terminal: `open` is the pane key currently streaming
   // One entry per mirrored pane, keyed by paneSessionKey; `focus` is the pane
@@ -1483,6 +1514,7 @@ function openGatewaySocket(){
       S.gw.deflate = !!(r && r.vt_deflate);
       S.gw.keysBinary = !!(r && r.keys_binary);
       if (r.mac_id) S.mac = r.mac_id;
+      S.voice = r.voice || null;
       // Every paired sign-in (code, token, Telegram) hands back the token to
       // use next time, possibly a fresh one: keep whatever comes. A share
       // sign-in is scoped to one pane, so its token never replaces the pairing.
@@ -2996,6 +3028,15 @@ function slashKey(ev){
     attach.onclick = () => { picker.value = ''; picker.click(); };
     picker.onchange = () => attachFiles(Array.from(picker.files || []));
   }
+  const mic = $('msgMic');
+  if (mic) mic.onclick = () => toggleMic();
+  // Esc drops a recording before it does anything else.
+  document.addEventListener('keydown', (ev) => {
+    if (ev.key !== 'Escape' || !voiceRec.recording) return;
+    ev.preventDefault();
+    ev.stopPropagation();
+    cancelVoice();
+  }, true);
   if (input) input.addEventListener('paste', (ev) => {
     const files = SeahelmComposerAttach.filesOf(ev.clipboardData);
     if (!files.length) return;
@@ -3026,7 +3067,90 @@ function slashKey(ev){
 function canAttach(){
   return !!S.selPane && S.transport === 'gateway' && isLinked();
 }
+/** The microphone: shown while the gateway offers voice and this page can
+ *  record, usable while a pane is picked and the link is up. */
+function renderMicButton(){
+  const b = $('msgMic');
+  if (!b) return;
+  b.hidden = !(SeahelmVoice.offered(S.voice) && SeahelmVoice.available());
+  b.disabled = !(voiceRec.recording || (!voiceBusy && canAttach()));
+  b.dataset.state = voiceRec.recording ? 'rec' : (voiceBusy ? 'busy' : '');
+  const label = voiceRec.recording ? 'Stop and write it down' : (voiceBusy ? 'Writing it down…' : 'Speak — tap again to stop');
+  b.title = label;
+  b.setAttribute('aria-label', label);
+}
+/** Start recording, or stop and send what was said to be written down. */
+async function toggleMic(){
+  if (voiceBusy) return;
+  if (voiceRec.recording) { finishVoice(); return; }
+  if (!canAttach()) return;
+  try {
+    await voiceRec.start();
+  } catch (e) {
+    const name = e && e.name;
+    showActionToast(name === 'NotAllowedError' ? 'Microphone access was refused — allow it in this site\'s settings'
+      : name === 'NotFoundError' ? 'No microphone found' : `Microphone: ${(e && e.message) || e}`, true);
+    return;
+  }
+  const clock = $('msgMicClock');
+  const tick = () => {
+    const ms = Date.now() - voiceRec.startedAt;
+    if (clock) clock.textContent = SeahelmVoice.clockLabel(ms);
+    if (ms >= SeahelmVoice.MAX_SECONDS * 1000) finishVoice();
+  };
+  tick();
+  voiceTicker = setInterval(tick, 250);
+  renderMicButton();
+}
+function stopTicker(){ if (voiceTicker) clearInterval(voiceTicker); voiceTicker = null; }
+/** Stop, decode, send; the words go into the field at the caret. */
+async function finishVoice(){
+  if (!voiceRec.recording) return;
+  stopTicker();
+  voiceBusy = true;
+  renderMicButton();
+  const pane = S.selPane;
+  const done = (msg, isError) => {
+    voiceBusy = false;
+    renderMicButton();
+    if (msg) showActionToast(msg, isError);
+  };
+  let wav;
+  try {
+    wav = await voiceRec.stop();
+  } catch (e) {
+    done(`Could not read the recording: ${(e && e.message) || e}`, true);
+    return;
+  }
+  if (!isLinked()) { done('Not connected — nothing written down', true); return; }
+  const p = pane && S.panes.get(pane);
+  sendCommand('voice.transcribe', { b64: SeahelmVoice.toBase64(wav), pane_session_key: (p && p.pane_session_key) || pane }, (r) => {
+    const text = r && r.ok !== false && r.result && r.result.text;
+    if (!text) {
+      done(linkLost(r) ? 'Connection lost — nothing written down' : ((r && r.error && r.error.message) || 'Nothing written down'), true);
+      return;
+    }
+    const input = $('msgInput');
+    if (input) {
+      const at = SeahelmVoice.insertWords(input.value, input.selectionStart ?? input.value.length, input.selectionEnd ?? input.value.length, text);
+      input.value = at.value;
+      input.focus();
+      input.setSelectionRange(at.caret, at.caret);
+      // The field grows, Send lights up, the draft is kept: as if typed.
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+    done();
+  });
+}
+/** Drop a recording: Esc while it runs. */
+function cancelVoice(){
+  if (!voiceRec.recording) return;
+  stopTicker();
+  voiceRec.cancel();
+  renderMicButton();
+}
 function renderAttachButton(){
+  renderMicButton();
   const b = $('msgAttach');
   if (!b) return;
   b.disabled = !canAttach();
