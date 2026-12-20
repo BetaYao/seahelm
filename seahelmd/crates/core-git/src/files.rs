@@ -2,6 +2,7 @@
 //! Ported from `WorktreePathIndex.enumerate` and `FileContentView.readContent`.
 
 use serde::Serialize;
+use std::io::{Read as IoRead, Seek, SeekFrom};
 use std::path::{Component, Path, PathBuf};
 
 /// Directory names skipped during the walk, even when showing hidden files.
@@ -24,6 +25,10 @@ pub const PRUNED: &[&str] = &[
 
 /// Walks stop here: a tree past it is not one anyone browses whole.
 pub const MAX_ENTRIES: usize = 200_000;
+
+/// A base64 file-read response must stay below the gateway's WebSocket frame
+/// limit after encoding and JSON framing.
+pub const MAX_READ_CHUNK: u64 = 8 << 20;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Entry {
@@ -117,8 +122,8 @@ pub enum Read {
         text: String,
         size: u64,
     },
-    /// Not UTF-8 text (a NUL early on, or invalid UTF-8). `b64` is its
-    /// bytes, base64, when they were asked for (an image to show).
+    /// A file requested as bytes. `b64` contains its bytes when requested,
+    /// including bounded ranges used by media previews.
     Binary {
         size: u64,
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -157,6 +162,39 @@ pub fn read(path: &Path, max_bytes: u64, bytes: bool) -> Read {
     match String::from_utf8(data) {
         Ok(text) => Read::Text { text, size },
         Err(e) => binary(e.as_bytes()),
+    }
+}
+
+/// A bounded byte range from a file no larger than `max_bytes`.
+/// `size` always reports the whole file, while `b64` carries only this range.
+pub fn read_bytes(path: &Path, max_bytes: u64, offset: u64, chunk_bytes: u64) -> Read {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return Read::Missing;
+    };
+    if !meta.is_file() {
+        return Read::Missing;
+    }
+    let size = meta.len();
+    if size > max_bytes {
+        return Read::TooLarge { size };
+    }
+    let length = chunk_bytes.min(MAX_READ_CHUNK).min(size.saturating_sub(offset));
+    let Ok(mut file) = std::fs::File::open(path) else {
+        return Read::Missing;
+    };
+    if file.seek(SeekFrom::Start(offset)).is_err() {
+        return Read::Missing;
+    }
+    let mut data = Vec::with_capacity(length as usize);
+    if file.take(length).read_to_end(&mut data).is_err() {
+        return Read::Missing;
+    }
+    Read::Binary {
+        size,
+        b64: Some(base64::Engine::encode(
+            &base64::engine::general_purpose::STANDARD,
+            data,
+        )),
     }
 }
 

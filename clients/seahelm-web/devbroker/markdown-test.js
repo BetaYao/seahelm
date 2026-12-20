@@ -61,6 +61,17 @@ check('a branch name in a code span does not', render('branch `fix/a-b`'), '<p>b
 check('a lone known file name links', fileOf(render('`Cargo.toml`')), 'Cargo.toml');
 check('a method call does not', render('`self.view`'), '<p><code>self.view</code></p>');
 check('a markdown link to a path links', fileOf(render('[plan](docs/plan.md)')), 'docs/plan.md');
+const csv = 'file:///Volumes/openbeta/workspace/tmp/ri-1220/groups85.csv';
+const csvLink = render('[查看七路新版线路分组](' + csv + ')');
+check('local file URL opens the preview', fileOf(csvLink), csv);
+check('click resolves the absolute path', require('../file-preview.js').parse(fileOf(csvLink), false).path, csv.slice(7));
+check('remote file URL stays inert', fileOf(render('[x](file://host/tmp/a.csv)')), undefined);
+check('invalid escapes stay inert', fileOf(render('[x](file:///tmp/%ZZ.csv)')), undefined);
+check('Chinese code span', fileOf(render('`路线 数据/第 1 组.csv`')), '路线 数据/第 1 组.csv');
+check('Chinese link', fileOf(render('[结果](file:///tmp/线路 表 (1).csv)')), 'file:///tmp/线路 表 (1).csv');
+check('angle brackets', fileOf(render('[结果](<文档/线路 表.csv>)')), '文档/线路 表.csv');
+check('bare Chinese path', fileOf(render('查看 /tmp/线路 数据/表 1.csv。')), '/tmp/线路 数据/表 1.csv');
+check('bare relative path', fileOf(render('查看 文档/线路 表.csv。')), '文档/线路 表.csv');
 check('a bare absolute path links, without the full stop', fileOf(render('saved to /Users/me/r/shot.png.')), '/Users/me/r/shot.png');
 check('a bare path between CJK text links', fileOf(render('修改了src/ui/x.swift文件')), 'src/ui/x.swift');
 check('prose with slashes does not', render('and/or 2026/12/05 Node.js'), '<p>and/or 2026/12/05 Node.js</p>');

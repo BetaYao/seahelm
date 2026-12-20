@@ -1945,6 +1945,18 @@ impl Core {
                 return Err(RpcError::forbidden(format!("{method} refused: {why}. Run it again yourself in a moment, or outside seahelm")));
             }
             Verdict::InPane(why) | Verdict::Unknown(why) => {
+                if method == "fs.preview.read" {
+                    self.security(
+                        Text::new(
+                            format!("Refused previewing an outside-worktree file from pid {pid}: {why}"),
+                            format!("已拒绝 pid {pid} 读取工作区外文件预览：{why}"),
+                        ),
+                        true,
+                    );
+                    return Err(RpcError::forbidden(
+                        "fs.preview.read refused: only user-facing Seahelm clients may preview files outside a worktree",
+                    ));
+                }
                 if method.starts_with("task-source.") {
                     self.security(Text::new("Refused task source access from a pane or unidentified caller", "已拒绝窗格内进程或身份未知的调用方访问任务来源"), true);
                     return Err(RpcError::forbidden(first_mate::UserConfig::load().language.pick("Only the user may manage task sources", "只有你本人能管理任务来源")));

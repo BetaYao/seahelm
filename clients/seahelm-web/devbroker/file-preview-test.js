@@ -4,7 +4,7 @@
 // Run:  node devbroker/file-preview-test.js
 'use strict';
 
-const { parse, resolve, kindOf, numbered, htmlSrcdoc, HTML_CSP } = require('../file-preview.js');
+const { parse, resolve, kindOf, tablePage, numbered, htmlSrcdoc, HTML_CSP } = require('../file-preview.js');
 
 let pass = 0, fail = 0;
 const check = (name, got, want) => {
@@ -25,7 +25,10 @@ check('version', parse('v1.2.3'), null);
 check('branch', parse('fix/a-b'), null);
 check('numeric extension', parse('1/2.5'), null);
 check('url', parse('https://a.com/x.md'), null);
-check('spaces', parse('a b/c.md'), null);
+check('spaces', parse('a b/c.md'), { path: 'a b/c.md', line: 0 });
+check('Chinese file URL', parse('file:///tmp/线路%20表.csv#L12'), { path: '/tmp/线路 表.csv', line: 12 });
+check('encoded name', parse('docs/%E5%9B%BE%201.png'), { path: 'docs/图 1.png', line: 0 });
+check('encoded control', parse('/tmp/a%00b.csv'), null);
 check('directory', parse('src/ui/'), null);
 check('link target: no extension needed', parse('docs/README', false), { path: 'docs/README', line: 0 });
 check('link target: still no scheme', parse('javascript:alert(1)', false), null);
@@ -46,6 +49,21 @@ check('markdown', kindOf('README.md'), { kind: 'markdown' });
 check('pdf', kindOf('a.pdf'), { kind: 'pdf', mime: 'application/pdf' });
 check('html', kindOf('/r/14567-统一线路数据模型.html'), { kind: 'html' });
 check('htm', kindOf('a.HTM'), { kind: 'html' });
+
+console.log('tables');
+check('CSV', kindOf('路径/表.CSV'), { kind: 'table', delimiter: ',' });
+check('TSV', kindOf('a.tsv'), { kind: 'table', delimiter: '\t' });
+const csv = '\uFEFF组号,说明,备注\r\n1,"a,b","第""一""行\n第二行"\r\n2,,';
+const header = tablePage(csv, ',', 0, 1);
+check('BOM and CRLF', header.rows, [['组号', '说明', '备注']]);
+const first = tablePage(csv, ',', header.next, 1);
+check('escaped quotes and newline', first.rows, [['1', 'a,b', '第"一"行\n第二行']]);
+check('resume and trailing blanks', tablePage(csv, ',', first.next), { rows: [['2', '', '']], next: csv.length });
+check('tab separated', tablePage('a\tb,c\n', '\t').rows, [['a', 'b,c']]);
+check('empty file', tablePage('', ',').rows, []);
+let malformed = false;
+try { tablePage('a,"b', ','); } catch { malformed = true; }
+check('unclosed quote', malformed, true);
 
 console.log('html');
 const meta = `<meta http-equiv="Content-Security-Policy" content="${HTML_CSP}">`;

@@ -313,18 +313,29 @@ fn ancestry(pid: u32, depth: usize) -> Vec<Proc> {
     chain
 }
 
-/// The calls that answer for the user: answering or dismissing a card, and
-/// raising one (a raised card's answer goes back to whoever raised it, so a
-/// raised card that copies First Mate's could carry the user's yes to it).
+/// Calls that require a user-facing client: card actions, user speech, and
+/// previews of files outside a worktree.
 pub fn guarded(method: &str) -> bool {
     is_card_call(method) || speaks_as_user(method)
 }
 
-/// A call checked with its params: the guarded methods, and starting the
-/// inventory (`habits.inventory` without `preview`), which puts cards in
-/// front of the user in First Mate's name. The read-only preview is not.
+/// Calls checked against the peer: user actions, previews outside worktrees,
+/// and starting the inventory (`habits.inventory` without `preview`).
 pub fn guarded_call(method: &str, params: &serde_json::Value) -> bool {
-    method.starts_with("task-source.") || guarded(method) || starts_inventory(method, params) || matches!(method, "memory.note" | "memory.undo" | "memory.confirm" | "schedule.update" | "schedule.set_enabled" | "schedule.remove" | "schedule.run_now")
+    method.starts_with("task-source.")
+        || guarded(method)
+        || starts_inventory(method, params)
+        || matches!(
+            method,
+            "fs.preview.read"
+                | "memory.note"
+                | "memory.undo"
+                | "memory.confirm"
+                | "schedule.update"
+                | "schedule.set_enabled"
+                | "schedule.remove"
+                | "schedule.run_now"
+        )
 }
 
 pub fn starts_inventory(method: &str, params: &serde_json::Value) -> bool {

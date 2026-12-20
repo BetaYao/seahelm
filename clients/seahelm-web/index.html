@@ -602,7 +602,7 @@
   .tl-brief{margin:10px 0;padding:8px 10px;border:1px solid var(--sep);border-radius:8px;font-size:var(--fs-sub);line-height:1.5;color:var(--text);word-break:break-word}
   .tl-brief b{display:block;margin-bottom:2px;font-weight:600}
   .tl-thinking{margin:10px 0 8px;font-size:var(--fs-sub);line-height:1.55;color:var(--muted);word-break:break-word}
-  .tl-thinking strong{color:inherit}
+  .md.tl-thinking strong{color:inherit;font-weight:inherit}
   .tl-decision{margin:8px 0;font-size:var(--fs-sub);line-height:1.5;color:var(--muted)}
   .tl-card{margin:10px 0;padding:14px;border:1px solid var(--attention-16);border-radius:18px;background:var(--panel);display:flex;flex-direction:column;gap:10px}
   .tl-card.danger{border-color:var(--danger-16)}
@@ -662,6 +662,20 @@
   .fp-head button:hover{background:var(--panel2)}
   .fp-head .fp-close{width:36px;padding:0;font-size:22px;line-height:1;color:var(--muted)}
   .fp-body{flex:1;min-height:0;overflow:auto;-webkit-overflow-scrolling:touch}
+  .fp-grid{display:flex;flex-direction:column;height:100%;font-size:13px;font-variant-numeric:tabular-nums}
+  .fp-tools{display:flex;align-items:center;padding:4px 12px;min-height:36px;color:var(--muted)}
+  .fp-tools span{flex:1}
+  .fp-tools button{background:none;border:0;color:var(--accent);padding:10px;cursor:pointer}
+  .fp-tools button:disabled{color:var(--faint)}
+  .fp-scroll{overflow:auto;flex:1}
+  .fp-grid table{border-spacing:0;min-width:100%;text-align:left}
+  .fp-grid :is(th,td){padding:9px 12px;border-bottom:1px solid var(--panel3);vertical-align:top;
+    white-space:pre-wrap;overflow-wrap:anywhere;min-width:5em;max-width:24em;width:max-content}
+  .fp-grid th{position:sticky;background:var(--panel);font-weight:600;top:0;z-index:2}
+  .fp-grid th:first-child{left:0;min-width:2em;color:var(--muted);text-align:right;z-index:3}
+  .fp-grid tbody th:first-child{top:auto;z-index:1}
+  .fp-grid tbody tr:nth-child(even){background:var(--panel)}
+  .fp-grid tbody tr:hover{background:var(--accent-14)}
   .fp-msg{padding:32px 16px;text-align:center;color:var(--muted);font-size:var(--fs-sub)}
   .fp-code{font-family:var(--mono);font-size:12.5px;line-height:1.55;padding:8px 0;counter-reset:none;
     min-width:max-content}
@@ -678,6 +692,7 @@
   .fp-zoom img{max-width:100%;max-height:100%;object-fit:contain;user-select:none;-webkit-user-select:none;
     -webkit-touch-callout:none;pointer-events:none}
   .fp-pdf{width:100%;height:100%;border:0;background:#fff}
+  .fp-video{display:block;width:100%;height:100%;object-fit:contain;background:#000}
   /* An HTML file, drawn on white as a browser would: the frame is sandboxed
      and reaches no network (file-preview.js, htmlSrcdoc). */
   .fp-html{display:block;width:100%;height:100%;border:0;background:#fff}

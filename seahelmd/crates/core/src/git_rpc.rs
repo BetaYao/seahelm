@@ -1,15 +1,15 @@
 //! `git.changes`, `git.diff`, `git.stats`, `fs.list`, `fs.dir`, `fs.read`,
-//! and the Files tree's writes (`fs.create`, `fs.rename`, `fs.duplicate`,
-//! `fs.trash`): what a
-//! worktree still has to get into its base, and its files, answered by the
-//! core so no client reads the disk itself (`seahelm-core-git`). That is
-//! what lets a client show a worktree on another machine, and what gives
+//! `fs.preview.read`, and the Files tree's writes (`fs.create`, `fs.rename`,
+//! `fs.duplicate`, `fs.trash`): what a worktree still has to get into its
+//! base, and its files, answered by the core so no client reads the disk
+//! itself (`seahelm-core-git`). That is what lets a client show a worktree on
+//! another machine, and what gives
 //! every client the same answer: committed work is measured from a merged
 //! PR's head when the core's own PR poll (`pr.rs`) knows one.
 //!
-//! Only worktrees the core knows (`Core::live_worktrees`), and only paths
-//! inside them, are answered. Each call runs git or reads the disk on the
-//! caller's connection thread.
+//! File-tree operations stay within worktrees the core knows. `fs.preview.read`
+//! is a user-facing, read-only path for previews outside worktrees. Each call
+//! runs git or reads the disk on the caller's connection thread.
 
 use crate::core::Core;
 use crate::rpc::{RpcError, RpcResult};
@@ -20,21 +20,24 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-pub const METHODS: [&str; 10] = [
+pub const METHODS: [&str; 11] = [
     "git.changes",
     "git.diff",
     "git.stats",
     "fs.list",
     "fs.dir",
     "fs.read",
+    "fs.preview.read",
     "fs.create",
     "fs.rename",
     "fs.duplicate",
     "fs.trash",
 ];
 
-/// The most `fs.read` hands back: an editor's worth, not a disk image.
+/// Limits for standard reads, text previews, and media previews.
 const MAX_READ: u64 = 16 << 20;
+const MAX_PREVIEW_TEXT: u64 = 2 << 20;
+const MAX_PREVIEW_READ: u64 = 100 << 20;
 const DEFAULT_READ: u64 = 1 << 20;
 
 pub fn call(core: &Core, method: &str, p: &Value) -> RpcResult {
@@ -139,6 +142,31 @@ pub fn call(core: &Core, method: &str, p: &Value) -> RpcResult {
             serde_json::to_value(files::read(Path::new(&path), max, bytes))
                 .map_err(|e| RpcError::internal(e.to_string()))
         }
+        "fs.preview.read" => {
+            let path = preview_readable(p, "path")?;
+            let bytes = p.get("base64").and_then(Value::as_bool).unwrap_or(false);
+            let max = p
+                .get("max_bytes")
+                .and_then(Value::as_u64)
+                .unwrap_or(DEFAULT_READ)
+                .min(if bytes { MAX_PREVIEW_READ } else { MAX_PREVIEW_TEXT });
+            let result = if bytes {
+                let offset = p.get("offset").and_then(Value::as_u64).unwrap_or(0);
+                let chunk = p
+                    .get("chunk_bytes")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(files::MAX_READ_CHUNK)
+                    .min(files::MAX_READ_CHUNK);
+                if chunk == 0 {
+                    return Err(RpcError::invalid_params("chunk_bytes must be positive"));
+                }
+                files::read_bytes(Path::new(&path), max, offset, chunk)
+            } else {
+                files::read(Path::new(&path), max, false)
+            };
+            serde_json::to_value(result)
+                .map_err(|e| RpcError::internal(e.to_string()))
+        }
         _ => Err(RpcError::not_found(method)),
     }
 }
@@ -182,10 +210,7 @@ fn inside(core: &Core, p: &Value, key: &str) -> Result<String, RpcError> {
     }
 }
 
-/// A path to read: inside a worktree the core knows, or a file in the
-/// system's temporary folders, where agents leave screenshots and scratch
-/// output they then name (`/tmp`, `$TMPDIR`). Read only: every write stays
-/// inside worktrees.
+/// A path `fs.read` may access: inside a known worktree or system temp dir.
 fn readable(core: &Core, p: &Value, key: &str) -> Result<String, RpcError> {
     let refused = match inside(core, p, key) {
         Ok(path) => return Ok(path),
@@ -196,6 +221,23 @@ fn readable(core: &Core, p: &Value, key: &str) -> Result<String, RpcError> {
         Ok(path.to_string())
     } else {
         Err(refused)
+    }
+}
+
+/// `fs.preview.read` accepts an absolute file path; access is user-client-only
+/// at the socket boundary (`peer::guarded_call`).
+fn preview_readable(p: &Value, key: &str) -> Result<String, RpcError> {
+    let path = p
+        .get(key)
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| RpcError::invalid_params(format!("{key} is required")))?;
+    if Path::new(path).is_absolute() {
+        Ok(path.to_string())
+    } else {
+        Err(RpcError::invalid_params(format!(
+            "{key} must be an absolute path"
+        )))
     }
 }
 
@@ -424,14 +466,14 @@ mod tests {
         let r = call(&core, "fs.read", json!({"path": repo.join("a.txt")})).unwrap();
         assert_eq!(r, json!({"kind": "text", "text": "a\n", "size": 2}));
 
-        // Outside every worktree (fs.read also takes temporary folders,
-        // where this test's directory is: fs.dir does not).
+        // Directory browsing and general `fs.read` stay scoped. The
+        // user-facing preview method accepts an absolute file elsewhere.
         let outside = tmp.path().to_string_lossy().into_owned();
         assert!(call(&core, "fs.dir", json!({"path": outside}))
             .unwrap_err()
             .contains("not inside"));
         // A file an agent left in a temporary folder reads (this test's
-        // directory is in one); a link from there to elsewhere does not.
+        // directory is in one); a symlink from temp to elsewhere does not.
         let shot = tmp.path().join("shot.txt");
         std::fs::write(&shot, "s").unwrap();
         assert_eq!(
@@ -446,6 +488,9 @@ mod tests {
                 .unwrap_err()
                 .contains("not inside"));
             assert!(call(&core, "fs.read", json!({"path": "/etc/hosts"})).is_err());
+            assert!(call(&core, "fs.preview.read", json!({"path": "/etc/hosts"})).unwrap()["text"]
+                .as_str()
+                .is_some());
         }
         std::fs::remove_file(&shot).unwrap();
         let dir = call(&core, "fs.dir", json!({"path": repo_s})).unwrap();
