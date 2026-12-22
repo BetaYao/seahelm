@@ -175,6 +175,12 @@ pub fn probe(table: &ProcessTable, root_pid: u32, store: &ManifestStore) -> Prob
 /// generic runtimes, or any process when it names none.
 pub fn identify<'a>(procs: &[Proc], manifests: impl IntoIterator<Item = &'a AgentManifest>) -> Option<String> {
     let manifests: Vec<&AgentManifest> = manifests.into_iter().collect();
+    // Grok's TUI is often argv0 `agent`, the same name Cursor uses. Its host
+    // process (`agent-host`, `xai-grok-agent-host`) names it, and that must
+    // win before Cursor claims `agent`.
+    if procs.iter().any(looks_like_grok) {
+        return Some("grok".into());
+    }
     for p in procs {
         if let Some(m) = manifests.iter().find(|m| directly_matches(p, m)) {
             return Some(m.id.clone());
@@ -204,6 +210,17 @@ pub fn can_identify<'a>(manifest_id: &str, manifests: impl IntoIterator<Item = &
         .find(|m| m.id == manifest_id)
         .and_then(|m| m.process.as_ref())
         .is_some_and(|pm| !pm.exec_names.is_empty() || !pm.argv_contains.is_empty())
+}
+
+fn looks_like_grok(p: &Proc) -> bool {
+    let exec = p.exec_basename();
+    if exec == "grok" || exec == "agent-host" {
+        return true;
+    }
+    p.argv.iter().any(|token| {
+        let t = token.to_lowercase();
+        t.contains("xai-grok-agent-host") || t.contains("agent-host")
+    })
 }
 
 fn directly_matches(p: &Proc, m: &AgentManifest) -> bool {

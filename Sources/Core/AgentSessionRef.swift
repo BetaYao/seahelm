@@ -108,6 +108,7 @@ struct AgentSessionRef: Codable, Equatable {
         case "qodercli": return "qodercli"
         case "kilo": return "kilo"
         case "cursor", "cursor-agent": return "cursor"
+        case "grok": return "grok"
         case "antigravity": return "antigravity"
         default: return nil
         }
@@ -169,6 +170,7 @@ struct AgentSessionRef: Codable, Equatable {
         case ("qodercli", .id): return ["qodercli", "--resume", value]
         case ("kilo", .id): return ["kilo", "--session", value]
         case ("cursor", .id): return ["agent", "--resume", value]
+        case ("grok", .id): return ["grok", "--resume", value]
         // Antigravity's CLI is `agy`; its sessions are conversations.
         case ("antigravity", .id): return ["agy", "--conversation", value]
         default: return nil
@@ -195,6 +197,7 @@ struct AgentSessionRef: Codable, Equatable {
     static func forkArgv(agent: String, kind: Kind, value: String) -> [String]? {
         switch (agent, kind) {
         case ("claude", .id): return ["claude", "--resume", value, "--fork-session"]
+        case ("grok", .id): return ["grok", "--resume", value, "--fork-session"]
         case ("cursor", .id): return ["agent", "--resume", value]
         default: return nil
         }
@@ -205,7 +208,13 @@ struct AgentSessionRef: Codable, Equatable {
     var forkCopiesChat: Bool { agent == "cursor" }
 
     /// The agent type whose flags (yolo) a fork's command takes.
-    var forkAgentType: AgentType { agent == "cursor" ? .cursor : .claudeCode }
+    var forkAgentType: AgentType {
+        switch agent {
+        case "cursor": return .cursor
+        case "grok": return .grok
+        default: return .claudeCode
+        }
+    }
 
     /// `forkArgv` as a shell command line, every token single-quoted, with
     /// `extraArgs` (a yolo flag, say) appended. `promptFile`, when given, holds

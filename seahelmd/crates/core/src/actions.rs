@@ -286,6 +286,7 @@ pub fn launch_parts(agent: AgentType) -> Option<(&'static str, Option<&'static s
         Amp => ("amp", None),
         Aider => ("aider", None),
         Cursor => ("agent", Some("--yolo")),
+        Grok => ("grok", Some("--always-approve")),
         Kiro => ("kiro", None),
         Pi => ("pi", None),
         Antigravity => ("agy", Some("--dangerously-skip-permissions")),
@@ -663,6 +664,7 @@ mod tests {
             ("openCode", "opencode"),
             ("gemini", "gemini"),
             ("cursor", "agent"),
+            ("grok", "grok"),
             ("pi", "pi"),
             ("antigravity", "agy"),
         ] {

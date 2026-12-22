@@ -140,6 +140,7 @@
 		5136C9D66B753F63E5BC83AD /* PanelCoordinator.swift in Sources */ = {isa = PBXBuildFile; fileRef = B953D23003F184833FA1CFBA /* PanelCoordinator.swift */; };
 		515E36096E84ADA4B993292D /* MainWindowController+CoreCommands.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5F0A7807373C25701CCA9DEC /* MainWindowController+CoreCommands.swift */; };
 		518EB2A59653D34BE04FBEC8 /* IslandWarningTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1D401C19055460F4ACCEE03B /* IslandWarningTests.swift */; };
+		52BEA6481FF21928DC7E932B /* GrokHooksSetup.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5609CF1425882C003713C346 /* GrokHooksSetup.swift */; };
 		530E129D3A9FD6FF86F57C94 /* WorkspaceManagerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 28A21327F80611EDF5E558A2 /* WorkspaceManagerTests.swift */; };
 		5387A2EC89718322F3D5EE69 /* GitHubPR.swift in Sources */ = {isa = PBXBuildFile; fileRef = FFC0FECE767CFF505D059C33 /* GitHubPR.swift */; };
 		53CB2A1C620681FD4477E378 /* UpdateBanner.swift in Sources */ = {isa = PBXBuildFile; fileRef = 29A07652F0DCD0488FA748B2 /* UpdateBanner.swift */; };
@@ -364,6 +365,7 @@
 		C52C3A952FCD9CA7B5DCD013 /* ProcessCaptureTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5468EE88AD5D27E7AC0F95AA /* ProcessCaptureTests.swift */; };
 		C66B5A4B5074F80C20AEA90E /* ControlRouterTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4AC1BAD4A2F2FD577B157E07 /* ControlRouterTests.swift */; };
 		C71E65AE711C2C37ABD12FBF /* AgentImagePasteTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A4A0CE3A92B57CA8D770CCD8 /* AgentImagePasteTests.swift */; };
+		C782BE46889F43078B0F4B44 /* GrokHooksSetupTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2CC5C314EE73822271E8FF1B /* GrokHooksSetupTests.swift */; };
 		C7C89AAA411460F1904959D7 /* KeyboardHelpOverlay.swift in Sources */ = {isa = PBXBuildFile; fileRef = BCEA8A4A0AA60C531F684B87 /* KeyboardHelpOverlay.swift */; };
 		C7CB9AA977EF6E8B1C8F1F57 /* ChromeLayoutStateTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E1479F39CD088308B1796C1F /* ChromeLayoutStateTests.swift */; };
 		C8637A05AB23B7E54F219927 /* github-pr-detail.json in Resources */ = {isa = PBXBuildFile; fileRef = 72D7AE18D546D48E83055667 /* github-pr-detail.json */; };
@@ -542,6 +544,7 @@
 		2A7D0D0FB11B64D9267C857F /* MergedPRLookup.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MergedPRLookup.swift; sourceTree = "<group>"; };
 		2B92ECCC907FDC0093E3CE92 /* BrowserHeaderView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BrowserHeaderView.swift; sourceTree = "<group>"; };
 		2C30FAFA9959F2BFAD5F72CD /* PasteMedia.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PasteMedia.swift; sourceTree = "<group>"; };
+		2CC5C314EE73822271E8FF1B /* GrokHooksSetupTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GrokHooksSetupTests.swift; sourceTree = "<group>"; };
 		2D06307CBEFF44025C8E9AD3 /* SplitPaneTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SplitPaneTests.swift; sourceTree = "<group>"; };
 		2D90204521BAE476A8EF340E /* ClaudeHooksSetup.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClaudeHooksSetup.swift; sourceTree = "<group>"; };
 		2E20209BDF2B130812539258 /* UITestScratch.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UITestScratch.swift; sourceTree = "<group>"; };
@@ -622,6 +625,7 @@
 		54362D573E93E8E8D59A1517 /* DialogPage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DialogPage.swift; sourceTree = "<group>"; };
 		5468EE88AD5D27E7AC0F95AA /* ProcessCaptureTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProcessCaptureTests.swift; sourceTree = "<group>"; };
 		560996BF676690E93A635546 /* NotificationPanelPage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotificationPanelPage.swift; sourceTree = "<group>"; };
+		5609CF1425882C003713C346 /* GrokHooksSetup.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GrokHooksSetup.swift; sourceTree = "<group>"; };
 		56C5412F691DB1026F5827FC /* BrowserAddressTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BrowserAddressTests.swift; sourceTree = "<group>"; };
 		574B7FE2D9B877BB71343689 /* UsageReadoutTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UsageReadoutTests.swift; sourceTree = "<group>"; };
 		575E5EA94D725EBD896F4191 /* WorktreePathNavigation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorktreePathNavigation.swift; sourceTree = "<group>"; };
@@ -1002,6 +1006,7 @@
 				FFC0FECE767CFF505D059C33 /* GitHubPR.swift */,
 				A864EF5AD3DEA27B0135D7D1 /* GitHubPRService.swift */,
 				7E584B1D165D21C28521196B /* GitHubReturnPRClient.swift */,
+				5609CF1425882C003713C346 /* GrokHooksSetup.swift */,
 				762E7115E9FB9B88ECD72CE5 /* HookEventMerge.swift */,
 				B5512F73C560C4BEA3AA8424 /* IdeaStore.swift */,
 				7D7141297B1E6914887CFEB0 /* InitialAgentTaskDelivery.swift */,
@@ -1382,6 +1387,7 @@
 				D0D0A2190D518447C76BAB37 /* GitDiffTests.swift */,
 				724E222E995FED6444915776 /* GitHubPRDecodingTests.swift */,
 				47F339357674536CA6736266 /* GlobalKeymapTests.swift */,
+				2CC5C314EE73822271E8FF1B /* GrokHooksSetupTests.swift */,
 				D8D16BAD4EF9F3FCEC302FCE /* HookEventMergeTests.swift */,
 				EF22C41D6F582FFD30D8BD2D /* HTMLPreviewResourceTests.swift */,
 				7CFF2129E5D3A2E51C49F22C /* IdeaStoreTests.swift */,
@@ -1971,6 +1977,7 @@
 				ACF7082F13C72511EDEBDA61 /* GitDiffTests.swift in Sources */,
 				F2FA4DECFDEA67F6475BAF04 /* GitHubPRDecodingTests.swift in Sources */,
 				91AE9A595CB36E54847C8274 /* GlobalKeymapTests.swift in Sources */,
+				C782BE46889F43078B0F4B44 /* GrokHooksSetupTests.swift in Sources */,
 				9F5D2E6010FDB991FA2F0B32 /* HTMLPreviewResourceTests.swift in Sources */,
 				69C021D47F0CD0650E986C43 /* HookEventMergeTests.swift in Sources */,
 				19A26EE54A5CE77EB9A5A51B /* IdeaStoreTests.swift in Sources */,
@@ -2209,6 +2216,7 @@
 				7E73C1FAA15054E71BDFDEF8 /* GitHubReturnPRClient.swift in Sources */,
 				0FDF118A34CA87216F2FD70D /* GitProcess.swift in Sources */,
 				4DE34773F233CE9EB7C2B854 /* GlobalKeymap.swift in Sources */,
+				52BEA6481FF21928DC7E932B /* GrokHooksSetup.swift in Sources */,
 				0334F26D1F43B1A6530D2D6A /* GrowingTextView.swift in Sources */,
 				E3953181DAAE7EAF277D6B56 /* HelmWatermarkView.swift in Sources */,
 				D65114CD26784E14FAA8D333 /* HookEventMerge.swift in Sources */,

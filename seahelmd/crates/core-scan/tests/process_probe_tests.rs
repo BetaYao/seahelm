@@ -64,7 +64,7 @@ fn exec_names_wins_over_argv() {
 #[test]
 fn bundled_manifests_all_load_and_identify() {
     let store = ManifestStore::bundled();
-    for id in ["claude", "codex", "opencode", "gemini", "cline", "goose", "amp", "aider", "cursor", "kiro"] {
+    for id in ["claude", "codex", "opencode", "gemini", "cline", "goose", "amp", "aider", "cursor", "grok", "kiro"] {
         let cm = store.get(id).unwrap_or_else(|| panic!("missing manifest {id}"));
         assert!(cm.manifest.process.is_some(), "{id} has no process block");
         assert_ne!(AgentType::from_manifest_id(id), AgentType::Unknown, "{id} has no AgentType");
@@ -91,6 +91,20 @@ fn identify_cursor_agent_cli_entrypoint() {
     assert_eq!(identify(&via_agent, store.all().map(|c| &c.manifest)).as_deref(), Some("cursor"));
     let via_alias = [p(8, 1, &["/Users/me/.local/bin/cursor-agent"])];
     assert_eq!(identify(&via_alias, store.all().map(|c| &c.manifest)).as_deref(), Some("cursor"));
+}
+
+/// Grok's TUI is often argv0 `agent` (the same name Cursor uses). The host
+/// process names it: `xai-grok-agent-host` in a node child's argv.
+#[test]
+fn identify_grok_even_when_the_tui_is_named_agent() {
+    let store = ManifestStore::bundled();
+    let procs = [
+        p(7, 1, &["agent"]),
+        p(8, 7, &["node", "/Users/me/.grok/runtime/host-dist/bin/xai-grok-agent-host.cjs"]),
+    ];
+    assert_eq!(identify(&procs, store.all().map(|c| &c.manifest)).as_deref(), Some("grok"));
+    let via_grok = [p(9, 1, &["/Users/me/.local/bin/grok"])];
+    assert_eq!(identify(&via_grok, store.all().map(|c| &c.manifest)).as_deref(), Some("grok"));
 }
 
 #[test]

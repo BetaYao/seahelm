@@ -11,6 +11,7 @@ enum AgentType: String, Codable, CaseIterable {
     case amp
     case aider
     case cursor
+    case grok
     case kiro
     case pi
     case antigravity
@@ -41,6 +42,7 @@ enum AgentType: String, Codable, CaseIterable {
         case .amp:          return "Amp"
         case .aider:        return "Aider"
         case .cursor:       return "Cursor"
+        case .grok:         return "Grok"
         case .kiro:         return "Kiro"
         case .pi:           return "Pi"
         case .antigravity:  return "Antigravity"
@@ -77,6 +79,7 @@ enum AgentType: String, Codable, CaseIterable {
         // "No Cursor IDE installation found" unless the desktop app's CLI is on
         // PATH; the agent entrypoint is `agent` (also linked as `cursor-agent`).
         case .cursor:     return "agent"
+        case .grok:       return "grok"
         case .kiro:       return "kiro"
         case .pi:         return "pi"
         case .antigravity: return "agy"
@@ -153,6 +156,8 @@ enum AgentType: String, Codable, CaseIterable {
             return "--dangerously-bypass-approvals-and-sandbox"
         case .cursor:
             return "--yolo"
+        case .grok:
+            return "--always-approve"
         case .openCode:
             return "--yolo"
         case .antigravity:
@@ -185,6 +190,7 @@ enum AgentType: String, Codable, CaseIterable {
         case .amp:        return "amp"
         case .aider:      return "aider"
         case .cursor:     return "cursor"
+        case .grok:       return "grok"
         case .kiro:       return "kiro"
         case .pi:         return "pi"
         case .antigravity: return "antigravity"
@@ -206,6 +212,7 @@ enum AgentType: String, Codable, CaseIterable {
         case "amp":      return .amp
         case "aider":    return .aider
         case "cursor":   return .cursor
+        case "grok":     return .grok
         case "kiro":     return .kiro
         case "pi":       return .pi
         case "antigravity": return .antigravity
@@ -223,7 +230,7 @@ enum AgentType: String, Codable, CaseIterable {
     var isAIAgent: Bool {
         switch self {
         case .claudeCode, .codex, .openCode, .gemini, .cline,
-             .goose, .amp, .aider, .cursor, .kiro, .pi, .antigravity:
+             .goose, .amp, .aider, .cursor, .grok, .kiro, .pi, .antigravity:
             return true
         default:
             return false
@@ -252,6 +259,8 @@ enum AgentType: String, Codable, CaseIterable {
             return URL(string: "https://aider.chat")
         case .cursor:
             return URL(string: "https://cursor.com/docs/cli/installation")
+        case .grok:
+            return URL(string: "https://x.ai")
         case .kiro:
             return URL(string: "https://kiro.dev/docs/getting-started/installation/")
         case .pi:
@@ -296,6 +305,7 @@ enum AgentType: String, Codable, CaseIterable {
         ("cline", .cline),
         ("goose", .goose),
         ("aider", .aider),
+        ("grok", .grok),
         ("cursor", .cursor),
         ("kiro", .kiro),
         ("amp ", .amp),

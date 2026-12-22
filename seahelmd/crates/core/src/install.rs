@@ -20,7 +20,7 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
-use seahelm_core_hooks::install::{antigravity, claude, codex};
+use seahelm_core_hooks::install::{antigravity, claude, codex, grok};
 use serde_json::{json, Map, Value};
 
 /// Claude Code's events and Codex's: the ported installers' lists
@@ -71,6 +71,8 @@ pub fn install(home: &Path, exe: &Path) -> Vec<String> {
     out.push(report("Codex [features].hooks", &config, enable_codex_hooks(&config)));
     let agy = antigravity::hooks_path(home);
     out.push(report("Antigravity hooks", &agy, install_antigravity(&agy, &command(exe, "antigravity"))));
+    let grok_hooks = grok::hooks_path(home);
+    out.push(report("Grok hooks", &grok_hooks, merge_file(&grok_hooks, &grok::REQUIRED_EVENTS, &command(exe, "grok"))));
     // Claude's rate limits come only through its statusline (`statusline`).
     out.push(report("Claude Code statusline", &claude, crate::statusline::install(&claude, exe)));
     out
@@ -289,6 +291,10 @@ mod tests {
         }
         let toml = std::fs::read_to_string(home.path().join(".codex/config.toml")).unwrap();
         assert!(toml.contains("[features]\nhooks = true\n"), "{toml:?}");
+        let grok = read(&grok::hooks_path(home.path()));
+        for e in grok::REQUIRED_EVENTS {
+            assert_eq!(commands(&grok, e), [command(Path::new(EXE), "grok")], "{e}");
+        }
     }
 
     #[test]

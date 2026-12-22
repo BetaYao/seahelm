@@ -171,7 +171,10 @@ impl Tail {
             }
         }
         let mut entries: Vec<Entry> = Vec::new();
-        let fresh = |t: Option<Timestamp>| known.is_some() || t.is_some_and(|t| t > since);
+        // A line with no timestamp (Grok's transcripts) is kept: the first
+        // read is already bounded to the file's recent end, and a later
+        // read is only what was appended.
+        let fresh = |t: Option<Timestamp>| known.is_some() || t.map_or(true, |t| t > since);
         let mut last_was_output = false;
         for line in body.split(|&b| b == b'\n') {
             let Ok(v) = serde_json::from_slice::<Value>(line) else { continue };
@@ -388,6 +391,11 @@ fn prose_value(v: &Value) -> Option<Entry> {
             let content = v.pointer("/message/content");
             (texts(content, "text", "text"), texts(content, "thinking", "thinking"))
         }
+        // Grok: `{"role":"assistant","message":{"content":[{"type":"text"|"thinking",…}]}}`
+        None if v.get("role").and_then(Value::as_str) == Some("assistant") => {
+            let content = v.pointer("/message/content");
+            (texts(content, "text", "text"), texts(content, "thinking", "thinking"))
+        }
         Some("response_item") => {
             let p = v.get("payload")?;
             match p.get("type").and_then(Value::as_str) {
@@ -520,6 +528,24 @@ mod tests {
         ];
         f.write(&(lines.join("\n") + "\n"));
         assert_eq!(texts(&Tail::default().new_prose(&f.path(), 0.0)), ["先看一下是怎么消失的。", "找到了根源。"]);
+    }
+
+    #[test]
+    fn reads_grok_prose_from_role_assistant_lines() {
+        let mut f = File::new();
+        let lines = [
+            json!({"role": "user", "message": {"content": [{"type": "text", "text": "fix it"}]}}).to_string(),
+            json!({"role": "assistant", "message": {"content": [{"type": "text", "text": "先看一下是怎么消失的。"}]}}).to_string(),
+            json!({"role": "assistant", "message": {"content": [{"type": "tool_use", "name": "Read", "input": {}}]}}).to_string(),
+            json!({"role": "assistant", "message": {"content": [{"type": "text", "text": "找到了根源。"}]}}).to_string(),
+        ];
+        f.write(&(lines.join("\n") + "\n"));
+        // Live Grok lines carry no `timestamp`; a first read still has to
+        // return them, including when `since` is the pane's last timeline time.
+        assert_eq!(texts(&Tail::default().new_prose(&f.path(), 0.0)), ["先看一下是怎么消失的。", "找到了根源。"]);
+        let mut f = File::new();
+        f.write(&(lines.join("\n") + "\n"));
+        assert_eq!(texts(&Tail::default().new_prose(&f.path(), 1_700_000_000.0)), ["先看一下是怎么消失的。", "找到了根源。"]);
     }
 
     #[test]

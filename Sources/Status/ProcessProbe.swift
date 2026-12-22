@@ -52,6 +52,10 @@ enum ProcessProbe {
     /// contains one of `argv_contains`. More specific (`exec_names`) wins over the
     /// generic-runtime drill.
     static func identify(procs: [Proc], manifests: [AgentManifest]) -> String? {
+        // Grok's TUI is often argv0 `agent`, the same name Cursor uses. Its host
+        // process (`agent-host`, `xai-grok-agent-host`) names it, and that must
+        // win before Cursor claims `agent`.
+        if procs.contains(where: looksLikeGrok) { return "grok" }
         // Pass 1: direct exec_names match (most specific).
         for p in procs {
             for m in manifests where directlyMatches(p, manifest: m) {
@@ -351,6 +355,15 @@ enum ProcessProbe {
             result[pid] = rssKB * 1024
         }
         return result
+    }
+
+    private static func looksLikeGrok(_ p: Proc) -> Bool {
+        let exec = p.execBasename
+        if exec == "grok" || exec == "agent-host" { return true }
+        return p.argv.contains { token in
+            let t = token.lowercased()
+            return t.contains("xai-grok-agent-host") || t.contains("agent-host")
+        }
     }
 
     private static func directlyMatches(_ p: Proc, manifest m: AgentManifest) -> Bool {

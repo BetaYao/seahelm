@@ -125,6 +125,8 @@ pub fn session_start_output(source: &str) -> Option<String> {
         "claude-code" | "codex" => serde_json::json!({
             "hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": GUIDANCE}
         }),
+        // Grok SessionStart is observe-only and reads a top-level systemMessage.
+        "grok" => serde_json::json!({"systemMessage": GUIDANCE}),
         "cursor" => serde_json::json!({"additional_context": GUIDANCE}),
         // Antigravity CLI: steps injected into the conversation.
         "antigravity" => serde_json::json!({"injectSteps": [{"systemMessage": {"systemMessage": GUIDANCE}}]}),
@@ -156,6 +158,8 @@ mod tests {
         let cursor: Value = serde_json::from_str(&session_start_output("cursor").unwrap()).unwrap();
         assert!(cursor["additional_context"].as_str().unwrap().contains(SENTINEL));
         assert!(session_start_output("codex").is_some());
+        let grok: Value = serde_json::from_str(&session_start_output("grok").unwrap()).unwrap();
+        assert!(grok["systemMessage"].as_str().unwrap().contains(SENTINEL));
         let agy: Value = serde_json::from_str(&session_start_output("antigravity").unwrap()).unwrap();
         assert!(agy["injectSteps"][0]["systemMessage"]["systemMessage"].as_str().unwrap().contains(SENTINEL));
         assert_eq!(session_start_output("opencode"), None);
@@ -261,6 +265,8 @@ pub fn append_context(output: &str, memory: &str) -> String {
         "/hookSpecificOutput/additionalContext"
     } else if v.get("injectSteps").is_some() {
         "/injectSteps/0/systemMessage/systemMessage"
+    } else if v.get("systemMessage").is_some() {
+        "/systemMessage"
     } else {
         "/additional_context"
     };
@@ -274,7 +280,7 @@ pub fn append_context(output: &str, memory: &str) -> String {
 mod memory_tests {
     use super::*;
     #[test] fn trusted_memory_reaches_all_supported_hook_shapes() {
-        for source in ["claude-code", "codex", "cursor", "antigravity"] {
+        for source in ["claude-code", "codex", "cursor", "antigravity", "grok"] {
             let original = session_start_output(source).unwrap();
             let output = append_context(&original, "goal: ship phase 7");
             let v: Value = serde_json::from_str(&output).unwrap();
@@ -282,6 +288,7 @@ mod memory_tests {
                 .pointer("/hookSpecificOutput/additionalContext")
                 .or_else(|| v.get("additional_context"))
                 .or_else(|| v.pointer("/injectSteps/0/systemMessage/systemMessage"))
+                .or_else(|| v.get("systemMessage"))
                 .unwrap()
                 .as_str()
                 .unwrap();

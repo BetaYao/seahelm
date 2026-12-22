@@ -47,6 +47,10 @@ enum AgentHookInstaller {
             steps.append(InstallStep(name: "Cursor hooks", detail: "~/.cursor/hooks.json",
                                      ok: CursorHooksSetup.ensureHooksConfigured()))
         }
+        if set.contains("grok") {
+            steps.append(InstallStep(name: "Grok hooks", detail: "~/.grok/hooks/seahelm.json",
+                                     ok: GrokHooksSetup.ensureHooksConfigured()))
+        }
         if set.contains("opencode") {
             steps.append(InstallStep(name: "OpenCode plugin", detail: "~/.config/opencode/plugin",
                                      ok: OpenCodePluginInstaller.ensureInstalled()))
@@ -84,6 +88,7 @@ enum AgentHookInstaller {
             ClaudeStatuslineBridgeInstaller.ensureInstalled()
             CodexHooksSetup.ensureHooksConfigured()
             CursorHooksSetup.ensureHooksConfigured()
+            GrokHooksSetup.ensureHooksConfigured()
             OpenCodePluginInstaller.ensureInstalled()
             PiExtensionInstaller.ensureInstalled()
             AntigravityHooksSetup.ensureHooksConfigured()

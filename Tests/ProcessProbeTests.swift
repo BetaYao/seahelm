@@ -60,7 +60,7 @@ final class ProcessProbeTests: XCTestCase {
         // Every AI agent must have a loadable manifest with a process block, and
         // the probe must map it back to the right AgentType.
         let store = ManifestStore.shared
-        for id in ["claude", "codex", "opencode", "gemini", "cline", "goose", "amp", "aider", "cursor", "kiro"] {
+        for id in ["claude", "codex", "opencode", "gemini", "cline", "goose", "amp", "aider", "cursor", "grok", "kiro"] {
             guard let cm = store.manifest(for: id) else {
                 XCTFail("missing manifest \(id)"); continue
             }
@@ -89,6 +89,19 @@ final class ProcessProbeTests: XCTestCase {
 
         let viaAlias = [p(8, 1, ["/Users/me/.local/bin/cursor-agent"])]
         XCTAssertEqual(ProcessProbe.identify(procs: viaAlias, manifests: ms), "cursor")
+    }
+
+    /// Grok's TUI is often argv0 `agent` (the same name Cursor uses). The host
+    /// process names it: `xai-grok-agent-host` in a node child's argv.
+    func testIdentifyGrokEvenWhenTheTUIIsNamedAgent() {
+        let ms = ManifestStore.shared.all
+        let procs = [
+            p(7, 1, ["agent"]),
+            p(8, 7, ["node", "/Users/me/.grok/runtime/host-dist/bin/xai-grok-agent-host.cjs"]),
+        ]
+        XCTAssertEqual(ProcessProbe.identify(procs: procs, manifests: ms), "grok")
+        let viaGrok = [p(9, 1, ["/Users/me/.local/bin/grok"])]
+        XCTAssertEqual(ProcessProbe.identify(procs: viaGrok, manifests: ms), "grok")
     }
 
     func testDescendantsWalk() {

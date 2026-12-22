@@ -31,6 +31,7 @@ pub mod antigravity;
 pub mod claude;
 pub mod codex;
 pub mod cursor;
+pub mod grok;
 pub mod merge;
 pub mod opencode;
 pub mod pi;
@@ -154,6 +155,11 @@ pub fn install_antigravity(home: &Path, hook_cmd: &Path) -> io::Result<bool> {
     antigravity::install(home, hook_cmd, Platform::current())
 }
 
+/// Grok: `~/.grok/hooks/seahelm.json`.
+pub fn install_grok(home: &Path, hook_cmd: &Path) -> io::Result<bool> {
+    grok::install(home, hook_cmd, Platform::current())
+}
+
 /// One installed component and whether it landed (`ok` is "configured
 /// afterwards", not "changed": an already-configured agent is a success).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -200,11 +206,14 @@ pub fn install_agents(agents: &[&str], home: &Path, hook_cmd: &Path) -> Vec<Inst
     if has("antigravity") {
         step("Antigravity hooks", "~/.gemini/config/hooks.json", install_antigravity(home, hook_cmd));
     }
+    if has("grok") {
+        step("Grok hooks", "~/.grok/hooks/seahelm.json", install_grok(home, hook_cmd));
+    }
     steps
 }
 
 /// Every agent's hooks: what launch installs when the config names none.
-pub const ALL_AGENTS: [&str; 6] = ["claude", "codex", "cursor", "opencode", "pi", "antigravity"];
+pub const ALL_AGENTS: [&str; 7] = ["claude", "codex", "cursor", "opencode", "pi", "antigravity", "grok"];
 
 #[cfg(test)]
 mod tests {
@@ -217,7 +226,7 @@ mod tests {
         std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
         std::fs::write(&hook, "").unwrap();
         let steps = install_agents(&ALL_AGENTS, home.path(), &hook);
-        assert_eq!(steps.len(), 7);
+        assert_eq!(steps.len(), 8);
         assert!(steps.iter().all(|s| s.ok), "{steps:?}");
         // Everything is in place: a second launch writes nothing.
         let p = Platform::current();
@@ -226,6 +235,7 @@ mod tests {
         assert!(!cursor::install(home.path(), &hook, p).unwrap());
         assert!(!pi::install_into(&pi::agent_dir(home.path()), p).unwrap());
         assert!(!antigravity::install(home.path(), &hook, p).unwrap());
+        assert!(!grok::install(home.path(), &hook, p).unwrap());
     }
 
     #[test]

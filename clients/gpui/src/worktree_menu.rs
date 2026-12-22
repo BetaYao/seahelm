@@ -36,6 +36,7 @@ const AGENTS: &[(&str, &str)] = &[
     ("openCode", "OpenCode"),
     ("gemini", "Gemini"),
     ("cursor", "Cursor"),
+    ("grok", "Grok"),
     ("aider", "Aider"),
     ("goose", "Goose"),
     ("amp", "Amp"),

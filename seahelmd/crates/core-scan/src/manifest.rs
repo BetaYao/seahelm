@@ -46,6 +46,7 @@ const BUNDLED: &[(&str, &str)] = &[
     ("cursor.json", include_str!("../manifests/cursor.json")),
     ("gemini.json", include_str!("../manifests/gemini.json")),
     ("goose.json", include_str!("../manifests/goose.json")),
+    ("grok.json", include_str!("../manifests/grok.json")),
     ("kiro.json", include_str!("../manifests/kiro.json")),
     ("opencode.json", include_str!("../manifests/opencode.json")),
     ("pi.json", include_str!("../manifests/pi.json")),

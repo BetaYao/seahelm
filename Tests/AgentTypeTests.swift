@@ -52,6 +52,12 @@ final class AgentTypeTests: XCTestCase {
     func testCursorLaunchesAgentCLINotIDEShim() {
         // `cursor` is an IDE wrapper that refuses to start without Cursor.app's
         // CLI on PATH; new worktrees must call the agent entrypoint instead.
+        XCTAssertEqual(AgentType.grok.launchCommand, "grok")
+        XCTAssertEqual(AgentType.fromHookSource("grok"), .grok)
+        XCTAssertEqual(
+            AgentType.grok.launchCommand(withTask: "fix the bug", agentYolo: true),
+            "grok --always-approve 'fix the bug'"
+        )
         XCTAssertEqual(AgentType.cursor.launchCommand, "agent")
         XCTAssertEqual(
             AgentType.cursor.launchCommand(withTask: "fix the bug", agentYolo: false),

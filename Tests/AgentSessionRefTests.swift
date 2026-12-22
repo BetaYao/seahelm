@@ -42,6 +42,13 @@ final class AgentSessionRefTests: XCTestCase {
         // Cursor Agent's CLI entrypoint is `agent` (not the IDE's `cursor` shim).
         XCTAssertEqual(AgentSessionRef(agent: "cursor", sessionId: uuid)?.resumeCommandLine(),
                        "'agent' '--resume' '\(uuid)'")
+        XCTAssertEqual(AgentSessionRef.agent(forSource: "grok"), "grok")
+        XCTAssertEqual(AgentSessionRef(agent: "grok", sessionId: uuid)?.resumeCommandLine(),
+                       "'grok' '--resume' '\(uuid)'")
+        XCTAssertEqual(AgentSessionRef(agent: "grok", sessionId: uuid)?.forkCommandLine(),
+                       "'grok' '--resume' '\(uuid)' '--fork-session'")
+        XCTAssertFalse(AgentSessionRef(agent: "grok", sessionId: uuid)!.forkCopiesChat)
+        XCTAssertEqual(AgentSessionRef(agent: "grok", sessionId: uuid)!.forkAgentType, .grok)
         XCTAssertEqual(AgentSessionRef.agent(forSource: "antigravity"), "antigravity")
         XCTAssertEqual(AgentSessionRef(agent: "antigravity", sessionId: uuid)?.resumeCommandLine(),
                        "'agy' '--conversation' '\(uuid)'")

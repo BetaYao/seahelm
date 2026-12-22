@@ -62,6 +62,7 @@ pub fn actor_name(agent: &str, handle: Option<u64>) -> String {
         "claudeCode" => "Claude Code",
         "codex" => "Codex",
         "cursor" => "Cursor",
+        "grok" => "Grok",
         // The wire name is `openCode`; `opencode` kept for older cores.
         "openCode" | "opencode" => "OpenCode",
         "antigravity" => "Antigravity",
@@ -83,6 +84,9 @@ pub fn fork_command(agent: &str, id: &str, branch: &str, yolo: bool, windows: bo
     let q = |s: &str| quote(s, windows);
     if agent == "cursor" {
         return format!("agent --resume {}{}", q(id), if yolo { " --yolo" } else { "" });
+    }
+    if agent == "grok" {
+        return format!("grok --resume {} --fork-session{}", q(id), if yolo { " --always-approve" } else { "" });
     }
     let mut line = format!("claude --resume {} --fork-session", q(id));
     if !branch.is_empty() {
@@ -543,5 +547,7 @@ mod tests {
         // Cursor resumes the copied chat; it takes no name.
         assert_eq!(fork_command("cursor", "copy-1", "task/x", false, false), "agent --resume 'copy-1'");
         assert_eq!(fork_command("cursor", "copy-1", "task/x", true, false), "agent --resume 'copy-1' --yolo");
+        assert_eq!(fork_command("grok", "abc-1", "task/x", false, false), "grok --resume 'abc-1' --fork-session");
+        assert_eq!(fork_command("grok", "abc-1", "task/x", true, false), "grok --resume 'abc-1' --fork-session --always-approve");
     }
 }

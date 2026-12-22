@@ -3039,7 +3039,7 @@ mod hook_stdout_tests {
         let core=Core::for_test(tmp.path());
         let main=first_mate::routing::main_repo(repo.to_str().unwrap());
         core.memory_store().note(&main,"goal: hook-only secret phrase","user").unwrap();
-        for source in ["claude-code","codex","cursor"] {
+        for source in ["claude-code","codex","cursor","grok"] {
             let p=json!({"hook_event_name":"SessionStart","seahelm_pane_id":"not-registered","seahelm_source":source,"cwd":repo});
             let Reply::Value(Ok(reply))=core.clone().dispatch("hook",p,now()) else { panic!() };
             let context=reply["stdout"].as_str().unwrap();

@@ -105,6 +105,7 @@ pub enum AgentType {
     Amp,
     Aider,
     Cursor,
+    Grok,
     Kiro,
     Pi,
     Antigravity,
@@ -138,6 +139,7 @@ impl AgentType {
             Amp => "Amp",
             Aider => "Aider",
             Cursor => "Cursor",
+            Grok => "Grok",
             Kiro => "Kiro",
             Pi => "Pi",
             Antigravity => "Antigravity",
@@ -172,6 +174,7 @@ impl AgentType {
             Amp => "amp",
             Aider => "aider",
             Cursor => "cursor",
+            Grok => "grok",
             Kiro => "kiro",
             Pi => "pi",
             Antigravity => "antigravity",
@@ -191,6 +194,7 @@ impl AgentType {
             "amp" => Amp,
             "aider" => Aider,
             "cursor" => Cursor,
+            "grok" => Grok,
             "kiro" => Kiro,
             "pi" => Pi,
             "antigravity" => Antigravity,
@@ -210,13 +214,13 @@ impl AgentType {
 
     pub fn is_ai_agent(self) -> bool {
         use AgentType::*;
-        matches!(self, ClaudeCode | Codex | OpenCode | Gemini | Cline | Goose | Amp | Aider | Cursor | Kiro | Pi | Antigravity)
+        matches!(self, ClaudeCode | Codex | OpenCode | Gemini | Cline | Goose | Amp | Aider | Cursor | Grok | Kiro | Pi | Antigravity)
     }
 
     /// Every AI agent Seahelm can launch, in picker / empty-fleet order.
     pub fn ai_agents() -> &'static [AgentType] {
         use AgentType::*;
-        &[ClaudeCode, Codex, OpenCode, Gemini, Cline, Goose, Amp, Aider, Cursor, Kiro, Pi, Antigravity]
+        &[ClaudeCode, Codex, OpenCode, Gemini, Cline, Goose, Amp, Aider, Cursor, Grok, Kiro, Pi, Antigravity]
     }
 
     /// CLI binary on PATH that launches this agent (`claude`, `agent`, …).
@@ -233,6 +237,7 @@ impl AgentType {
             Aider => Some("aider"),
             // Cursor Agent CLI — not the `cursor` IDE shim.
             Cursor => Some("agent"),
+            Grok => Some("grok"),
             Kiro => Some("kiro"),
             Pi => Some("pi"),
             Antigravity => Some("agy"),
@@ -253,6 +258,7 @@ impl AgentType {
             Amp => Some("https://ampcode.com"),
             Aider => Some("https://aider.chat"),
             Cursor => Some("https://cursor.com/docs/cli/installation"),
+            Grok => Some("https://x.ai"),
             Kiro => Some("https://kiro.dev/docs/getting-started/installation/"),
             Pi => Some("https://pi.dev/docs/latest/quickstart"),
             Antigravity => Some("https://antigravity.google/docs/cli/"),
@@ -293,6 +299,7 @@ impl AgentType {
             ("cline", Cline),
             ("goose", Goose),
             ("aider", Aider),
+            ("grok", Grok),
             ("cursor", Cursor),
             ("kiro", Kiro),
             ("amp ", Amp),

@@ -3,7 +3,7 @@
 // Run:  node devbroker/composer-action-test.js
 'use strict';
 
-const { composerAction, modelLabel } = require('../composer-action.js');
+const { composerAction, modelLabel, paneKind } = require('../composer-action.js');
 
 let pass = 0, fail = 0;
 const check = (ok, name, extra = '') => {
@@ -47,6 +47,11 @@ check(modelLabel('claude-fable-5') === 'Fable 5', 'a whole-number version');
 check(modelLabel('claude-3-5-haiku-20241022') === 'Haiku 3.5', 'the older order');
 check(modelLabel('gpt-6.1-sol', 'xhigh') === 'gpt-6.1-sol · xhigh', 'other ids as written, effort after');
 check(modelLabel('', 'high') === '' && modelLabel(null) === '', 'no model, no label');
+
+check(paneKind('grok').kind === 'agent' && paneKind('grok').label === 'Grok',
+  'a Grok pane is an agent, not a shell');
+check(paneKind('cursor').kind === 'agent', 'Cursor stays an agent');
+check(paneKind('shellCommand').kind === 'shell', 'a shell stays a shell');
 
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

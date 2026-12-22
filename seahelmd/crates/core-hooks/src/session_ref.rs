@@ -116,6 +116,7 @@ pub fn agent_for_source(source: &str) -> Option<&'static str> {
         "qodercli" => "qodercli",
         "kilo" => "kilo",
         "cursor" | "cursor-agent" => "cursor",
+        "grok" => "grok",
         "antigravity" => "antigravity",
         _ => return None,
     })
@@ -174,6 +175,7 @@ pub fn resume_argv(agent: &str, kind: Kind, value: &str) -> Option<Vec<String>> 
         ("kilo", Kind::Id) => vec!["kilo".into(), "--session".into(), v],
         // Cursor Agent's CLI entrypoint is `agent`, not the IDE's `cursor`.
         ("cursor", Kind::Id) => vec!["agent".into(), "--resume".into(), v],
+        ("grok", Kind::Id) => vec!["grok".into(), "--resume".into(), v],
         // Antigravity's CLI is `agy`; its sessions are conversations.
         ("antigravity", Kind::Id) => vec!["agy".into(), "--conversation".into(), v],
         _ => return None,
@@ -190,6 +192,7 @@ pub fn resume_argv(agent: &str, kind: Kind, value: &str) -> Option<Vec<String>> 
 pub fn fork_argv(agent: &str, kind: Kind, value: &str) -> Option<Vec<String>> {
     match (agent, kind) {
         ("claude", Kind::Id) => Some(vec!["claude".into(), "--resume".into(), value.into(), "--fork-session".into()]),
+        ("grok", Kind::Id) => Some(vec!["grok".into(), "--resume".into(), value.into(), "--fork-session".into()]),
         ("cursor", Kind::Id) => Some(vec!["agent".into(), "--resume".into(), value.into()]),
         _ => None,
     }
@@ -254,6 +257,19 @@ mod tests {
         assert_eq!(line("kimi"), format!("'kimi' '--session' '{UUID}'"));
         assert_eq!(line("cursor"), format!("'agent' '--resume' '{UUID}'"));
         assert_eq!(line("antigravity"), format!("'agy' '--conversation' '{UUID}'"));
+        assert_eq!(line("grok"), format!("'grok' '--resume' '{UUID}'"));
+    }
+
+    #[test]
+    fn test_a_grok_fork_resumes_as_a_new_session() {
+        let r = id("grok", UUID).unwrap();
+        assert!(r.supports_fork());
+        assert!(!fork_copies_chat("grok"));
+        assert_eq!(
+            r.fork_command_line(&[], None).unwrap(),
+            format!("'grok' '--resume' '{UUID}' '--fork-session'")
+        );
+        assert_eq!(agent_for_source("grok"), Some("grok"));
     }
 
     #[test]

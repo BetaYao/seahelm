@@ -492,7 +492,7 @@ pub fn pane_facts() -> std::collections::HashMap<String, PaneFacts> {
     if let Ok(v) = call("agent.sessions", json!({})) {
         for (key, r) in v.get("agent_sessions").and_then(Value::as_object).into_iter().flatten() {
             let agent = r.get("agent").and_then(Value::as_str).unwrap_or_default();
-            let forks = matches!(agent, "claude" | "cursor") && r.get("kind").and_then(Value::as_str) == Some("id");
+            let forks = matches!(agent, "claude" | "cursor" | "grok") && r.get("kind").and_then(Value::as_str) == Some("id");
             if let (true, Some(f), Some(id)) = (forks, out.get_mut(key), r.get("session_id").and_then(Value::as_str)) {
                 f.fork_session = Some(id.to_string());
                 f.fork_agent = agent.to_string();

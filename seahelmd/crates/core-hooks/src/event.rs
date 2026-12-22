@@ -226,8 +226,13 @@ pub fn parse(payload: &Value) -> Option<WebhookEvent> {
 /// `parse`, saying why when it refuses.
 pub fn try_parse(payload: &Value) -> Result<WebhookEvent, ParseError> {
     let json = payload.as_object().ok_or(ParseError::NotAnObject)?;
+    // Antigravity names the event only as camelCase `hookEventName`. Grok
+    // sends that key too, but also Claude's `hook_event_name`, so both keys
+    // together is a native payload, not Antigravity.
     if let Some(name) = str_field(json, "hookEventName") {
-        return parse_antigravity(json, name);
+        if !json.contains_key("hook_event_name") {
+            return parse_antigravity(json, name);
+        }
     }
     match json.get("hook_event_name").and_then(Value::as_str) {
         Some(name) if is_cursor_hook(json, name) => parse_cursor(json, name),
@@ -269,7 +274,9 @@ fn parse_generic(json: &Map) -> Result<WebhookEvent, ParseError> {
 }
 
 fn parse_native(json: &Map, name: &str) -> Result<WebhookEvent, ParseError> {
-    let (Some(session_id), Some(cwd)) = (str_field(json, "session_id"), str_field(json, "cwd")) else {
+    let session_id = str_field(json, "session_id").or_else(|| str_field(json, "sessionId"));
+    let cwd = str_field(json, "cwd");
+    let (Some(session_id), Some(cwd)) = (session_id, cwd) else {
         return Err(ParseError::MissingRequiredField);
     };
     let event = WebhookEventType::from_claude_code(name).ok_or_else(|| ParseError::UnknownEventType(name.into()))?;
@@ -278,7 +285,29 @@ fn parse_native(json: &Map, name: &str) -> Result<WebhookEvent, ParseError> {
     let source = owned(json, "seahelm_source").unwrap_or_else(|| infer_native_source(json, name).into());
     const RESERVED: [&str; 7] =
         ["hook_event_name", "session_id", "cwd", "transcript_path", "permission_mode", "seahelm_pane_id", "seahelm_source"];
-    let data = json.iter().filter(|(k, _)| !RESERVED.contains(&k.as_str())).map(|(k, v)| (k.clone(), v.clone())).collect();
+    let mut data: Map = json.iter().filter(|(k, _)| !RESERVED.contains(&k.as_str())).map(|(k, v)| (k.clone(), v.clone())).collect();
+    // Grok's envelope is camelCase, with snake_case aliases. If a payload
+    // arrived with only the camelCase keys, copy them to the names decode reads.
+    if !data.contains_key("tool_name") {
+        if let Some(name) = str_field(json, "toolName") {
+            data.insert("tool_name".into(), name.into());
+        }
+    }
+    if !data.contains_key("tool_input") {
+        if let Some(input) = json.get("toolInput") {
+            data.insert("tool_input".into(), input.clone());
+        }
+    }
+    if !data.contains_key("prompt") {
+        if let Some(prompt) = str_field(json, "prompt") {
+            data.insert("prompt".into(), prompt.into());
+        }
+    }
+    if !data.contains_key("last_assistant_message") {
+        if let Some(msg) = str_field(json, "lastAssistantMessage") {
+            data.insert("last_assistant_message".into(), msg.into());
+        }
+    }
     Ok(WebhookEvent {
         source,
         session_id: session_id.into(),
@@ -286,7 +315,9 @@ fn parse_native(json: &Map, name: &str) -> Result<WebhookEvent, ParseError> {
         cwd: cwd.into(),
         data,
         // Claude Code's `transcript_path` is the session's on-disk file.
-        session_path: owned(json, "transcript_path").or_else(|| owned(json, "session_path")),
+        session_path: owned(json, "transcript_path")
+            .or_else(|| owned(json, "transcriptPath"))
+            .or_else(|| owned(json, "session_path")),
         pane_id: owned(json, "seahelm_pane_id"),
     })
 }
@@ -568,7 +599,24 @@ mod tests {
         assert_eq!(AgentType::from_hook_source("opencode"), AgentType::OpenCode);
         assert_eq!(AgentType::from_hook_source("pi"), AgentType::Pi);
         assert_eq!(AgentType::from_hook_source("cursor"), AgentType::Cursor);
+        assert_eq!(AgentType::from_hook_source("grok"), AgentType::Grok);
         assert_eq!(AgentType::from_hook_source("nope"), AgentType::Unknown);
+    }
+
+    /// Grok sends both `hookEventName` (snake_case, e.g. `pre_tool_use`) and
+    /// Claude's `hook_event_name` (`PreToolUse`). The camelCase key alone is
+    /// Antigravity's; with both keys this is a native payload, not Antigravity.
+    #[test]
+    fn test_parse_grok_native_payload_is_not_antigravity() {
+        let e = p(r#"{"seahelm_source":"grok","hookEventName":"pre_tool_use","hook_event_name":"PreToolUse",
+            "sessionId":"abc-123","session_id":"abc-123","cwd":"/tmp/project",
+            "toolName":"run_terminal_command","tool_name":"run_terminal_command",
+            "transcript_path":"/tmp/grok.jsonl"}"#).unwrap();
+        assert_eq!(e.source, "grok");
+        assert_eq!(e.event, WebhookEventType::ToolUseStart);
+        assert_eq!(e.session_id, "abc-123");
+        assert_eq!(e.session_path.as_deref(), Some("/tmp/grok.jsonl"));
+        assert_eq!(e.data_str("tool_name"), Some("run_terminal_command"));
     }
 
     #[test]
