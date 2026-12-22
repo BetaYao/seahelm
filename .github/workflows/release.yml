@@ -230,6 +230,16 @@ jobs:
             zig_target: x86_64-windows-msvc
             vt_slice: libghostty-vt-windows-x86_64
             exe: ".exe"
+            inno_arch: x64compatible
+          # Native ARM64: libghostty-vt cannot be cross-compiled to MSVC, so
+          # this has to run on a Windows ARM machine. Slice name follows
+          # CARGO_CFG_TARGET_ARCH (`aarch64`), not the zip's `arm64`.
+          - name: windows-arm64
+            runner: windows-11-arm
+            zig_target: aarch64-windows-msvc
+            vt_slice: libghostty-vt-windows-aarch64
+            exe: ".exe"
+            inno_arch: arm64
           - name: linux-x86_64
             runner: ubuntu-22.04
             zig_target: x86_64-linux-gnu
@@ -387,10 +397,18 @@ jobs:
           [ -n "$version" ] || version="$(sed -n 's/.*MARKETING_VERSION: "\(.*\)"/\1/p' project.yml | head -1)"
           src="$(cygpath -w "$PWD/dist/seahelm-gpui-${{ matrix.name }}")"
           out="$(cygpath -w "$PWD/dist")"
+          iscc=""
+          for candidate in \
+            "/c/Program Files (x86)/Inno Setup 6/ISCC.exe" \
+            "/c/Program Files/Inno Setup 6/ISCC.exe"; do
+            if [ -f "$candidate" ]; then iscc="$candidate"; break; fi
+          done
+          [ -n "$iscc" ] || { echo "ISCC.exe not found" >&2; exit 1; }
           cd clients/gpui/packaging/windows
-          "/c/Program Files (x86)/Inno Setup 6/ISCC.exe" \
+          "$iscc" \
             "/DSourceDir=$src" "/DAppVersion=$version" "/DOutputDir=$out" \
-            "/DOutputBaseName=seahelm-gpui-${{ matrix.name }}-setup" seahelm-gpui.iss
+            "/DOutputBaseName=seahelm-gpui-${{ matrix.name }}-setup" \
+            "/DArchitectures=${{ matrix.inno_arch }}" seahelm-gpui.iss
           echo "setup=dist/seahelm-gpui-${{ matrix.name }}-setup.exe" >> "$GITHUB_ENV"
           ls -la "$GITHUB_WORKSPACE/dist"
 
@@ -494,12 +512,19 @@ jobs:
 
             ### GPUI client (macOS, Windows, Linux) — preview
 
+            Windows one-line install (picks x86_64 or ARM64):
+
+            ```powershell
+            irm https://seahelm.dev/install.ps1 | iex
+            ```
+
             - macOS: `seahelm-gpui-macos-arm64.zip` holds `Seahelm GPUI.app`. Unpack it,
               drag it into Applications, open it.
-            - Windows: run `seahelm-gpui-windows-x86_64-setup.exe` (installs for you only,
-              no administrator rights; Start menu entry and uninstaller). Unsigned, so
-              SmartScreen asks once ("More info" → "Run anyway"). The `.zip` beside it is
-              the same files without an installer.
+            - Windows: run `seahelm-gpui-windows-x86_64-setup.exe` or
+              `seahelm-gpui-windows-arm64-setup.exe` (installs for you only, no
+              administrator rights; Start menu entry and uninstaller). Unsigned, so
+              SmartScreen asks once ("More info" → "Run anyway"). The `.zip` beside
+              each setup is the same files without an installer.
             - Linux: `seahelm-gpui-linux-x86_64.tar.gz` is a folder with the GPUI client and
               the daemons it starts (seahelmd, seahelm-core, seahelm-gateway, seahelm,
               seahelm-hook). Unpack it and run `seahelm-gpui` from that folder.

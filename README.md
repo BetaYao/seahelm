@@ -61,6 +61,12 @@ Worth knowing before you install it:
 curl -fsSL https://seahelm.dev/install.sh | sh
 ```
 
+Windows (GPUI client, x86_64 and ARM64):
+
+```powershell
+irm https://seahelm.dev/install.ps1 | iex
+```
+
 Or download from [GitHub Releases](https://github.com/BetaYao/seahelm/releases/latest).
 
 ## Screenshots

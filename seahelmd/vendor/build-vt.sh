@@ -4,6 +4,7 @@
 #
 #   vendor/build-vt.sh <zig-target> <dest-dir>
 #   vendor/build-vt.sh x86_64-windows-msvc vendor/libghostty-vt-windows-x86_64
+#   vendor/build-vt.sh aarch64-windows-msvc vendor/libghostty-vt-windows-aarch64
 #
 # libghostty-vt has a stable C ABI from 1.0 (semantic versioning; within a
 # major version releases only add). keep-vt's bindings are still written by

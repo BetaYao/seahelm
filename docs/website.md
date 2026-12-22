@@ -69,7 +69,7 @@ The parity check enforces that the two heads agree about the alternate set.
 | `tour-loop.mp4`       | 7.5 s silent hero loop, autoplays. See below.           |
 | `poster.jpg`          | Frame 0 of the loop; the reduced-motion still.          |
 | `favicon.svg`         | The ship's wheel.                                       |
-| `_redirects`          | `/install.sh` → the installer in this repo, repo links. |
+| `_redirects`          | `/install.sh` and `/install.ps1` → the installers in this repo, repo links. |
 | `_headers`            | `nosniff`, referrer policy, cache for static assets.    |
 | `robots.txt`, `sitemap.xml` | Boilerplate.                                      |
 

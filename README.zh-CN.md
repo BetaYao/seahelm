@@ -52,6 +52,12 @@ pane 里、被它自己的状态检测盯着的 agent 写出来的。
 curl -fsSL https://seahelm.dev/install.sh | sh
 ```
 
+Windows（GPUI 客户端，x86_64 与 ARM64）：
+
+```powershell
+irm https://seahelm.dev/install.ps1 | iex
+```
+
 或从 [GitHub Releases](https://github.com/BetaYao/seahelm/releases/latest) 手动下载。
 
 ## 截图

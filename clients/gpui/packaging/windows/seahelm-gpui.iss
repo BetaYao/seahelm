@@ -6,7 +6,9 @@
 ; Per user, no administrator rights: %LOCALAPPDATA%\Programs\Seahelm GPUI.
 ;
 ;   iscc /DSourceDir=<folder with the .exe files> /DAppVersion=2.0.81 ^
-;        /DOutputDir=<dist> /DOutputBaseName=seahelm-gpui-windows-x86_64-setup seahelm-gpui.iss
+;        /DOutputDir=<dist> /DOutputBaseName=seahelm-gpui-windows-x86_64-setup ^
+;        /DArchitectures=x64compatible seahelm-gpui.iss
+; ARM64 builds pass /DArchitectures=arm64.
 
 #ifndef SourceDir
   #error SourceDir is required
@@ -19,6 +21,9 @@
 #endif
 #ifndef OutputBaseName
   #define OutputBaseName "seahelm-gpui-setup"
+#endif
+#ifndef Architectures
+  #define Architectures "x64compatible"
 #endif
 
 [Setup]
@@ -33,8 +38,8 @@ DefaultDirName={localappdata}\Programs\Seahelm GPUI
 DefaultGroupName=Seahelm GPUI
 DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
-ArchitecturesAllowed=x64compatible
-ArchitecturesInstallIn64BitMode=x64compatible
+ArchitecturesAllowed={#Architectures}
+ArchitecturesInstallIn64BitMode={#Architectures}
 OutputDir={#OutputDir}
 OutputBaseFilename={#OutputBaseName}
 SetupIconFile=seahelm.ico

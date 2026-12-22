@@ -5,7 +5,8 @@ name: Windows
 # the whole workspace's tests, including seahelmd's end-to-end Windows tests
 # (named pipes, ConPTY) and the pipe / process code ported from Keep. Then
 # the GPUI client (clients/gpui, a workspace of its own) built and tested
-# against the same library.
+# against the same library. x86_64 and ARM64 both run: the ARM slice is a
+# native windows-11-arm build, the same way the release packages it.
 
 on:
   push:
@@ -23,9 +24,21 @@ on:
 
 jobs:
   test:
-    name: seahelmd workspace on Windows
-    runs-on: windows-latest
+    name: seahelmd workspace on Windows ${{ matrix.name }}
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: x86_64
+            runner: windows-latest
+            zig_target: x86_64-windows-msvc
+            vt_slice: libghostty-vt-windows-x86_64
+          - name: arm64
+            runner: windows-11-arm
+            zig_target: aarch64-windows-msvc
+            vt_slice: libghostty-vt-windows-aarch64
     defaults:
       run:
         shell: bash
@@ -46,8 +59,8 @@ jobs:
         id: cache
         uses: actions/cache@v5
         with:
-          path: seahelmd/vendor/libghostty-vt-windows-x86_64
-          key: libghostty-vt-windows-x86_64-${{ steps.vt.outputs.version }}
+          path: seahelmd/vendor/${{ matrix.vt_slice }}
+          key: libghostty-vt-${{ matrix.vt_slice }}-${{ steps.vt.outputs.version }}
 
       - name: Install Zig
         if: steps.cache.outputs.cache-hit != 'true'
@@ -58,11 +71,12 @@ jobs:
 
       - name: Build libghostty-vt
         if: steps.cache.outputs.cache-hit != 'true'
-        run: seahelmd/vendor/build-vt.sh x86_64-windows-msvc seahelmd/vendor/libghostty-vt-windows-x86_64
+        run: seahelmd/vendor/build-vt.sh ${{ matrix.zig_target }} seahelmd/vendor/${{ matrix.vt_slice }}
 
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2
         with:
+          key: windows-${{ matrix.name }}
           workspaces: |
             seahelmd
             clients/gpui

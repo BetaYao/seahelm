@@ -42,10 +42,18 @@ over seahelmd's own transport (named pipes on Windows, the pipe names
 app's shortcuts are ctrl+shift (paste is ctrl+shift+v) because ctrl belongs
 to the terminal. On Windows the window has no caption: the header is the
 drag area and draws minimise / maximise / close itself. On Linux the window
-manager decorates it. Windows CI builds and tests the client; the fleet
-column is still read from the macOS app, so off macOS it stays empty until
-the fleet comes from seahelm-core. Memory per session is read from `ps`, so
-it shows only on Unix.
+manager decorates it. Windows CI builds and tests the client on x86_64 and
+ARM64; the fleet column is still read from the macOS app, so off macOS it
+stays empty until the fleet comes from seahelm-core. Memory per session is
+read from `ps`, so it shows only on Unix.
+
+A Windows release ships `seahelm-gpui-windows-x86_64-setup.exe` and
+`seahelm-gpui-windows-arm64-setup.exe`, plus the matching `.zip`. One-line
+install:
+
+```powershell
+irm https://seahelm.dev/install.ps1 | iex
+```
 
 `SEAHELM_GPUI_STATS=1` prints, once a second: frames drawn, average and worst
 frame time, rows read from the grid, input MB/s, and how many whole-screen
