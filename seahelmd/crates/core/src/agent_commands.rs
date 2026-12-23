@@ -97,6 +97,67 @@ const CODEX: &[Builtin] = &[
     ("status", "Show the session's configuration and token usage", None, INFO),
 ];
 
+const ANTIGRAVITY: &[Builtin] = &[
+    ("add-dir", "Add a directory path to the active workspace", Some("<path>"), INFO),
+    ("agents", "Open the Agent Manager panel", None, INTERACTIVE),
+    ("agy-customizations", "Load the customization reference for rules, skills, plugins, hooks and MCP", Some("[request]"), PROMPT),
+    ("antigravity-guide", "Ask how to use or configure Antigravity", Some("[question]"), PROMPT),
+    ("artifact", "Open the Artifact Review panel", None, INTERACTIVE),
+    ("boost", "Run on-demand multi-agent deep reasoning loops", Some("<task>"), PROMPT),
+    ("branch", "Branch the current conversation into a parallel session", Some("[project_id]"), SESSION),
+    ("browser", "Delegate web browsing and UI verification to the browser subagent", Some("<task>"), PROMPT),
+    ("btw", "Ask a side question without interrupting the main conversation", Some("<query>"), PROMPT),
+    ("changelog", "Show CLI release notes", None, INTERACTIVE),
+    ("clear", "Clear the terminal and reset the conversation", None, SESSION),
+    ("compact", "Summarize the conversation to free context", Some("[message]"), PROMPT),
+    ("config", "Open the interactive Settings Editor", None, INTERACTIVE),
+    ("context", "Show context window usage", None, INTERACTIVE),
+    ("copy", "Copy the last agent response or a recent response", Some("[n|btw]"), INFO),
+    ("credentials", "Manage cloud credentials and secrets", Some("[list|delete <id>]"), INTERACTIVE),
+    ("credits", "View remaining AI credits", None, INFO),
+    ("detach", "Detach from the shared CLI server, leaving sessions running", None, SESSION),
+    ("diff", "Open the interactive diff viewer", None, INTERACTIVE),
+    ("effort", "Set or inspect the reasoning effort level", Some("[level]"), INFO),
+    ("exit", "Exit Antigravity CLI", None, SESSION),
+    ("feedback", "Open the feedback submission panel", None, INTERACTIVE),
+    ("fork", "Branch the current conversation into a parallel session", Some("[project_id]"), SESSION),
+    ("goal", "Run autonomously until the goal is verified complete", Some("<objective>"), PROMPT),
+    ("grill-me", "Interview you one question at a time before starting work", Some("[task]"), PROMPT),
+    ("help", "Show help, commands and shortcuts", None, INTERACTIVE),
+    ("hooks", "Browse active script hooks", None, INTERACTIVE),
+    ("keybindings", "Open the interactive Keyboard Shortcut Editor", None, INTERACTIVE),
+    ("learn", "Capture session corrections as persistent rules or skills", Some("[instruction]"), PROMPT),
+    ("logout", "Sign out and clear authentication tokens", None, SESSION),
+    ("mcp", "Open the MCP server manager", None, INTERACTIVE),
+    ("migrate-agent-settings", "Migrate skills, commands, MCP and rules from other agents", None, PROMPT),
+    ("model", "Choose the reasoning model (or /model <model> <prompt>)", Some("[model]"), INTERACTIVE),
+    ("new", "Start a new conversation", None, SESSION),
+    ("open", "Open a path in your default system editor", Some("<path>"), INFO),
+    ("permissions", "Open the tool permissions manager", None, INTERACTIVE),
+    ("plan", "Explore the codebase and draft an Implementation Plan", Some("[task]"), PROMPT),
+    ("plugin", "Manage plugins (install, uninstall, enable, disable, list)", Some("[subcommand]"), INTERACTIVE),
+    ("projects", "Create and edit local or cloud projects", None, INTERACTIVE),
+    ("quit", "Exit Antigravity CLI", None, SESSION),
+    ("quota", "Display model quota usage", None, INFO),
+    ("remote-control", "Toggle Remote Control for this session", Some("[on|off]"), INFO),
+    ("rename", "Rename the current conversation", Some("<name>"), INFO),
+    ("resume", "Resume another conversation", None, SESSION),
+    ("rewind", "Roll back the conversation to a previous message", None, INTERACTIVE),
+    ("schedule", "Set a one-shot timer or recurring cron schedule", Some("<when> <task>"), PROMPT),
+    ("settings", "Open the interactive Settings Editor", None, INTERACTIVE),
+    ("skills", "Browse loaded local and global Agent Skills", Some("[reload]"), INTERACTIVE),
+    ("statusline", "Customize the status bar", None, INTERACTIVE),
+    ("swarm", "Run a swarm of named workers on a shared message board", Some("<task>"), PROMPT),
+    ("tasks", "Open the Task Manager for background shell commands", None, INTERACTIVE),
+    ("teamwork", "Launch collaborative multi-agent teams", Some("<task>"), PROMPT),
+    ("theme", "Choose or manage color themes", Some("[scheme]"), INTERACTIVE),
+    ("thinking", "Toggle streaming full model thinking in the transcript", Some("[on|off]"), INFO),
+    ("title", "Toggle or set terminal window title updates", Some("[on|off]"), INFO),
+    ("undo", "Roll back the conversation to a previous message", None, INTERACTIVE),
+    ("usage", "Display model quota usage", None, INFO),
+    ("voice", "Talk by voice (/voice live) or dictate a prompt (/voice dictate)", Some("[live|dictate]"), INTERACTIVE),
+];
+
 /// Every command the agent in a pane at `worktree` takes; empty for an agent
 /// with no table and no files (a shell, too).
 pub fn catalog(agent: AgentType, worktree: &str, home: &Path, codex_home: Option<&Path>) -> Vec<Command> {
@@ -106,6 +167,7 @@ pub fn catalog(agent: AgentType, worktree: &str, home: &Path, codex_home: Option
             let root = codex_home.map(Path::to_path_buf).unwrap_or_else(|| home.join(".codex"));
             (CODEX, markdown_commands(&root.join("prompts"), "prompts:", "user"))
         }
+        AgentType::Antigravity => (ANTIGRAVITY, antigravity_custom(home, Path::new(worktree))),
         _ => return Vec::new(),
     };
     let mut out: Vec<Command> = table
@@ -124,6 +186,23 @@ pub fn catalog(agent: AgentType, worktree: &str, home: &Path, codex_home: Option
     custom.retain(|c| seen.insert(c.name.clone()));
     out.extend(custom);
     out.sort_by(|a, b| a.name.cmp(&b.name));
+    out
+}
+
+fn antigravity_custom(home: &Path, worktree: &Path) -> Vec<Command> {
+    let mut out = Vec::new();
+    if !worktree.as_os_str().is_empty() {
+        for dir in [".agents", ".agent"] {
+            out.extend(skills(&worktree.join(dir).join("skills"), ""));
+        }
+    }
+    for dir in [
+        home.join(".gemini").join("config").join("skills"),
+        home.join(".gemini").join("antigravity-cli").join("skills"),
+        home.join(".agents").join("skills"),
+    ] {
+        out.extend(skills(&dir, ""));
+    }
     out
 }
 
@@ -342,5 +421,29 @@ mod tests {
         assert_eq!(deploy.args.as_deref(), Some("ENV=<env>"));
         assert!(c.iter().any(|c| c.name == "model" && c.source == "builtin"));
         assert!(catalog(AgentType::ShellCommand, "/w", home.path(), None).is_empty());
+    }
+
+    #[test]
+    fn antigravity_reads_builtins_and_skills_in_priority_order() {
+        let home = tempfile::tempdir().unwrap();
+        let wt = tempfile::tempdir().unwrap();
+        let h = home.path();
+        write(&wt.path().join(".agents/skills/deploy/SKILL.md"), "---\nname: deploy\ndescription: Project deploy\n---\n");
+        write(&h.join(".agents/skills/deploy/SKILL.md"), "---\nname: deploy\ndescription: Global deploy\n---\n");
+        write(&h.join(".gemini/antigravity-cli/skills/ego-browser/SKILL.md"), "---\nname: ego-browser\ndescription: Drive browser\n---\n");
+        write(&h.join(".gemini/config/skills/plan/SKILL.md"), "---\nname: plan\ndescription: Custom plan\n---\n");
+        write(&h.join(".agents/skills/hidden/SKILL.md"), "---\nname: hidden\nuser-invocable: false\n---\n");
+
+        let c = catalog(AgentType::Antigravity, &wt.path().to_string_lossy(), h, None);
+        let by = |n: &str| c.iter().find(|c| c.name == n).unwrap_or_else(|| panic!("{n} missing from {:?}", names(&c)));
+        assert_eq!(by("plan").source, "builtin", "built-in wins over skill");
+        assert_eq!(by("compact").kind, PROMPT);
+        assert_eq!(by("model").kind, INTERACTIVE);
+        assert_eq!(by("exit").kind, SESSION);
+        assert_eq!(by("usage").kind, INFO);
+        assert_eq!(by("deploy").description, "Project deploy", "project skill beats global skill");
+        assert_eq!(by("ego-browser").description, "Drive browser");
+        assert!(!names(&c).contains(&"hidden"));
+        assert!(names(&c).windows(2).all(|w| w[0] <= w[1]), "sorted");
     }
 }

@@ -2586,7 +2586,17 @@ impl State {
     /// with the prose): that outranks the hook's own `model`, since Claude
     /// Code names one only at SessionStart and `/model` changes it later.
     fn hook_with_model(&mut self, payload: Value, now: Timestamp, transcript_model: Option<seahelm_core_messages::transcript::Model>) {
-        let Some(event) = hooks::event::parse(&payload) else { return };
+        let Some(mut event) = hooks::event::parse(&payload) else { return };
+        // Antigravity fires PreInvocation(invocationNum=0) on system wakeups
+        // (timers, background tasks) while repeating the old `lastUserInput`.
+        // Clear `prompt` so the turn still marks the pane Running without
+        // emitting a duplicate user bubble or overwriting `last_user_prompt`.
+        if event.source == "antigravity"
+            && event.event == hooks::event::WebhookEventType::UserPrompt
+            && event.session_path.as_deref().is_some_and(hooks::event::antigravity_is_system_turn)
+        {
+            event.data.insert("prompt".into(), Value::String(String::new()));
+        }
         // A subagent's hooks name its own model, not the pane's.
         let model = transcript_model.map(|m| HookModel { name: m.name, effort: m.effort }).or_else(|| {
             (!event.is_subagent())
@@ -3984,6 +3994,59 @@ mod pane_rename_tests {
         let suggestion = cards.iter().find(|c| c["kind"] == "suggestion").expect("a suggestion card");
         assert_eq!(suggestion["message"], "Second turn.");
         assert_eq!(suggestion["options"], json!(["c", "d"]));
+    }
+
+    #[test]
+    fn an_antigravity_system_wakeup_does_not_duplicate_the_user_message() {
+        let tmp = tempfile::tempdir().unwrap();
+        let core = Core::for_test(tmp.path());
+        call(&core, "pane.register", json!({"pane": "seahelm-repo-a", "worktree_path": "/w/repo"})).unwrap();
+        let transcript = tmp.path().join("transcript.jsonl");
+        let pre = |t: &std::path::Path| {
+            json!({
+                "hookEventName": "PreInvocation",
+                "invocationNum": 0,
+                "conversationId": "9f1c2d3e-0000-4000-8000-000000000001",
+                "cwd": "/w/repo",
+                "workspacePaths": ["/w/repo"],
+                "transcriptPath": t.to_str().unwrap(),
+                "lastUserInput": "ci过了就合并",
+                "seahelm_pane_id": "seahelm-repo-a",
+                "seahelm_source": "antigravity",
+            })
+        };
+
+        // Turn 1: real user message.
+        std::fs::write(&transcript, "{\"type\":\"USER_INPUT\",\"content\":\"ci过了就合并\"}\n").unwrap();
+        let _ = core.clone().dispatch("hook", pre(&transcript), now());
+
+        // Turn 2: timer wakeup (SYSTEM_MESSAGE after PLANNER_RESPONSE) with stale lastUserInput.
+        std::fs::write(
+            &transcript,
+            concat!(
+                "{\"type\":\"USER_INPUT\",\"content\":\"ci过了就合并\"}\n",
+                "{\"type\":\"PLANNER_RESPONSE\",\"content\":\"waiting\",\"tool_calls\":[]}\n",
+                "{\"type\":\"SYSTEM_MESSAGE\",\"content\":\"timer fired\"}\n",
+            ),
+        )
+        .unwrap();
+        let _ = core.clone().dispatch("hook", pre(&transcript), now());
+
+        let snap = call(&core, "message.snapshot", json!({"pane_id": "seahelm-repo-a"})).unwrap();
+        let user_msgs: Vec<&str> = snap["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|m| m["kind"] == "user")
+            .filter_map(|m| m["text"].as_str())
+            .collect();
+        assert_eq!(user_msgs, vec!["ci过了就合并"], "system wakeup must not duplicate the user bubble");
+
+        // Pane keeps its original last_user_prompt and is Running.
+        let panes = call(&core, "pane.list", json!({})).unwrap();
+        let row = panes["panes"].as_array().unwrap().iter().find(|p| p["pane_session_key"] == "seahelm-repo-a").unwrap();
+        assert_eq!(row["status"], "Running");
+        assert_eq!(core.lock().registry.pane("seahelm-repo-a").unwrap().last_user_prompt, "ci过了就合并");
     }
 
     #[test]
