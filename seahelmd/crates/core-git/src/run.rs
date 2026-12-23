@@ -33,6 +33,12 @@ pub fn capture_with(dir: &str, args: &[&str], timeout: Duration) -> Output {
         stdout: Vec::new(),
     };
     let mut cmd = Command::new("git");
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
     cmd.arg("-C")
         .arg(dir)
         .args(args)

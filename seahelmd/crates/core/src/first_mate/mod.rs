@@ -714,7 +714,7 @@ impl FirstMate {
                 crate::claude_trust::trust(&self.dir);
             }
             pane::mark_session_current(&self.dir, agent, self.config.language);
-            let out = std::process::Command::new(crate::actions::seahelmd_bin())
+            let out = seahelmd::platform::background_command(crate::actions::seahelmd_bin())
                 .current_dir(&self.dir)
                 .args(["new", "--hold", "10", policy::SESSION, "--"])
                 .args(pane::session_argv(&self.dir, agent))

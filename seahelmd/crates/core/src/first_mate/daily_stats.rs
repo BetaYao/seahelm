@@ -224,7 +224,7 @@ fn made_on_github(c: &Commit) -> bool {
 }
 
 fn git(dir: &Path, args: &[&str]) -> Option<String> {
-    let out = Command::new("git").arg("-C").arg(dir).args(args).stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?;
+    let out = seahelmd::platform::background_command("git").arg("-C").arg(dir).args(args).stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?;
     out.status.success().then(|| String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
@@ -280,7 +280,7 @@ pub fn tally(days: &[DayRef], commits: &[(String, Commit)]) -> HashMap<String, D
 fn gh_search(query: &str, field: impl Fn(&Value) -> Option<String>) -> Option<Vec<(String, f64)>> {
     let mut out = Vec::new();
     for page in 1..=3 {
-        let res = Command::new("gh")
+        let res = seahelmd::platform::background_command("gh")
             .args(["api", "-X", "GET", "search/issues", "-f", &format!("q={query}"), "-f", "per_page=100", "-f", &format!("page={page}")])
             .stdin(Stdio::null())
             .stderr(Stdio::null())

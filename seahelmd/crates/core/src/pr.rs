@@ -25,7 +25,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::io::Write;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -401,6 +401,11 @@ pub trait Source: Send + Sync {
     fn branch(&self, worktree: &str) -> Option<String>;
     /// The worktree's HEAD commit.
     fn head(&self, worktree: &str) -> Option<String>;
+    /// Both branch and HEAD in one call (default falls back to `branch` + `head`;
+    /// `Live` reads both in a single `git rev-parse` invocation).
+    fn branch_and_head(&self, worktree: &str) -> (Option<String>, Option<String>) {
+        (self.branch(worktree), self.head(worktree))
+    }
     /// Whether a finished PR found by head branch name is this worktree's
     /// own (`Live`: `pr_belongs`). Branch names are reused — a task named
     /// after the same URL, a branch deleted and made again — and GitHub
@@ -591,28 +596,42 @@ impl PrStore {
             let r = self.source.repo(&w);
             (w, r)
         }).collect();
-        let branches: Vec<(String, Option<String>)> = worktrees.iter().map(|w| (w.clone(), self.source.branch(w))).collect();
-        let heads: Vec<(String, Option<String>)> = worktrees.iter().map(|w| (w.clone(), self.source.head(w))).collect();
+        // Record remotes first and only poll git branch/HEAD for worktrees on
+        // GitHub — non-git folders (e.g. First Mate's own directory) need zero
+        // git spawns on subsequent ticks.
+        let tracked: Vec<String> = {
+            let mut inner = self.lock();
+            inner.remotes.extend(resolved);
+            worktrees
+                .iter()
+                .filter(|w| inner.remotes.get(*w).and_then(Option::as_ref).is_some())
+                .cloned()
+                .collect()
+        };
+        let refs: Vec<(String, Option<String>, Option<String>)> = tracked
+            .iter()
+            .map(|w| {
+                let (b, h) = self.source.branch_and_head(w);
+                (w.clone(), b, h)
+            })
+            .collect();
 
         let before: Vec<(String, Option<PrStatus>)> = worktrees.iter().map(|w| (w.clone(), self.status(w))).collect();
         let stale: Vec<String> = {
             let mut inner = self.lock();
-            inner.remotes.extend(resolved);
             // Worktrees nobody lists any more drop out of `pr.list`.
             inner.branches.retain(|w, _| worktrees.contains(w));
             inner.ownership.retain(|(w, _), _| worktrees.contains(w));
-            for (w, h) in heads {
+            inner.heads.retain(|w, _| worktrees.contains(w));
+            for (w, b, h) in refs {
                 match h {
                     Some(h) => {
-                        inner.heads.insert(w, h);
+                        inner.heads.insert(w.clone(), h);
                     }
                     None => {
                         inner.heads.remove(&w);
                     }
                 }
-            }
-            inner.heads.retain(|w, _| worktrees.contains(w));
-            for (w, b) in branches {
                 match b {
                     Some(b) => {
                         inner.branches.insert(w, b);
@@ -796,8 +815,17 @@ pub fn pr_belongs(o: Ownership) -> bool {
 pub struct Live;
 
 fn git(path: &str, args: &[&str]) -> Option<String> {
-    let out = Command::new("git").arg("-C").arg(path).args(args).stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?;
+    let out = seahelmd::platform::background_command("git").arg("-C").arg(path).args(args).stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?;
     out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().to_string()).filter(|s| !s.is_empty())
+}
+
+/// Parse `git rev-parse HEAD --abbrev-ref HEAD`: line 1 is the commit SHA,
+/// line 2 is the short branch name (`HEAD` when detached).
+fn parse_head_and_branch(out: &str) -> (Option<String>, Option<String>) {
+    let mut lines = out.lines().map(str::trim).filter(|l| !l.is_empty());
+    let head = lines.next().map(str::to_string);
+    let branch = lines.next().filter(|b| *b != "HEAD").map(str::to_string);
+    (branch, head)
 }
 
 /// A curl config line value: double-quoted, `\` and `"` escaped.
@@ -831,10 +859,16 @@ impl Source for Live {
         git(worktree, &["rev-parse", "HEAD"])
     }
 
+    fn branch_and_head(&self, worktree: &str) -> (Option<String>, Option<String>) {
+        git(worktree, &["rev-parse", "HEAD", "--abbrev-ref", "HEAD"])
+            .map(|out| parse_head_and_branch(&out))
+            .unwrap_or((None, None))
+    }
+
     fn belongs(&self, worktree: &str, branch: &str, pr: &PrStatus) -> bool {
         let Some(oid) = pr.head_oid.as_deref() else { return true };
         let succeeds = |args: &[&str]| {
-            Command::new("git").arg("-C").arg(worktree).args(args)
+            seahelmd::platform::background_command("git").arg("-C").arg(worktree).args(args)
                 .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())
                 .status().is_ok_and(|s| s.success())
         };
@@ -857,7 +891,7 @@ impl Source for Live {
                 }
             }
         }
-        let out = Command::new("gh").args(["auth", "token"]).stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?;
+        let out = seahelmd::platform::background_command("gh").args(["auth", "token"]).stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?;
         let t = String::from_utf8_lossy(&out.stdout).trim().to_string();
         (out.status.success() && !t.is_empty()).then_some(t)
     }
@@ -894,7 +928,7 @@ fn graphql(token: &str, body: &Value) -> Option<Value> {
         curl_quote(&format!("Authorization: bearer {token}")),
         curl_quote(&body),
     );
-    let mut child = Command::new("curl")
+    let mut child = seahelmd::platform::background_command("curl")
         .args(["-sS", "--fail", "--max-time", &REQUEST_TIMEOUT_SECS.to_string(), "-K", "-"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -1345,6 +1379,54 @@ mod tests {
     fn curl_config_values_are_quoted() {
         assert_eq!(curl_quote(r#"a"b\c"#), r#""a\"b\\c""#);
         assert_eq!(curl_quote("x\ny"), r#""x\ny""#);
+    }
+
+    #[test]
+    fn parse_head_and_branch_handles_attached_and_detached() {
+        assert_eq!(
+            parse_head_and_branch("abc123\nfeat/foo\n"),
+            (Some("feat/foo".into()), Some("abc123".into()))
+        );
+        assert_eq!(
+            parse_head_and_branch("abc123\nHEAD\n"),
+            (None, Some("abc123".into()))
+        );
+        assert_eq!(parse_head_and_branch(""), (None, None));
+    }
+
+    #[test]
+    fn non_github_worktrees_skip_branch_and_head_polling() {
+        struct CountingNonGit {
+            repo_calls: AtomicUsize,
+            ref_calls: AtomicUsize,
+        }
+        impl Source for Arc<CountingNonGit> {
+            fn repo(&self, _: &str) -> Option<String> {
+                self.repo_calls.fetch_add(1, Ordering::SeqCst);
+                None
+            }
+            fn branch(&self, _: &str) -> Option<String> {
+                self.ref_calls.fetch_add(1, Ordering::SeqCst);
+                None
+            }
+            fn head(&self, _: &str) -> Option<String> {
+                self.ref_calls.fetch_add(1, Ordering::SeqCst);
+                None
+            }
+            fn belongs(&self, _: &str, _: &str, _: &PrStatus) -> bool { false }
+            fn token(&self) -> Option<String> { None }
+            fn fetch(&self, _: &str, _: &str, _: &str) -> Option<HashMap<String, PrStatus>> { None }
+            fn fetch_branches(&self, _: &str, _: &str, _: &str, _: &[String]) -> Option<HashMap<String, Option<PrStatus>>> { None }
+        }
+        let src = Arc::new(CountingNonGit { repo_calls: AtomicUsize::new(0), ref_calls: AtomicUsize::new(0) });
+        let store = PrStore::new(Box::new(src.clone()));
+        let wts = vec!["/home/.config/seahelm/first-mate".to_string()];
+        let t0 = Instant::now();
+        store.refresh(&wts, t0);
+        store.refresh(&wts, t0 + Duration::from_secs(15));
+        store.refresh(&wts, t0 + Duration::from_secs(30));
+        assert_eq!(src.repo_calls.load(Ordering::SeqCst), 1, "remote resolved once");
+        assert_eq!(src.ref_calls.load(Ordering::SeqCst), 0, "never poll branch/head for non-GitHub dirs");
     }
 }
 

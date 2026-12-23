@@ -5,7 +5,7 @@ use std::path::PathBuf;
 /// `~/.config/seahelm`, the directory every seahelm component shares.
 pub fn config_dir() -> PathBuf {
     let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).unwrap_or_default();
-    PathBuf::from(home).join(".config/seahelm")
+    PathBuf::from(home).join(".config").join("seahelm")
 }
 
 /// `$SEAHELM_GATEWAY_DIR`, else `~/.config/seahelm/gateway`: the gateway's

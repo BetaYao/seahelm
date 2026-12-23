@@ -477,11 +477,11 @@ pub fn read_codex_rate_limits(executable: &str, timeout: Duration) -> Option<Cod
 fn command_for(exe: &Path) -> Command {
     let ext = exe.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
     if cfg!(windows) && (ext == "cmd" || ext == "bat") {
-        let mut c = Command::new("cmd");
+        let mut c = seahelmd::platform::background_command("cmd");
         c.arg("/C").arg(exe);
         c
     } else {
-        Command::new(exe)
+        seahelmd::platform::background_command(exe)
     }
 }
 

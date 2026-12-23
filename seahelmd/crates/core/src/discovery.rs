@@ -190,7 +190,7 @@ pub fn checkout_of_git_dir(git_dir: &Path) -> Option<PathBuf> {
     if git_dir.file_name()? == ".git" {
         return git_dir.parent().map(Path::to_path_buf);
     }
-    let out = std::process::Command::new("git")
+    let out = seahelmd::platform::background_command("git")
         .arg("config")
         .arg("--file")
         .arg(git_dir.join("config"))
