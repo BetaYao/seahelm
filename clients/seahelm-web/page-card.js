@@ -50,7 +50,13 @@ table{border-collapse:collapse;width:100%}th,td{border-bottom:1px solid var(--sh
 code,pre{font-family:var(--sh-mono);font-size:12px}pre{background:var(--sh-panel);padding:8px;border-radius:8px;overflow:auto}
 hr{border:0;border-top:1px solid var(--sh-border)}
 .card{background:var(--sh-panel);border:1px solid var(--sh-border);border-radius:var(--sh-radius);padding:12px}
-.card.selected,.card:hover{border-color:var(--sh-accent)}`;
+.card.selected,.card:hover{border-color:var(--sh-accent)}
+::-webkit-scrollbar{width:6px;height:6px}
+::-webkit-scrollbar-track,::-webkit-scrollbar-corner{background:transparent}
+::-webkit-scrollbar-button{display:none;width:0;height:0}
+::-webkit-scrollbar-thumb{background:rgba(255,255,255,.20);border-radius:999px;border:1px solid transparent;background-clip:content-box}
+::-webkit-scrollbar-thumb:hover{background:rgba(255,255,255,.35);background-clip:content-box}
+@supports not selector(::-webkit-scrollbar){*{scrollbar-width:thin;scrollbar-color:rgba(255,255,255,.22) transparent}}`;
 
   /** The default stylesheet for a theme (missing keys from seahelm-web's). */
   function baseCss(theme) {
