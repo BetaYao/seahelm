@@ -55,12 +55,34 @@ pub struct Tail {
     /// session is not replayed, only its recent end newer than `since`.
     first_read: u64,
     offsets: HashMap<String, u64>,
+    /// Bytes already consumed from each transcript, so a rewrite that only
+    /// drops a trailing line can be told from a different shorter file.
+    prefixes: HashMap<String, Vec<u8>>,
     /// The latest model each transcript named, kept across reads: Codex names
     /// it once a turn, so most reads see none.
     models: HashMap<String, Model>,
     /// A command whose output has not been written yet (a picker still open),
     /// per transcript: `(command line, name, timestamp)`.
     pending_commands: HashMap<String, (String, String, Option<Timestamp>)>,
+}
+
+/// Byte offset just past the leading lines `old` and `new` still share.
+/// A Grok rewrite keeps those lines and changes the tail.
+fn common_line_end(old: &[u8], new: &[u8]) -> u64 {
+    let mut old_rest = old;
+    let mut new_rest = new;
+    let mut end = 0u64;
+    loop {
+        let Some(old_nl) = old_rest.iter().position(|&b| b == b'\n') else { break };
+        let Some(new_nl) = new_rest.iter().position(|&b| b == b'\n') else { break };
+        if old_rest[..=old_nl] != new_rest[..=new_nl] {
+            break;
+        }
+        end += new_nl as u64 + 1;
+        old_rest = &old_rest[old_nl + 1..];
+        new_rest = &new_rest[new_nl + 1..];
+    }
+    end
 }
 
 /// Cursor uses a root-list position and blob hash rather than its non-unique
@@ -132,7 +154,7 @@ impl Default for Tail {
 
 impl Tail {
     pub fn new(first_read: u64) -> Self {
-        Tail { first_read, offsets: HashMap::new(), models: HashMap::new(), pending_commands: HashMap::new() }
+        Tail { first_read, offsets: HashMap::new(), prefixes: HashMap::new(), models: HashMap::new(), pending_commands: HashMap::new() }
     }
 
     /// The model `path` last named, as of the last `new_prose` for it.
@@ -140,16 +162,78 @@ impl Tail {
         self.models.get(path)
     }
 
+    /// Whether this transcript has already been read in this process, or
+    /// restored from a checkpoint written by the last one.
+    pub fn knows(&self, path: &str) -> bool {
+        self.offsets.contains_key(path)
+    }
+
+    pub fn persist(&self, path: &std::path::Path) {
+        if self.offsets.is_empty() {
+            return;
+        }
+        let mut values = serde_json::Map::new();
+        for (transcript, offset) in &self.offsets {
+            let prefix = self.prefixes.get(transcript).cloned().unwrap_or_default();
+            let prefix = String::from_utf8(prefix).unwrap_or_default();
+            values.insert(transcript.clone(), serde_json::json!({"offset": offset, "prefix": prefix}));
+        }
+        let body = serde_json::Value::Object(values).to_string();
+        if std::fs::read_to_string(path).ok().as_deref() == Some(body.as_str()) {
+            return;
+        }
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let temporary = path.with_extension("tmp");
+        if std::fs::write(&temporary, body).is_ok() {
+            let _ = std::fs::rename(temporary, path);
+        }
+    }
+
+    pub fn restore(&mut self, path: &std::path::Path) {
+        let Ok(bytes) = std::fs::read(path) else { return };
+        let Ok(Value::Object(values)) = serde_json::from_slice::<Value>(&bytes) else { return };
+        for (transcript, value) in values {
+            let Some(offset) = value["offset"].as_u64() else { continue };
+            let Some(prefix) = value["prefix"].as_str() else { continue };
+            self.offsets.insert(transcript.clone(), offset);
+            self.prefixes.insert(transcript, prefix.as_bytes().to_vec());
+        }
+    }
+
+    fn remember(&mut self, path: &str, offset: u64) {
+        self.offsets.insert(path.into(), offset);
+        if let Ok(bytes) = std::fs::read(path) {
+            let end = (offset as usize).min(bytes.len());
+            self.prefixes.insert(path.into(), bytes[..end].to_vec());
+        }
+    }
+
     /// Prose appended to `path` since the last call for it, in file order.
-    /// The first call for a path, or one after the file was replaced by a
-    /// shorter one, returns only entries stamped after `since`.
+    /// The first call for a path returns only entries stamped after `since`.
+    /// Grok rewrites the transcript in place: it may drop a trailing line, or
+    /// replace that line with a different shorter one. Those lines carry no
+    /// timestamp, so treating the rewrite as a first read would replay the
+    /// conversation. Lines that are still the same as the last read are
+    /// skipped, and only the rewritten tail is read. A file that shares no
+    /// leading lines with the last read is a replacement and is read from
+    /// its start.
     pub fn new_prose(&mut self, path: &str, since: Timestamp) -> Vec<Entry> {
         let Ok(mut f) = std::fs::File::open(path) else { return Vec::new() };
         let Ok(size) = f.seek(SeekFrom::End(0)) else { return Vec::new() };
-        let known = self.offsets.get(path).copied().filter(|o| *o <= size);
+        let mut previous = self.offsets.get(path).copied();
+        if previous.is_some() {
+            if let (Some(prefix), Ok(bytes)) = (self.prefixes.get(path), std::fs::read(path)) {
+                if !bytes.starts_with(prefix) {
+                    previous = Some(common_line_end(prefix, &bytes));
+                }
+            }
+        }
+        let known = previous.filter(|o| *o <= size);
         let start = known.unwrap_or(size.saturating_sub(self.first_read));
         if start >= size {
-            self.offsets.insert(path.into(), size);
+            self.remember(path, size);
             return Vec::new();
         }
         let mut data = Vec::with_capacity((size - start) as usize);
@@ -158,10 +242,10 @@ impl Tail {
         }
         let Some(last_newline) = data.iter().rposition(|&b| b == b'\n') else {
             // Nothing complete yet: a line still being written is read next time.
-            self.offsets.insert(path.into(), start);
+            self.remember(path, start);
             return Vec::new();
         };
-        self.offsets.insert(path.into(), start + last_newline as u64 + 1);
+        self.remember(path, start + last_newline as u64 + 1);
         let mut body = &data[..last_newline];
         if known.is_none() && start > 0 {
             // The window began mid-line.
@@ -172,8 +256,9 @@ impl Tail {
         }
         let mut entries: Vec<Entry> = Vec::new();
         // A line with no timestamp (Grok's transcripts) is kept: the first
-        // read is already bounded to the file's recent end, and a later
-        // read is only what was appended.
+        // read is already bounded to the file's recent end, a later read is
+        // only what was appended, and a rewrite that shrank the file is
+        // not read again.
         let fresh = |t: Option<Timestamp>| known.is_some() || t.map_or(true, |t| t > since);
         let mut last_was_output = false;
         for line in body.split(|&b| b == b'\n') {
@@ -546,6 +631,100 @@ mod tests {
         let mut f = File::new();
         f.write(&(lines.join("\n") + "\n"));
         assert_eq!(texts(&Tail::default().new_prose(&f.path(), 1_700_000_000.0)), ["先看一下是怎么消失的。", "找到了根源。"]);
+    }
+
+    #[test]
+    fn grok_rewrite_that_shrinks_does_not_replay_prose() {
+        // Grok rewrites the whole transcript and sometimes drops the last
+        // line, so the file gets shorter. Those lines carry no timestamp, so
+        // treating the shrink as a first read would replay every earlier reply.
+        let kept = [
+            json!({"role": "user", "message": {"content": [{"type": "text", "text": "fix it"}]}}).to_string(),
+            json!({"role": "assistant", "message": {"content": [{"type": "text", "text": "先看一下是怎么消失的。"}]}}).to_string(),
+            json!({"role": "assistant", "message": {"content": [{"type": "text", "text": "找到了根源。"}]}}).to_string(),
+        ];
+        let transient = json!({"role": "assistant", "message": {"content": [{"type": "tool_use", "name": "Read", "input": {}}]}}).to_string();
+        let mut f = File::new();
+        f.write(&(kept.join("\n") + "\n" + &transient + "\n"));
+        let mut tail = Tail::default();
+        assert_eq!(texts(&tail.new_prose(&f.path(), 0.0)), ["先看一下是怎么消失的。", "找到了根源。"]);
+
+        std::fs::write(f.0.path(), kept.join("\n") + "\n").unwrap();
+        assert!(
+            tail.new_prose(&f.path(), 0.0).is_empty(),
+            "a shorter rewrite must not replay prose already read"
+        );
+
+        let next = json!({"role": "assistant", "message": {"content": [{"type": "text", "text": "接着改。"}]}}).to_string();
+        std::fs::write(f.0.path(), kept.join("\n") + "\n" + &next + "\n").unwrap();
+        assert_eq!(texts(&tail.new_prose(&f.path(), 0.0)), ["接着改。"]);
+    }
+
+    #[test]
+    fn grok_rewrite_that_replaces_the_last_line_does_not_replay_prose() {
+        // Grok rewrites the transcript in place. The last tool line can come
+        // back shorter and different, so the file shrinks without being a
+        // prefix of what was already read. Those earlier lines carry no
+        // timestamp, and reading them again replays the conversation.
+        let kept = [
+            json!({"role": "user", "message": {"content": [{"type": "text", "text": "fix it"}]}}).to_string(),
+            json!({"role": "assistant", "message": {"content": [{"type": "text", "text": "先看一下是怎么消失的。"}]}}).to_string(),
+            json!({"role": "assistant", "message": {"content": [{"type": "text", "text": "找到了根源。"}]}}).to_string(),
+        ];
+        let long_tool = json!({"role": "assistant", "message": {"content": [{"type": "tool_use", "name": "Shell", "input": {"command": "python3 - <<'PY'\nprint('a long command that makes this line longer')\nPY"}}]}}).to_string();
+        let short_tool = json!({"role": "assistant", "message": {"content": [{"type": "tool_use", "name": "Read", "input": {"path": "/tmp/log.txt"}}]}}).to_string();
+        let mut f = File::new();
+        f.write(&(kept.join("\n") + "\n" + &long_tool + "\n"));
+        let mut tail = Tail::default();
+        assert_eq!(texts(&tail.new_prose(&f.path(), 0.0)), ["先看一下是怎么消失的。", "找到了根源。"]);
+
+        std::fs::write(f.0.path(), kept.join("\n") + "\n" + &short_tool + "\n").unwrap();
+        assert!(
+            tail.new_prose(&f.path(), 0.0).is_empty(),
+            "replacing the last line must not replay prose already read"
+        );
+
+        let next = json!({"role": "assistant", "message": {"content": [{"type": "text", "text": "接着改。"}]}}).to_string();
+        std::fs::write(f.0.path(), kept.join("\n") + "\n" + &short_tool + "\n" + &next + "\n").unwrap();
+        assert_eq!(texts(&tail.new_prose(&f.path(), 0.0)), ["接着改。"]);
+    }
+
+    #[test]
+    fn grok_tail_survives_restart_without_replaying_prose() {
+        // Core restart drops the in-memory Tail. Grok lines carry no
+        // timestamp, so a first read after that restart replays the recent
+        // window onto a timeline that already has it.
+        let kept = [
+            json!({"role": "user", "message": {"content": [{"type": "text", "text": "fix it"}]}}).to_string(),
+            json!({"role": "assistant", "message": {"content": [{"type": "text", "text": "先看一下是怎么消失的。"}]}}).to_string(),
+            json!({"role": "assistant", "message": {"content": [{"type": "text", "text": "找到了根源。"}]}}).to_string(),
+        ];
+        let long_tool = json!({"role": "assistant", "message": {"content": [{"type": "tool_use", "name": "Shell", "input": {"command": "python3 - <<'PY'\nprint('a long command that makes this line longer')\nPY"}}]}}).to_string();
+        let short_tool = json!({"role": "assistant", "message": {"content": [{"type": "tool_use", "name": "Read", "input": {"path": "/tmp/log.txt"}}]}}).to_string();
+        let mut f = File::new();
+        f.write(&(kept.join("\n") + "\n" + &long_tool + "\n"));
+        let dir = tempfile::tempdir().unwrap();
+        let checkpoint = dir.path().join("tails.json");
+        let mut tail = Tail::default();
+        assert_eq!(texts(&tail.new_prose(&f.path(), 0.0)), ["先看一下是怎么消失的。", "找到了根源。"]);
+        tail.persist(&checkpoint);
+
+        let mut restarted = Tail::default();
+        restarted.restore(&checkpoint);
+        assert!(
+            restarted.new_prose(&f.path(), 0.0).is_empty(),
+            "a restarted tail must not replay prose already read"
+        );
+
+        std::fs::write(f.0.path(), kept.join("\n") + "\n" + &short_tool + "\n").unwrap();
+        assert!(
+            restarted.new_prose(&f.path(), 0.0).is_empty(),
+            "a restarted tail must not replay prose after Grok replaces the last line"
+        );
+
+        let next = json!({"role": "assistant", "message": {"content": [{"type": "text", "text": "接着改。"}]}}).to_string();
+        std::fs::write(f.0.path(), kept.join("\n") + "\n" + &short_tool + "\n" + &next + "\n").unwrap();
+        assert_eq!(texts(&restarted.new_prose(&f.path(), 0.0)), ["接着改。"]);
     }
 
     #[test]
