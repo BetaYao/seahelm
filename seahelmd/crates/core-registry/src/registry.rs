@@ -605,10 +605,12 @@ impl Registry {
             }
             EventKind::UserPrompt { text } => {
                 self.hook_running(&mut next, now);
-                if next.last_user_prompt != *text {
-                    next.last_user_prompt_at = Some(now);
+                if !text.is_empty() {
+                    if next.last_user_prompt != *text {
+                        next.last_user_prompt_at = Some(now);
+                    }
+                    next.last_user_prompt = text.clone();
                 }
-                next.last_user_prompt = text.clone();
                 self.turn_started_at.insert(id.clone(), now);
             }
             EventKind::ToolUse { activity } => {

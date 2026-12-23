@@ -431,6 +431,35 @@ fn parse_antigravity(json: &Map, name: &str) -> Result<WebhookEvent, ParseError>
     })
 }
 
+/// Whether an Antigravity turn's newest trigger in `transcriptPath` is a
+/// system wakeup (`SYSTEM_MESSAGE`, e.g. a `schedule` timer or background
+/// task completion) rather than a new `USER_INPUT`.
+///
+/// Antigravity fires `PreInvocation` (`invocationNum: 0`) for both and keeps
+/// the previous `lastUserInput` on system wakeups. Scanning backwards to the
+/// previous turn's `PLANNER_RESPONSE`: a `USER_INPUT` in the current turn
+/// (even when followed by a `SessionStart` `SYSTEM_MESSAGE` on turn 0) means
+/// a real user turn (`false`); only `SYSTEM_MESSAGE` since the last
+/// `PLANNER_RESPONSE` means a system wakeup (`true`).
+pub fn antigravity_is_system_turn(path: &str) -> bool {
+    let Ok(text) = std::fs::read_to_string(path) else { return false };
+    let mut saw_system = false;
+    for line in text.lines().rev() {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let Ok(v) = serde_json::from_str::<Value>(line) else { return false };
+        match v.get("type").and_then(Value::as_str) {
+            Some("USER_INPUT") => return false,
+            Some("SYSTEM_MESSAGE") => saw_system = true,
+            Some("PLANNER_RESPONSE") => return saw_system,
+            _ => {}
+        }
+    }
+    saw_system
+}
+
 /// An Antigravity tool call as Claude Code would name it, its own
 /// arguments kept beside the keys added.
 fn antigravity_tool(call: &Map) -> (String, Map) {
@@ -673,6 +702,61 @@ mod tests {
 
         // No conversation, nothing to file it under.
         assert!(p(r#"{"hookEventName":"Stop","cwd":"/w"}"#).is_err());
+    }
+
+    #[test]
+    fn antigravity_is_system_turn_distinguishes_timer_wakeups_from_user_turns() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("transcript.jsonl");
+        let p = path.to_str().unwrap();
+
+        // Turn 0: USER_INPUT followed by SessionStart's SYSTEM_MESSAGE is still a user turn.
+        std::fs::write(
+            &path,
+            concat!(
+                r#"{"type":"USER_INPUT","content":"hi"}"#,
+                "\n",
+                r#"{"type":"SYSTEM_MESSAGE","content":"SessionStart hook"}"#,
+                "\n",
+            ),
+        )
+        .unwrap();
+        assert!(!antigravity_is_system_turn(p));
+
+        // Timer / background task wakeup after a reply: SYSTEM_MESSAGE with no USER_INPUT since PLANNER_RESPONSE.
+        std::fs::write(
+            &path,
+            concat!(
+                r#"{"type":"USER_INPUT","content":"ci过了就合并"}"#,
+                "\n",
+                r#"{"type":"PLANNER_RESPONSE","content":"waiting","tool_calls":[]}"#,
+                "\n",
+                r#"{"type":"SYSTEM_MESSAGE","content":"timer fired"}"#,
+                "\n",
+            ),
+        )
+        .unwrap();
+        assert!(antigravity_is_system_turn(p));
+
+        // A real follow-up user turn after a timer wakeup is a user turn again.
+        std::fs::write(
+            &path,
+            concat!(
+                r#"{"type":"PLANNER_RESPONSE","content":"still queued","tool_calls":[]}"#,
+                "\n",
+                r#"{"type":"SYSTEM_MESSAGE","content":"timer fired"}"#,
+                "\n",
+                r#"{"type":"PLANNER_RESPONSE","content":"still queued","tool_calls":[]}"#,
+                "\n",
+                r#"{"type":"USER_INPUT","content":"ci过了就合并"}"#,
+                "\n",
+            ),
+        )
+        .unwrap();
+        assert!(!antigravity_is_system_turn(p));
+
+        // Missing file safely returns false.
+        assert!(!antigravity_is_system_turn(tmp.path().join("missing.jsonl").to_str().unwrap()));
     }
 
     // MARK: - Cursor native payload adapter
