@@ -59,6 +59,20 @@
     :root{ --fs-body:17px; --fs-sub:15px; --fs-cap:13px; --fs-title:34px; }
   }
   *{box-sizing:border-box;margin:0;padding:0}
+  /* Thin, low-contrast scrollbars for Windows/Linux classic scrollbars. Keep
+     scrollbar-width inside @supports so Chromium 121+ keeps the ::-webkit rules. */
+  ::-webkit-scrollbar{width:6px;height:6px}
+  ::-webkit-scrollbar-track,::-webkit-scrollbar-corner{background:transparent}
+  ::-webkit-scrollbar-button{display:none;width:0;height:0}
+  ::-webkit-scrollbar-thumb{
+    background:rgba(255,255,255,.20);border-radius:999px;
+    border:1px solid transparent;background-clip:content-box;
+  }
+  ::-webkit-scrollbar-thumb:hover{background:rgba(255,255,255,.35);background-clip:content-box}
+  ::-webkit-scrollbar-thumb:active{background:rgba(255,255,255,.48);background-clip:content-box}
+  @supports not selector(::-webkit-scrollbar){
+    *{scrollbar-width:thin;scrollbar-color:rgba(255,255,255,.22) transparent}
+  }
   ::selection{background:var(--accent-30);color:var(--text)}
   button{font:inherit;color:inherit}
   html{background:var(--bg)}
@@ -826,6 +840,7 @@
   .mc-slash .sc-empty{padding:7px 10px;font-size:var(--fs-cap);color:var(--muted)}
   /* Attached files float above the field as thumbnails, each with its ×. */
   .mc-atts{display:flex;gap:8px;overflow-x:auto;padding:2px 2px 8px;scrollbar-width:none}
+  .mc-atts::-webkit-scrollbar{display:none}
   .mc-atts[hidden]{display:none}
   .mc-att{position:relative;flex:none;height:56px;border-radius:10px;overflow:hidden;
     background:var(--panel);border:0.5px solid var(--panel3);display:flex;align-items:center}
