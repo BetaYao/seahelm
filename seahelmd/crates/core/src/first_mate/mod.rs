@@ -240,8 +240,8 @@ pub fn audit_directly(path: &Path, text: &str) {
 /// The file is written whole, through a temporary beside it.
 pub fn configure(path: &Path, enabled: Option<bool>, agent: Option<&str>) -> Result<(), String> {
     if let Some(a) = agent {
-        if a != Agent::Claude.raw() && a != Agent::Codex.raw() {
-            return Err(format!("unknown agent {a:?}: claudeCode or codex"));
+        if Agent::parse(a).is_none() {
+            return Err(format!("unknown agent {a:?}"));
         }
     }
     let mut doc: serde_json::Map<String, Value> = match std::fs::read_to_string(path) {
@@ -710,7 +710,7 @@ impl FirstMate {
             // First Mate's home is the core's own directory: nobody would
             // answer Claude Code's trust prompt there, and First Mate would
             // sit at it with every order unanswered.
-            if agent == pane::Agent::Claude {
+            if agent == pane::Agent::CLAUDE {
                 crate::claude_trust::trust(&self.dir);
             }
             pane::mark_session_current(&self.dir, agent, self.config.language);
@@ -1453,7 +1453,7 @@ mod tests {
         assert_eq!(v["workspace_paths"], json!(["/w"]));
         let c = UserConfig::load_from(&path);
         assert!(c.enabled);
-        assert_eq!(c.agent, Agent::Codex);
+        assert_eq!(c.agent, Agent::CODEX);
         // Only the enable switch: the agent stays.
         configure(&path, Some(false), None).unwrap();
         let v: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
@@ -1466,7 +1466,12 @@ mod tests {
         let path = dir.path().join("config.json");
         configure(&path, Some(true), Some("claudeCode")).unwrap();
         assert!(UserConfig::load_from(&path).enabled);
-        assert!(configure(&path, None, Some("gemini")).is_err());
+        configure(&path, None, Some("gemini")).unwrap();
+        assert_eq!(UserConfig::load_from(&path).agent, Agent(seahelm_core_types::AgentType::Gemini));
+        configure(&path, None, Some("antigravity")).unwrap();
+        assert_eq!(UserConfig::load_from(&path).agent, Agent(seahelm_core_types::AgentType::Antigravity));
+        assert!(configure(&path, None, Some("npm")).is_err());
+        assert!(configure(&path, None, Some("nonsense")).is_err());
         // A file that does not parse is left alone, not replaced.
         std::fs::write(&path, "{ not json").unwrap();
         assert!(configure(&path, Some(true), None).is_err());
@@ -1477,7 +1482,7 @@ mod tests {
     fn config_reads_switch_agent_and_defaults() {
         let c = UserConfig::parse(r#"{"autopilot_enabled": true, "autopilot_autonomy": {"delete_worktree": "deny"}, "autopilot_agent": "codex"}"#);
         assert!(c.enabled);
-        assert_eq!(c.agent, Agent::Codex);
+        assert_eq!(c.agent, Agent::CODEX);
         assert_eq!(c.defaults.get(&Action::DeleteWorktree), Some(&Level::Deny));
         assert_eq!(c.defaults.get(&Action::MessagePane), Some(&Level::Auto));
     }

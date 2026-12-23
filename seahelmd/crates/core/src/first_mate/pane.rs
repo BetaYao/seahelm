@@ -7,6 +7,8 @@ use std::path::{Path, PathBuf};
 
 use serde_json::json;
 
+use seahelm_core_types::AgentType;
+
 use super::policy::SESSION;
 
 pub const PROJECT: &str = "First Mate";
@@ -70,28 +72,45 @@ pub fn dir() -> PathBuf {
     crate::rpc::config_dir().join("first-mate")
 }
 
-/// The agents First Mate can be: each has a way to be held to read-mostly
-/// work (Claude Code's permission rules, Codex's sandbox).
+/// The agent First Mate runs as: any launchable AI `AgentType`. Claude Code
+/// uses permission rules, Codex uses its workspace-write sandbox, and other AI
+/// agents start without skip-permission/YOLO flags while seahelm still gates
+/// its CLI.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Agent {
-    Claude,
-    Codex,
-}
+pub struct Agent(pub AgentType);
 
 impl Agent {
+    pub const CLAUDE: Self = Self(AgentType::ClaudeCode);
+    pub const CODEX: Self = Self(AgentType::Codex);
+
+    /// Parse a launchable AI agent wire name (`claudeCode`, `codex`, `antigravity`, …).
+    pub fn parse(raw: &str) -> Option<Self> {
+        let agent: AgentType = serde_json::from_value(serde_json::Value::String(raw.to_string())).ok()?;
+        (agent.is_ai_agent() && agent.launch_bin().is_some()).then_some(Self(agent))
+    }
+
     /// `config.json` `autopilot_agent`: the app's `AgentType` raw value.
     pub fn from_config(raw: &str) -> Self {
-        if raw == "codex" {
-            Agent::Codex
-        } else {
-            Agent::Claude
-        }
+        Self::parse(raw).unwrap_or(Self::CLAUDE)
     }
 
     pub fn raw(self) -> &'static str {
-        match self {
-            Agent::Claude => "claudeCode",
-            Agent::Codex => "codex",
+        use AgentType::*;
+        match self.0 {
+            ClaudeCode => "claudeCode",
+            Codex => "codex",
+            OpenCode => "openCode",
+            Gemini => "gemini",
+            Cline => "cline",
+            Goose => "goose",
+            Amp => "amp",
+            Aider => "aider",
+            Cursor => "cursor",
+            Grok => "grok",
+            Kiro => "kiro",
+            Pi => "pi",
+            Antigravity => "antigravity",
+            _ => "claudeCode",
         }
     }
 
@@ -99,11 +118,13 @@ impl Agent {
     /// user-level `bypassPermissions` would otherwise switch the gate off;
     /// Codex's sandbox with network on, or neither gh nor the socket works,
     /// and off the shared daemon so its hooks name its own session
-    /// (`actions::always_flags`).
-    pub fn launch(self) -> &'static str {
-        match self {
-            Agent::Claude => "claude --permission-mode default",
-            Agent::Codex => "codex --no-daemon --sandbox workspace-write --ask-for-approval on-request -c sandbox_workspace_write.network_access=true",
+    /// (`actions::always_flags`). Other AI agents start via `bare_command`
+    /// with `yolo = false`.
+    pub fn launch(self) -> String {
+        match self.0 {
+            AgentType::ClaudeCode => "claude --permission-mode default".into(),
+            AgentType::Codex => "codex --no-daemon --sandbox workspace-write --ask-for-approval on-request -c sandbox_workspace_write.network_access=true".into(),
+            other => crate::actions::bare_command(other, false).unwrap_or_else(|| "claude --permission-mode default".into()),
         }
     }
 }
@@ -151,7 +172,7 @@ pub fn provision(dir: &Path, core_exe: &Path, lang: super::lang::Lang) {
     let _ = std::fs::create_dir_all(dir.join(".claude"));
     let _ = std::fs::create_dir_all(dir.join("bin"));
     let marker = format!("<!-- seahelm-first-mate v{VERSION} {} -->", managed_digest(lang));
-    for name in ["CLAUDE.md", "AGENTS.md"] {
+    for name in ["CLAUDE.md", "AGENTS.md", "GEMINI.md"] {
         let path = dir.join(name);
         if !std::fs::read_to_string(&path).is_ok_and(|t| t.contains(&marker)) {
             let _ = std::fs::write(&path, format!("{marker}\n{INSTRUCTIONS}{}", user_section(name, lang)));
@@ -244,11 +265,34 @@ mod tests {
     fn stamps_name_the_agent() {
         let d = tempfile::tempdir().unwrap();
         use super::super::lang::Lang;
-        mark_session_current(d.path(), Agent::Claude, Lang::En);
-        assert!(session_is_current(d.path(), Agent::Claude, Lang::En));
-        assert!(!session_is_current(d.path(), Agent::Codex, Lang::En));
+        mark_session_current(d.path(), Agent::CLAUDE, Lang::En);
+        assert!(session_is_current(d.path(), Agent::CLAUDE, Lang::En));
+        assert!(!session_is_current(d.path(), Agent::CODEX, Lang::En));
+        assert!(!session_is_current(d.path(), Agent(AgentType::Antigravity), Lang::En));
         // A language change replaces the session too.
-        assert!(!session_is_current(d.path(), Agent::Claude, Lang::Zh));
+        assert!(!session_is_current(d.path(), Agent::CLAUDE, Lang::Zh));
+    }
+
+    #[test]
+    fn every_launchable_ai_agent_parses_and_launches_without_yolo() {
+        for &t in AgentType::ai_agents() {
+            let agent = Agent(t);
+            assert_eq!(Agent::parse(agent.raw()), Some(agent), "{t:?}");
+            assert_eq!(Agent::from_config(agent.raw()), agent, "{t:?}");
+            let cmd = agent.launch();
+            assert!(!cmd.is_empty(), "{t:?}");
+            assert!(!cmd.contains("dangerously"), "{t:?}: {cmd}");
+            assert!(!cmd.contains("--yolo"), "{t:?}: {cmd}");
+            assert!(!cmd.contains("--always-approve"), "{t:?}: {cmd}");
+        }
+        assert_eq!(Agent(AgentType::ClaudeCode).launch(), "claude --permission-mode default");
+        assert!(Agent(AgentType::Codex).launch().starts_with("codex --no-daemon --sandbox workspace-write"));
+        assert_eq!(Agent(AgentType::Antigravity).launch(), "agy");
+        assert_eq!(Agent(AgentType::Gemini).launch(), "gemini");
+        assert_eq!(Agent(AgentType::Cursor).launch(), "agent");
+        assert_eq!(Agent::parse("npm"), None);
+        assert_eq!(Agent::parse("nonsense"), None);
+        assert_eq!(Agent::from_config("nonsense"), Agent::CLAUDE);
     }
 
     #[test]

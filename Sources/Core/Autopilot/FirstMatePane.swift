@@ -30,18 +30,43 @@ enum FirstMatePane {
         try? sessionStamp(agent: agent).write(toFile: dir + "/.session-version", atomically: true, encoding: .utf8)
     }
 
-    /// The agents First Mate can be. Each needs a way to be held to read-mostly
-    /// work that does not depend on it behaving: Claude Code's permission rules,
-    /// Codex's sandbox. Agents without one are not offered.
-    static let agents: [AgentType] = [.claudeCode, .codex]
+    /// All AI agents First Mate can run as. Claude Code uses permission rules,
+    /// Codex uses its workspace-write sandbox, and other AI agents launch
+    /// without skip-permission/YOLO flags while seahelm still gates its CLI.
+    static let agents: [AgentType] = AgentType.allCases.filter { isSupportedAgent($0) }
+
+    static func isSupportedAgent(_ agent: AgentType) -> Bool {
+        agent.isAIAgent && agent.launchCommand != nil
+    }
+
+    /// Choices shown in Settings ▸ First Mate: every supported agent installed on
+    /// this machine, plus the currently configured agent marked uninstalled if it
+    /// is not on PATH so opening Settings never silently mutates config.json.
+    static func selectableAgents(
+        installed: [AgentType],
+        configured: AgentType
+    ) -> [(agent: AgentType, installed: Bool)] {
+        var seen: Set<AgentType> = []
+        var choices: [(agent: AgentType, installed: Bool)] = []
+        for agent in installed where isSupportedAgent(agent) && seen.insert(agent).inserted {
+            choices.append((agent, true))
+        }
+        let selected = isSupportedAgent(configured) ? configured : .claudeCode
+        if !seen.contains(selected) {
+            choices.append((selected, false))
+        }
+        return choices
+    }
 
     /// What keeps it in bounds, for Settings to say.
     static func guardDescription(_ agent: AgentType) -> String {
         switch agent {
+        case .claudeCode:
+            return "Claude Code runs with a permission allowlist: reads, read-only gh/git and seahelm run unasked; git push, gh pr merge, git worktree remove and rm are refused; anything else asks you."
         case .codex:
             return "Codex runs in its workspace-write sandbox: it can write only its own folder and asks before anything else. Network is on so gh and seahelm work — which also means gh commands that only touch GitHub (gh pr merge) are held back by its instructions, not by the sandbox."
         default:
-            return "Claude Code runs with a permission allowlist: reads, read-only gh/git and seahelm run unasked; git push, gh pr merge, git worktree remove and rm are refused; anything else asks you."
+            return "\(agent.displayName) runs without skip-permission flags. Seahelm still gates every seahelm CLI action by your autonomy rules, while shell commands rely on \(agent.displayName)'s own prompts and instructions."
         }
     }
 
@@ -58,8 +83,8 @@ enum FirstMatePane {
         let fm = FileManager.default
         try? fm.createDirectory(atPath: dir + "/.claude", withIntermediateDirectories: true)
         let marker = "<!-- seahelm-first-mate v\(version) -->"
-        // Both names: Claude Code reads CLAUDE.md, Codex reads AGENTS.md.
-        for name in ["CLAUDE.md", "AGENTS.md"] {
+        // Instruction filenames read by Claude Code, Codex/OpenCode/Antigravity/…, and Gemini CLI.
+        for name in ["CLAUDE.md", "AGENTS.md", "GEMINI.md"] {
             let path = dir + "/" + name
             if (try? String(contentsOfFile: path, encoding: .utf8))?.contains(marker) != true {
                 try? (marker + "\n" + instructions).write(toFile: path, atomically: true, encoding: .utf8)
@@ -91,7 +116,11 @@ enum FirstMatePane {
         "codex --no-daemon --sandbox workspace-write --ask-for-approval on-request -c sandbox_workspace_write.network_access=true"
 
     static func launchCommand(for agent: AgentType) -> String {
-        agent == .codex ? codexLaunchCommand : launchCommand
+        switch agent {
+        case .claudeCode: return launchCommand
+        case .codex:      return codexLaunchCommand
+        default:          return agent.launchLine ?? launchCommand
+        }
     }
 
     /// Claude Code's own permission gate for this directory. seahelm enforces the

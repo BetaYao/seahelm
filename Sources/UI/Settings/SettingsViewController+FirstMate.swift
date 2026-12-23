@@ -25,16 +25,11 @@ extension SettingsViewController {
             autonomyRows.append(SettingsRow.make(FirstMateRulesView.actionTitle(action),
                                                  subtitle: Self.autonomyHint(action), control: popup))
         }
-        fm.agent.removeAllItems()
-        for agent in FirstMatePane.agents {
-            fm.agent.addItem(withTitle: agent.displayName)
-            fm.agent.lastItem?.representedObject = agent.rawValue
-        }
-        let chosen = AgentType(rawValue: config.autopilotAgent) ?? .claudeCode
-        fm.agent.selectItem(at: FirstMatePane.agents.firstIndex(of: chosen) ?? 0)
+        let chosen = configuredFirstMateAgent
+        populateFirstMateAgents([(chosen, true)], selecting: chosen)
+        fm.agent.setAccessibilityIdentifier("settings.firstMate.agent")
         fm.agent.target = self
         fm.agent.action = #selector(firstMateAgentChanged)
-        fm.agentGuard.stringValue = FirstMatePane.guardDescription(chosen)
         fm.agentGuard.font = NSFont.systemFont(ofSize: 11)
         fm.agentGuard.textColor = SettingsPalette.secondary
         let open = SettingsControls.button("Open First Mate", target: self, action: #selector(openFirstMateClicked))
@@ -101,6 +96,68 @@ extension SettingsViewController {
         case .startAgent: return "Open a new worktree with an agent on a task."
         case .deleteWorktree: return "Remove a worktree that is done with (its usual safety checks apply)."
         }
+    }
+
+    private var configuredFirstMateAgent: AgentType {
+        if let configured = AgentType(rawValue: config.autopilotAgent),
+           FirstMatePane.isSupportedAgent(configured) {
+            return configured
+        }
+        return .claudeCode
+    }
+
+    func reloadFirstMateFromConfig() {
+        fm.enabled.state = config.autopilotEnabled ? .on : .off
+        fm.paused.state = config.autopilotPaused ? .on : .off
+        let chosen = configuredFirstMateAgent
+        if let index = fm.agent.itemArray.firstIndex(where: { ($0.representedObject as? String) == chosen.rawValue }) {
+            fm.agent.selectItem(at: index)
+            fm.agentGuard.stringValue = FirstMatePane.guardDescription(chosen)
+        } else {
+            populateFirstMateAgents([(chosen, true)], selecting: chosen)
+        }
+        reloadFirstMateAgents()
+    }
+
+    /// Scan PATH off the main thread and refresh the Agent popup with every
+    /// locally installed AI agent (plus the configured agent if not installed).
+    func reloadFirstMateAgents() {
+        fm.agentScanGeneration += 1
+        let generation = fm.agentScanGeneration
+        let scanner = fm.scanInstalledAgents
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let installed = scanner()
+            DispatchQueue.main.async {
+                guard let self, generation == self.fm.agentScanGeneration else { return }
+                self.applyFirstMateAgents(installed: installed)
+            }
+        }
+    }
+
+    /// Populate the Agent popup from a scanned installed-agent list.
+    func applyFirstMateAgents(installed: [AgentType]) {
+        let selected = configuredFirstMateAgent
+        let choices = FirstMatePane.selectableAgents(installed: installed, configured: selected)
+        populateFirstMateAgents(choices, selecting: selected)
+    }
+
+    private func populateFirstMateAgents(
+        _ choices: [(agent: AgentType, installed: Bool)],
+        selecting chosen: AgentType
+    ) {
+        fm.agent.removeAllItems()
+        for entry in choices {
+            let title = entry.installed ? entry.agent.displayName : "\(entry.agent.displayName) (not installed)"
+            fm.agent.addItem(withTitle: title)
+            fm.agent.lastItem?.representedObject = entry.agent.rawValue
+        }
+        let index = choices.firstIndex(where: { $0.agent == chosen }) ?? 0
+        if index < fm.agent.numberOfItems {
+            fm.agent.selectItem(at: index)
+        }
+        let active = (fm.agent.selectedItem?.representedObject as? String)
+            .flatMap(AgentType.init(rawValue:)) ?? chosen
+        fm.agentGuard.stringValue = FirstMatePane.guardDescription(active)
     }
 
     func applyFirstMateGlobal() {
@@ -243,4 +300,9 @@ final class FirstMateSettingsControls {
     var save: NSButton?
     var loaded = AutomationConfig(rules: [])
     var dirty = false
+    var agentScanGeneration = 0
+    /// Overridable in tests so Settings never spawns a login shell during unit tests.
+    var scanInstalledAgents: () -> [AgentType] = {
+        AgentDetector.scan().filter(\.detected).map(\.type)
+    }
 }

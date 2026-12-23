@@ -4223,23 +4223,70 @@ window.addEventListener('message', (ev) => {
 
 // ── Turning First Mate on ───────────────────────────────────────────────
 // With First Mate off, its button opens this sheet instead of a toast that
-// sent you to the Mac: pick its agent and turn it on (`autopilot.configure`,
-// which writes config.json for the core). The core starts it on its own; the
-// sheet waits for `autopilot.state` to say so, then opens its conversation.
-const FM_AGENTS = [
+// sent you to the Mac: pick one of the agents installed on that machine
+// (`worktree.options`) and turn it on (`autopilot.configure`, which writes
+// config.json for the core). The core starts it on its own; the sheet waits
+// for `autopilot.state` to say so, then opens its conversation.
+const FM_FALLBACK_AGENTS = [
   { id: 'claudeCode', label: 'Claude Code' },
   { id: 'codex', label: 'Codex' },
 ];
-const fm = { agent: 'claudeCode', busy: false, waitTimer: null };
+const fm = { agent: 'claudeCode', agents: null, loading: false, userPicked: false, busy: false, waitTimer: null };
+
+function fmMergeAgents(installed, configured){
+  const list = Array.isArray(installed)
+    ? installed.filter(a => a && a.id).map(a => ({ id: a.id, label: a.label || a.id }))
+    : [];
+  if (list.length) return list;
+  const fallback = FM_FALLBACK_AGENTS.slice();
+  if (configured && !fallback.some(a => a.id === configured)) {
+    fallback.push({ id: configured, label: configured });
+  }
+  return fallback;
+}
+
+function fmLoadAgents(configured){
+  if (!isLinked()) {
+    if (!fm.agents) {
+      fm.agents = fmMergeAgents([], configured);
+      if (!fm.userPicked) fm.agent = configured || fm.agents[0].id;
+    }
+    fmRender();
+    return;
+  }
+  if (fm.loading) return;
+  fm.loading = true;
+  fmRender();
+  sendCommand('worktree.options', {}, (r) => {
+    fm.loading = false;
+    const raw = r && r.ok !== false && r.result && r.result.agents;
+    fm.agents = fmMergeAgents(raw, configured);
+    if (!fm.userPicked) {
+      fm.agent = fm.agents.some(a => a.id === configured) ? configured : fm.agents[0].id;
+    } else if (!fm.agents.some(a => a.id === fm.agent)) {
+      fm.agent = fm.agents[0].id;
+    }
+    fmRender();
+  });
+}
 
 function fmShowSheet(){
   if (SHARE_PANE) return;
   const st = S.firstMate || {};
-  const configured = (st.configured && st.configured.agent) || st.agent;
-  fm.agent = FM_AGENTS.some(a => a.id === configured) ? configured : 'claudeCode';
+  const configured = (st.configured && st.configured.agent) || st.agent || 'claudeCode';
+  fm.userPicked = false;
+  if (!fm.agents && nw.options && Array.isArray(nw.options.agents) && nw.options.agents.length) {
+    fm.agents = fmMergeAgents(nw.options.agents, configured);
+  }
+  if (fm.agents) {
+    fm.agent = fm.agents.some(a => a.id === configured) ? configured : fm.agents[0].id;
+  } else {
+    fm.agent = configured;
+  }
   fmError('');
   fmRender();
   $('fmSheet').hidden = false;
+  fmLoadAgents(configured);
   setTimeout(() => $('fmGo').focus({ preventScroll: true }), 30);
 }
 
@@ -4258,12 +4305,18 @@ function fmError(text){
 }
 
 function fmRender(){
-  $('fmAgents').innerHTML = FM_AGENTS.map(a =>
-    `<button type="button" role="radio" aria-checked="${a.id === fm.agent}" class="${a.id === fm.agent ? 'on' : ''}" data-fm-agent="${esc(a.id)}"${fm.busy ? ' disabled' : ''}>${esc(a.label)}</button>`).join('');
+  const agents = fm.agents;
+  if (!agents) {
+    $('fmAgents').innerHTML = `<span class="muted">${fm.loading ? 'Loading…' : '—'}</span>`;
+  } else {
+    $('fmAgents').innerHTML = agents.map(a =>
+      `<button type="button" role="radio" aria-checked="${a.id === fm.agent}" class="${a.id === fm.agent ? 'on' : ''}" data-fm-agent="${esc(a.id)}"${fm.busy ? ' disabled' : ''}>${esc(a.label)}</button>`).join('');
+  }
   const label = fm.busy ? 'Starting…' : 'Turn on';
+  const ready = !fm.busy && isLinked() && Array.isArray(agents) && agents.length > 0;
   for (const id of ['fmGo', 'fmGoTop']) {
     const b = $(id);
-    b.disabled = fm.busy || !isLinked();
+    b.disabled = !ready;
     b.textContent = label;
   }
 }
@@ -4312,6 +4365,7 @@ function fmActivationProgress(state){
   form.addEventListener('click', (ev) => {
     const b = ev.target.closest('button[data-fm-agent]');
     if (!b || fm.busy) return;
+    fm.userPicked = true;
     fm.agent = b.dataset.fmAgent;
     fmRender();
   });

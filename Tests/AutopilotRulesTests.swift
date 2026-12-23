@@ -117,7 +117,7 @@ final class FirstMatePaneTests: XCTestCase {
 }
 
 final class FirstMateAgentTests: XCTestCase {
-    /// Neither agent may start without its bounds.
+    /// No agent may start with skip-permission/YOLO flags.
     func testEachAgentStartsHeld() {
         XCTAssertEqual(FirstMatePane.launchCommand(for: .claudeCode), "claude --permission-mode default")
         let codex = FirstMatePane.launchCommand(for: .codex)
@@ -125,8 +125,15 @@ final class FirstMateAgentTests: XCTestCase {
         XCTAssertTrue(codex.contains("--ask-for-approval on-request"), codex)
         XCTAssertTrue(codex.contains("network_access=true"), "gh and the seahelm socket need it")
         XCTAssertTrue(codex.hasPrefix("codex --no-daemon "), "its hooks must name its own session")
+        XCTAssertEqual(FirstMatePane.launchCommand(for: .antigravity), "agy")
+        XCTAssertEqual(FirstMatePane.launchCommand(for: .gemini), "gemini")
+        XCTAssertEqual(FirstMatePane.launchCommand(for: .cursor), "agent")
         for agent in FirstMatePane.agents {
-            XCTAssertFalse(FirstMatePane.launchCommand(for: agent).contains("dangerously"), "\(agent)")
+            let cmd = FirstMatePane.launchCommand(for: agent)
+            XCTAssertFalse(cmd.isEmpty, "\(agent)")
+            XCTAssertFalse(cmd.contains("dangerously"), "\(agent): \(cmd)")
+            XCTAssertFalse(cmd.contains("--yolo"), "\(agent): \(cmd)")
+            XCTAssertFalse(cmd.contains("--always-approve"), "\(agent): \(cmd)")
         }
     }
 
@@ -137,14 +144,43 @@ final class FirstMateAgentTests: XCTestCase {
         FirstMatePane.markSessionCurrent(agent: .claudeCode, at: dir)
         XCTAssertTrue(FirstMatePane.sessionIsCurrent(agent: .claudeCode, at: dir))
         XCTAssertFalse(FirstMatePane.sessionIsCurrent(agent: .codex, at: dir))
+        XCTAssertFalse(FirstMatePane.sessionIsCurrent(agent: .antigravity, at: dir))
     }
 
-    func testBothAgentsFindTheInstructions() throws {
+    func testAgentsFindTheInstructions() throws {
         let dir = NSTemporaryDirectory() + "fmi-\(UUID().uuidString)"
         defer { try? FileManager.default.removeItem(atPath: dir) }
         FirstMatePane.provision(at: dir)
-        for name in ["CLAUDE.md", "AGENTS.md"] {
+        for name in ["CLAUDE.md", "AGENTS.md", "GEMINI.md"] {
             XCTAssertTrue(try String(contentsOfFile: dir + "/" + name, encoding: .utf8).contains("You are First Mate"), name)
         }
+    }
+
+    func testSelectableAgentsIncludesInstalledAndKeepsUninstalledConfiguredChoice() {
+        let installedOnly = FirstMatePane.selectableAgents(
+            installed: [.claudeCode, .openCode, .antigravity, .npm],
+            configured: .antigravity
+        )
+        XCTAssertEqual(installedOnly.map(\.agent), [.claudeCode, .openCode, .antigravity])
+        XCTAssertEqual(installedOnly.map(\.installed), [true, true, true])
+
+        let withMissingConfigured = FirstMatePane.selectableAgents(
+            installed: [.codex, .gemini],
+            configured: .claudeCode
+        )
+        XCTAssertEqual(withMissingConfigured.map(\.agent), [.codex, .gemini, .claudeCode])
+        XCTAssertEqual(withMissingConfigured.map(\.installed), [true, true, false])
+
+        let noneInstalled = FirstMatePane.selectableAgents(installed: [], configured: .cursor)
+        XCTAssertEqual(noneInstalled.map(\.agent), [.cursor])
+        XCTAssertEqual(noneInstalled.map(\.installed), [false])
+    }
+
+    func testGuardDescriptionMatchesSelectedAgent() {
+        XCTAssertTrue(FirstMatePane.guardDescription(.claudeCode).contains("Claude Code"))
+        XCTAssertTrue(FirstMatePane.guardDescription(.codex).contains("Codex"))
+        let agyGuard = FirstMatePane.guardDescription(.antigravity)
+        XCTAssertTrue(agyGuard.contains("Antigravity"))
+        XCTAssertFalse(agyGuard.contains("Claude Code"))
     }
 }
