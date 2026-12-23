@@ -511,7 +511,7 @@ impl Workspace {
 fn open_in_editor(path: &str) -> bool {
     for editor in ["cursor", "code", "zed", "subl"] {
         let spawned = if cfg!(windows) {
-            std::process::Command::new("cmd").args(["/C", editor, path]).spawn()
+            crate::platform::command("cmd").args(["/C", editor, path]).spawn()
         } else {
             std::process::Command::new(editor).arg(path).spawn()
         };

@@ -349,7 +349,7 @@ fn gh(args: &[&str]) -> Result<Value, String> {
         io::Read,
         time::{Duration, Instant},
     };
-    let mut child = Command::new("gh")
+    let mut child = seahelmd::platform::background_command("gh")
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -400,7 +400,7 @@ fn gh(args: &[&str]) -> Result<Value, String> {
     serde_json::from_slice(&bytes).map_err(|_| "invalid GitHub response".into())
 }
 fn curl(config: &str) -> Result<Value, String> {
-    let mut child = Command::new("curl")
+    let mut child = seahelmd::platform::background_command("curl")
         .args([
             "-sS",
             "--max-time",

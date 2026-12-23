@@ -719,12 +719,12 @@ fn env_path(name: &str) -> Option<std::path::PathBuf> {
 /// — `pane list`, `pane run`, … — to the live core, so say so, once.
 fn core_socket_warning(app: Option<&std::ffi::OsStr>, core: Option<&std::ffi::OsStr>, home: &std::path::Path) -> Option<String> {
     let app = app.filter(|p| !p.is_empty())?;
-    if core.is_some_and(|p| !p.is_empty()) || std::path::Path::new(app) == home.join(".config/seahelm/seahelm.sock") {
+    if core.is_some_and(|p| !p.is_empty()) || std::path::Path::new(app) == home.join(".config").join("seahelm").join("seahelm.sock") {
         return None;
     }
     Some(format!(
         "seahelm: SEAHELM_SOCKET_PATH is set but SEAHELM_CORE_SOCKET is not: pane, wait and event verbs go to the default seahelm-core ({}); set SEAHELM_CORE_SOCKET to reach another one",
-        home.join(".config/seahelm/core.sock").display()
+        home.join(".config").join("seahelm").join("core.sock").display()
     ))
 }
 
@@ -739,7 +739,7 @@ fn socket_path(side: Side) -> std::path::PathBuf {
         });
     }
     match side {
-        Side::App => env_path("SEAHELM_SOCKET_PATH").unwrap_or_else(|| home().join(".config/seahelm/seahelm.sock")),
+        Side::App => env_path("SEAHELM_SOCKET_PATH").unwrap_or_else(|| home().join(".config").join("seahelm").join("seahelm.sock")),
         Side::Core => env_path("SEAHELM_CORE_SOCKET").unwrap_or_else(|| service_socket("core")),
         Side::Gateway => env_path("SEAHELM_GATEWAY_SOCKET").unwrap_or_else(|| service_socket("gateway")),
     }
@@ -752,7 +752,7 @@ fn service_socket(name: &str) -> std::path::PathBuf {
         let user = std::env::var("USERNAME").ok().filter(|u| !u.is_empty()).unwrap_or_else(|| "default".into());
         format!(r"\\.\pipe\seahelm-{name}-{user}").into()
     } else {
-        home().join(format!(".config/seahelm/{name}.sock"))
+        home().join(".config").join("seahelm").join(format!("{name}.sock"))
     }
 }
 

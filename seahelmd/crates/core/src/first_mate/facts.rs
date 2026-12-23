@@ -216,7 +216,7 @@ fn days(secs: f64) -> u32 {
 }
 
 pub fn git(dir: &Path, args: &[&str]) -> Option<String> {
-    let out = Command::new("git").arg("-C").arg(dir).args(args).stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?;
+    let out = seahelmd::platform::background_command("git").arg("-C").arg(dir).args(args).stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?;
     out.status.success().then(|| String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
@@ -254,7 +254,7 @@ fn has_commit(worktree: &Path, oid: &str) -> bool {
 /// Objects only: no ref and no FETCH_HEAD is written.
 fn fetch_pull_head(worktree: &Path, number: u64) -> bool {
     let refspec = format!("refs/pull/{number}/head");
-    let child = Command::new("git")
+    let child = seahelmd::platform::background_command("git")
         .arg("-C")
         .arg(worktree)
         .args(["fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "origin", &refspec])
@@ -283,7 +283,7 @@ fn fetch_pull_head(worktree: &Path, number: u64) -> bool {
 /// A conflict is a change.
 fn identical_to(worktree: &Path, base: &str) -> Option<bool> {
     let base_tree = git(worktree, &["rev-parse", &format!("{base}^{{tree}}")])?;
-    let out = Command::new("git")
+    let out = seahelmd::platform::background_command("git")
         .arg("-C")
         .arg(worktree)
         .args(["merge-tree", "--write-tree", "--no-messages", "HEAD", base])

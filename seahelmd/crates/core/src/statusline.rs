@@ -71,7 +71,7 @@ pub fn cache_payload(input: &[u8], cache: &Path) -> bool {
 /// with the payload on stdin, its stdout and stderr ours.
 fn run_original(command: &str, input: &[u8]) -> i32 {
     let mut cmd = if cfg!(windows) {
-        let mut c = Command::new("cmd");
+        let mut c = seahelmd::platform::background_command("cmd");
         c.arg("/C").arg(command);
         c
     } else {

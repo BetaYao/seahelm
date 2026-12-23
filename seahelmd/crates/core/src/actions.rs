@@ -423,7 +423,7 @@ fn worktree_create_with_hint(core: &Core, p: &Value, allow_hint: bool) -> RpcRes
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| RpcError::internal(e.to_string()))?;
     }
-    let out = std::process::Command::new("git")
+    let out = seahelmd::platform::background_command("git")
         .arg("-C")
         .arg(&repo)
         .args(["worktree", "add", "-b", &branch])
@@ -519,7 +519,7 @@ fn start_session(session: &str, dir: &Path, setup: Option<&Path>, repo: &Path, l
         line += &format!("{} && ", shell_quote(&script.to_string_lossy()));
     }
     line += launch;
-    let mut cmd = std::process::Command::new(seahelmd_bin());
+    let mut cmd = seahelmd::platform::background_command(seahelmd_bin());
     cmd.current_dir(dir)
         .env("SEAHELM_WORKTREE", dir)
         .env("SEAHELM_REPO_ROOT", repo)
@@ -591,7 +591,7 @@ pub fn worktree_delete(core: &Core, p: &Value) -> RpcResult {
         core.unregister_pane(session);
     }
     let remove = |force: bool| {
-        let mut cmd = std::process::Command::new("git");
+        let mut cmd = seahelmd::platform::background_command("git");
         cmd.arg("-C").arg(&main).args(["worktree", "remove"]);
         if force {
             cmd.arg("--force");
@@ -836,7 +836,7 @@ pub fn pane_start_session(core: &Core, p: &Value) -> RpcResult {
 
 /// The user's login shell, or `<agent>; exec <shell> -l`, held for a client.
 fn start_plain_session(session: &str, dir: &Path, launch: Option<&str>) -> Result<(), String> {
-    let mut cmd = std::process::Command::new(seahelmd_bin());
+    let mut cmd = seahelmd::platform::background_command(seahelmd_bin());
     // The pane context an app pane's session gets (`Station.seahelmdAttachCommand`).
     cmd.current_dir(dir).env("SEAHELM_ENV", "1").env("SEAHELM_PANE_ID", session).args(["new", "--hold", "15", session, "--"]);
     #[cfg(unix)]

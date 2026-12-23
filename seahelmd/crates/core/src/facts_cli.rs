@@ -7,7 +7,7 @@
 //! `unpushed_checked_pr_head` says whether the head could be used.
 
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::time::Duration;
 
 use anyhow::{bail, Result};
@@ -90,7 +90,7 @@ fn from_gh(path: &Path, branch: &str) -> Option<Option<PrStatus>> {
     let remote = git(path, &["remote", "get-url", "origin"])?;
     let repo = pr::github_repo(&remote)?;
     let owner = repo.split('/').next()?.to_string();
-    let out = Command::new("gh")
+    let out = seahelmd::platform::background_command("gh")
         .current_dir(path)
         .args(["pr", "list", "--repo", &repo, "--head", branch, "--state", "all", "--limit", "10"])
         .args(["--json", "number,url,state,isDraft,headRefOid,mergedAt,headRepositoryOwner,updatedAt"])

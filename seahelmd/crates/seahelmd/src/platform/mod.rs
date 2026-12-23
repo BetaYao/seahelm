@@ -24,6 +24,26 @@ mod windows;
 #[cfg(windows)]
 pub use windows::*;
 
+/// Prevent Windows from allocating a visible console window (`conhost.exe` /
+/// Windows Terminal) when a console-less parent (`seahelm-core`, GPUI) spawns
+/// a short-lived helper process (`git`, `gh`, `curl`, `cmd`, `seahelmd`).
+pub fn no_window(cmd: &mut std::process::Command) -> &mut std::process::Command {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    cmd
+}
+
+/// Build a `Command` that will not flash a console window on Windows.
+pub fn background_command(program: impl AsRef<std::ffi::OsStr>) -> std::process::Command {
+    let mut cmd = std::process::Command::new(program);
+    no_window(&mut cmd);
+    cmd
+}
+
 /// A session name a daemon can listen under on every platform: no path
 /// separators, nothing hidden, not empty.
 pub fn check_name(name: &str) -> anyhow::Result<()> {
