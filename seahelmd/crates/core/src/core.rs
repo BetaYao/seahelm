@@ -55,6 +55,10 @@ pub struct Core {
     /// Where each transcript was read to; its own lock, so reading one never
     /// holds `state`.
     transcripts: Mutex<seahelm_core_messages::Tail>,
+    /// Checkpoint of those offsets, so a core restart does not treat every
+    /// transcript as unread. Grok lines carry no timestamp, and a first read
+    /// would put the recent window back on the timeline.
+    transcripts_path: PathBuf,
     /// The transcript each pane's hooks last named, to read again after a
     /// slash command typed into it: a command the agent runs itself fires no
     /// hook, so nothing else would read its output before the next turn.
@@ -238,7 +242,7 @@ impl Core {
         let dir = rpc::config_dir();
         let messages = seahelm_core_messages::Hub::new(Some(seahelm_core_messages::hub::Store::open(&message_dir(), 2000)), 80);
         let handles = seahelm_core_command::Handles::open(&handles_path(), Some(&dir.join("pane-handles.json")));
-        Ok(Self::assemble(manifests, &dir, messages, handles, first_mate::pane::dir().join("audit.jsonl")))
+        Ok(Self::assemble(manifests, &dir, messages, handles, first_mate::pane::dir().join("audit.jsonl"), transcript_tails_path(&dir)))
     }
 
     /// A core whose files all live under `dir`, for tests: nothing under
@@ -247,7 +251,7 @@ impl Core {
     pub fn for_test(dir: &std::path::Path) -> Arc<Self> {
         let messages = seahelm_core_messages::Hub::new(None, 80);
         let handles = seahelm_core_command::Handles::open(&dir.join("handles.json"), None);
-        Self::assemble(ManifestStore::bundled(), dir, messages, handles, dir.join("audit.jsonl"))
+        Self::assemble(ManifestStore::bundled(), dir, messages, handles, dir.join("audit.jsonl"), dir.join("core-transcript-tails.json"))
     }
 
     fn assemble(
@@ -256,6 +260,7 @@ impl Core {
         messages: seahelm_core_messages::Hub,
         handles: seahelm_core_command::Handles,
         audit_path: PathBuf,
+        transcripts_path: PathBuf,
     ) -> Arc<Self> {
         let handles = Arc::new(Mutex::new(handles));
         let mut pending_card_rows = HashMap::new();
@@ -339,7 +344,12 @@ impl Core {
             prs: PrStore::new(Box::new(pr::Live)),
             first_mate: std::sync::OnceLock::new(),
             observer: std::sync::OnceLock::new(),
-            transcripts: Mutex::new(seahelm_core_messages::Tail::default()),
+            transcripts: Mutex::new({
+                let mut tail = seahelm_core_messages::Tail::default();
+                tail.restore(&transcripts_path);
+                tail
+            }),
+            transcripts_path,
             transcript_paths: Mutex::new(HashMap::new()),
 
             handles,
@@ -564,9 +574,8 @@ impl Core {
                     let entries = match request.source {
                         TranscriptSource::File(path) => {
                             self.transcript_paths.lock().unwrap_or_else(|e| e.into_inner()).insert(request.pane.clone(), path.clone());
-                            let mut tail = self.transcripts.lock().unwrap_or_else(|e| e.into_inner());
-                            let entries = tail.new_prose(&path, request.since);
-                            transcript_model = tail.model(&path).cloned();
+                            let (entries, model) = self.read_transcript_prose(&request.pane, &path, request.since);
+                            transcript_model = model;
                             entries
                         }
                         TranscriptSource::Cursor { .. } => unreachable!(),
@@ -1397,10 +1406,36 @@ impl Core {
         });
     }
 
+    /// Prose `path` gained since its last read. A first read after a restart
+    /// with no checkpoint still sees Grok's untimestamped lines; those already
+    /// on the pane's timeline are dropped so the restart does not replay them.
+    fn read_transcript_prose(&self, pane: &str, path: &str, since: Timestamp) -> (Vec<seahelm_core_messages::transcript::Entry>, Option<seahelm_core_messages::transcript::Model>) {
+        let mut tail = self.transcripts.lock().unwrap_or_else(|e| e.into_inner());
+        let first = !tail.knows(path);
+        let mut entries = tail.new_prose(path, since);
+        let model = tail.model(path).cloned();
+        tail.persist(&self.transcripts_path);
+        drop(tail);
+        if first {
+            let mut st = self.lock();
+            let mut said: HashSet<String> = st.messages.snapshot(Some(pane)).into_iter()
+                .filter(|m| matches!(m.kind, seahelm_core_messages::Kind::Assistant | seahelm_core_messages::Kind::Thinking))
+                .filter_map(|m| m.text)
+                .collect();
+            let (older, _) = st.messages.history(pane, u64::MAX, 2000);
+            said.extend(older.into_iter()
+                .filter(|m| matches!(m.kind, seahelm_core_messages::Kind::Assistant | seahelm_core_messages::Kind::Thinking))
+                .filter_map(|m| m.text));
+            drop(st);
+            entries.retain(|e| e.timestamp.is_some() || !said.contains(&e.text));
+        }
+        (entries, model)
+    }
+
     /// Whatever `path` gained since its last read, onto `pane`'s timeline.
     fn read_transcript_into(&self, pane: &str, path: &str) {
         let since = self.lock().messages.last_ts(pane).unwrap_or(now() - 300.0);
-        let entries = self.transcripts.lock().unwrap_or_else(|e| e.into_inner()).new_prose(path, since);
+        let (entries, _) = self.read_transcript_prose(pane, path, since);
         if entries.is_empty() {
             return;
         }
@@ -1852,6 +1887,15 @@ fn message_dir() -> PathBuf {
     match std::env::var_os("SEAHELM_CORE_SOCKET") {
         Some(sock) => PathBuf::from(format!("{}.messages", sock.to_string_lossy())),
         None => rpc::config_dir().join("core-message-stream"),
+    }
+}
+
+/// Transcript read offsets: beside a socket given by the environment, else
+/// under the core's config directory.
+fn transcript_tails_path(dir: &std::path::Path) -> PathBuf {
+    match std::env::var_os("SEAHELM_CORE_SOCKET") {
+        Some(sock) => PathBuf::from(format!("{}.transcripts.json", sock.to_string_lossy())),
+        None => dir.join("core-transcript-tails.json"),
     }
 }
 
@@ -3766,6 +3810,7 @@ mod card_timeline_tests {
             messages,
             handles,
             tmp.path().join("audit.jsonl"),
+            tmp.path().join("core-transcript-tails.json"),
         );
         let mut st = core.lock();
         st.card_history_reconcile_at = Some(30.0);
@@ -4002,5 +4047,52 @@ mod layout_tests {
         call(&core, "layouts.set", json!({"client": "macos", "layouts": {}})).unwrap();
         assert_eq!(call(&core, "layout.get", json!({"worktree_path": "/w/repo"})).unwrap()["root"]["pane_session_key"], "g");
         assert!(call(&core, "layout.get", json!({})).is_err());
+    }
+
+    #[test]
+    fn a_restarted_core_does_not_replay_grok_transcript_prose() {
+        // Grok lines carry no timestamp. After a core restart the Tail is
+        // empty, so the next hook reads the recent window again and the
+        // timeline fills with assistant rows the pane already has.
+        let tmp = tempfile::tempdir().unwrap();
+        let transcript = tmp.path().join("grok.jsonl");
+        let lines = [
+            r#"{"role":"user","message":{"content":[{"type":"text","text":"fix it"}]}}"#,
+            r#"{"role":"assistant","message":{"content":[{"type":"text","text":"先看一下是怎么消失的。"}]}}"#,
+            r#"{"role":"assistant","message":{"content":[{"type":"text","text":"找到了根源。"}]}}"#,
+        ];
+        std::fs::write(&transcript, lines.join("\n") + "\n").unwrap();
+        let hook = json!({
+            "hook_event_name": "PostToolUse",
+            "session_id": "s1",
+            "cwd": "/w/repo",
+            "transcript_path": transcript.to_str().unwrap(),
+            "seahelm_pane_id": "seahelm-repo-a",
+            "seahelm_source": "grok",
+            "tool_name": "Read",
+        });
+        let assistant_texts = |core: &Arc<Core>| {
+            core.messages_of("seahelm-repo-a")
+                .into_iter()
+                .filter(|m| m.kind == seahelm_core_messages::Kind::Assistant)
+                .filter_map(|m| m.text)
+                .collect::<Vec<_>>()
+        };
+
+        let core = Core::for_test(tmp.path());
+        call(&core, "pane.register", json!({"pane": "seahelm-repo-a", "worktree_path": "/w/repo"})).unwrap();
+        let Reply::Value(r) = core.clone().dispatch("hook", hook.clone(), now()) else { panic!() };
+        r.unwrap();
+        assert_eq!(assistant_texts(&core), ["先看一下是怎么消失的。", "找到了根源。"]);
+
+        let restarted = Core::for_test(tmp.path());
+        call(&restarted, "pane.register", json!({"pane": "seahelm-repo-a", "worktree_path": "/w/repo"})).unwrap();
+        let Reply::Value(r) = restarted.clone().dispatch("hook", hook, now()) else { panic!() };
+        r.unwrap();
+        assert!(
+            assistant_texts(&restarted).is_empty(),
+            "a restarted core must not replay Grok prose already read: {:?}",
+            assistant_texts(&restarted)
+        );
     }
 }
