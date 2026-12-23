@@ -321,7 +321,7 @@ pub fn always_flags(agent: AgentType) -> &'static [&'static str] {
     }
 }
 
-fn bare_command(agent: AgentType, yolo: bool) -> Option<String> {
+pub(crate) fn bare_command(agent: AgentType, yolo: bool) -> Option<String> {
     let (bin, flag) = launch_parts(agent)?;
     let mut parts = vec![bin];
     parts.extend(always_flags(agent));
@@ -715,6 +715,15 @@ mod tests {
         assert_eq!(wait_timeout(&json!({"timeout_ms": 1500})), Duration::from_millis(1500));
         assert_eq!(wait_timeout(&json!({"timeout_ms": 9_000_000})), Duration::from_secs(600));
     }
+
+    #[test]
+    fn installed_agents_checks_every_launchable_ai_agent() {
+        let got = installed_agents(|bin| matches!(bin, "claude" | "opencode" | "gemini" | "agent" | "agy"));
+        let ids: Vec<&str> = got.iter().filter_map(|v| v["id"].as_str()).collect();
+        let labels: Vec<&str> = got.iter().filter_map(|v| v["label"].as_str()).collect();
+        assert_eq!(ids, vec!["claudeCode", "openCode", "gemini", "cursor", "antigravity"]);
+        assert_eq!(labels, vec!["Claude Code", "OpenCode", "Gemini", "Cursor", "Antigravity"]);
+    }
 }
 
 /// `worktree.options`: what a remote "new worktree" form offers — the repos
@@ -729,16 +738,23 @@ pub fn worktree_options(core: &Core) -> Value {
         })
         .collect();
     repos.sort_by_key(|r| r["name"].as_str().unwrap_or("").to_lowercase());
-    let agents: Vec<Value> = [
-        ("claudeCode", "claude", "Claude Code"),
-        ("codex", "codex", "Codex"),
-        ("antigravity", "agy", "Antigravity"),
-    ]
-        .into_iter()
-        .filter(|(_, bin, _)| on_path(bin))
-        .map(|(id, _, label)| json!({"id": id, "label": label}))
-        .collect();
+    let agents = installed_agents(on_path);
     json!({"repos": repos, "agents": agents})
+}
+
+fn installed_agents(is_on_path: impl Fn(&str) -> bool) -> Vec<Value> {
+    AgentType::ai_agents()
+        .iter()
+        .copied()
+        .filter_map(|agent| {
+            let bin = agent.launch_bin()?;
+            if !is_on_path(bin) {
+                return None;
+            }
+            let id = crate::first_mate::pane::Agent(agent).raw();
+            Some(json!({"id": id, "label": agent.display_name()}))
+        })
+        .collect()
 }
 
 fn on_path(bin: &str) -> bool {

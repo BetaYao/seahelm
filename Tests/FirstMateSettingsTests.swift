@@ -62,4 +62,46 @@ final class FirstMateSettingsTests: XCTestCase {
         view.load(sample())
         XCTAssertEqual(view.config, sample())
     }
+
+    // MARK: - installed agent picker
+
+    func testFirstMateAgentPopupShowsLocallyInstalledAgents() {
+        var config = Config()
+        config.autopilotAgent = AgentType.antigravity.rawValue
+        let vc = SettingsViewController(config: config)
+        vc.fm.scanInstalledAgents = { [.claudeCode, .gemini, .antigravity] }
+        _ = vc.view
+        vc.selectPage("firstMate")
+
+        vc.applyFirstMateAgents(installed: [.claudeCode, .gemini, .antigravity])
+        XCTAssertEqual(
+            vc.fm.agent.itemArray.compactMap { $0.representedObject as? String },
+            [AgentType.claudeCode.rawValue, AgentType.gemini.rawValue, AgentType.antigravity.rawValue]
+        )
+        XCTAssertEqual(vc.fm.agent.selectedItem?.representedObject as? String, AgentType.antigravity.rawValue)
+        XCTAssertEqual(vc.fm.agent.titleOfSelectedItem, "Antigravity")
+        XCTAssertTrue(vc.fm.agentGuard.stringValue.contains("Antigravity"))
+
+        // Selecting another installed agent writes it into config via applyFirstMateGlobal.
+        vc.fm.agent.selectItem(at: 1)
+        vc.applyFirstMateGlobal()
+        XCTAssertEqual(vc.config.autopilotAgent, AgentType.gemini.rawValue)
+    }
+
+    func testFirstMateAgentPopupKeepsConfiguredAgentWhenNotInstalled() {
+        var config = Config()
+        config.autopilotAgent = AgentType.claudeCode.rawValue
+        let vc = SettingsViewController(config: config)
+        vc.fm.scanInstalledAgents = { [.codex, .cursor] }
+        _ = vc.view
+        vc.selectPage("firstMate")
+
+        vc.applyFirstMateAgents(installed: [.codex, .cursor])
+        XCTAssertEqual(
+            vc.fm.agent.itemArray.compactMap { $0.representedObject as? String },
+            [AgentType.codex.rawValue, AgentType.cursor.rawValue, AgentType.claudeCode.rawValue]
+        )
+        XCTAssertEqual(vc.fm.agent.selectedItem?.representedObject as? String, AgentType.claudeCode.rawValue)
+        XCTAssertEqual(vc.fm.agent.titleOfSelectedItem, "Claude Code (not installed)")
+    }
 }

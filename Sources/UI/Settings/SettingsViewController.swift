@@ -154,6 +154,8 @@ class SettingsViewController: NSViewController {
         }
         // Same reason: the gateway may have died, or bound, since the page was built.
         if id == "pairing" { gateway.pairingPageShown() }
+        // Refresh installed AI agents from PATH on visit (off the main thread).
+        if id == "firstMate" { reloadFirstMateAgents() }
     }
 
     private func buildPage(_ id: String) -> NSView {
@@ -430,6 +432,9 @@ class SettingsViewController: NSViewController {
         }
         if pages["telegram"] != nil || pages["pairing"] != nil {
             gateway.reload()
+        }
+        if pages["firstMate"] != nil {
+            reloadFirstMateFromConfig()
         }
     }
 }
