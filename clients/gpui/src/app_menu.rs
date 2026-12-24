@@ -167,13 +167,13 @@ fn about() {}
 /// Sparkle's own check, with its window. Outside an app bundle (`cargo run`)
 /// there is no Sparkle: the releases page instead.
 #[cfg(target_os = "macos")]
-fn check_for_updates(cx: &mut App) {
+pub fn check_for_updates(cx: &mut App) {
     if !crate::updater::check_for_updates() {
         cx.open_url(&format!("{REPOSITORY}/releases/latest"));
     }
 }
 
 #[cfg(not(target_os = "macos"))]
-fn check_for_updates(cx: &mut App) {
+pub fn check_for_updates(cx: &mut App) {
     cx.open_url(&format!("{REPOSITORY}/releases/latest"));
 }
