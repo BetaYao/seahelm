@@ -106,6 +106,10 @@ impl SettingsPage {
         self.set("agent_yolo", on, "Applies to the next agent seahelm starts.", cx);
     }
 
+    fn check_for_updates(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
+        crate::app_menu::check_for_updates(cx);
+    }
+
     fn install_hooks(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
         if self.busy {
             return;
@@ -167,6 +171,17 @@ impl Render for SettingsPage {
                             div().flex().flex_row().child(
                                 button("settings-hooks", if self.busy { "Installing…" } else { "Install hooks again" }, false, self.busy)
                                     .on_click(cx.listener(Self::install_hooks)),
+                            ),
+                        ),
+                )
+                .child(
+                    card()
+                        .child(div().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).text_color(tokens::ink()).child("Updates"))
+                        .child(muted("Check for a newer Seahelm release (Sparkle on macOS app bundles, or the GitHub releases page otherwise)."))
+                        .child(
+                            div().flex().flex_row().child(
+                                button("settings-updates", "Check for Updates…", false, false)
+                                    .on_click(cx.listener(Self::check_for_updates)),
                             ),
                         ),
                 ),
