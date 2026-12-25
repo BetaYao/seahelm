@@ -236,6 +236,11 @@ pub struct Registry {
     status_entered_at: HashMap<String, Timestamp>,
     /// When the hook last asserted `Running` (a leading edge).
     hook_running_since: HashMap<String, Timestamp>,
+    /// When the most recent running hook arrived (prompt, tool use, session
+    /// start). Kept separate from `hook_running_since` so active tool calls
+    /// hold off stale-hook reclaim without resetting whether the screen has
+    /// already shown this run.
+    hook_activity_at: HashMap<String, Timestamp>,
     /// When the screen last showed the pane running: what tells an idle frame
     /// that ends a run from one taken before the run reached the screen.
     scan_running_at: HashMap<String, Timestamp>,
@@ -329,6 +334,7 @@ impl Registry {
         for timers in [
             &mut self.status_entered_at,
             &mut self.hook_running_since,
+            &mut self.hook_activity_at,
             &mut self.scan_running_at,
             &mut self.hook_idle_since,
             &mut self.hook_waiting_since,
@@ -572,14 +578,16 @@ impl Registry {
                     if let Some(&since) = self.hook_running_since.get(&id) {
                         let showed_run =
                             self.scan_running_at.get(&id).is_some_and(|&at| at >= since);
+                        let last_hook = self.hook_activity_at.get(&id).copied().unwrap_or(since);
                         let grace = if showed_run {
                             self.graces.hook_running
                         } else {
                             self.graces.hook_running_unseen
                         };
-                        if now - since >= grace {
+                        if now - last_hook >= grace {
                             next.hook_status = AgentStatus::Unknown;
                             self.hook_running_since.remove(&id);
+                            self.hook_activity_at.remove(&id);
                         }
                     }
                 }
@@ -646,6 +654,7 @@ impl Registry {
                     AgentStatus::Error
                 };
                 self.hook_running_since.remove(&id);
+                self.hook_activity_at.remove(&id);
                 self.turn_started_at.remove(&id);
                 self.hook_waiting_since.remove(&id);
                 // Overwritten by every Stop: each is the agent saying anew
@@ -749,6 +758,7 @@ impl Registry {
         self.hook_running_since
             .entry(next.id.clone())
             .or_insert(now);
+        self.hook_activity_at.insert(next.id.clone(), now);
         self.hook_waiting_since.remove(&next.id);
     }
 
@@ -756,6 +766,7 @@ impl Registry {
     fn hook_waiting(&mut self, next: &mut PaneInfo, now: Timestamp) {
         next.hook_status = AgentStatus::Waiting;
         self.hook_running_since.remove(&next.id);
+        self.hook_activity_at.remove(&next.id);
         self.hook_waiting_since
             .entry(next.id.clone())
             .or_insert(now);
@@ -1144,8 +1155,21 @@ impl Registry {
     }
 }
 
-/// Whether `dir` is `path` or one of its ancestors, on a `/` boundary.
+/// Whether `dir` is `path` or one of its ancestors, on a path boundary.
+/// On Windows, `/` and `\` are treated identically so backslash hook cwds
+/// match git's forward-slash worktree paths.
 fn path_contains(dir: &str, path: &str) -> bool {
+    if cfg!(windows) {
+        let d = dir.replace('\\', "/");
+        let p = path.replace('\\', "/");
+        let d = d.trim_end_matches('/');
+        let p = p.trim_end_matches('/');
+        return p.eq_ignore_ascii_case(d)
+            || (p.len() > d.len()
+                && p.is_char_boundary(d.len())
+                && p[..d.len()].eq_ignore_ascii_case(d)
+                && p[d.len()..].starts_with('/'));
+    }
     path == dir || (path.starts_with(dir) && path[dir.len()..].starts_with('/'))
 }
 

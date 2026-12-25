@@ -97,6 +97,24 @@ fn run_the_screen_never_showed_is_reclaimed_after_the_longer_window() {
     assert_eq!(status(&r, "t1"), Idle);
 }
 
+/// Active tool-use hooks keep the run alive even if the screen reads idle,
+/// so a long tool sequence (read_file, etc.) does not spuriously flip
+/// Running -> Idle mid-turn and fire false completion notifications.
+#[test]
+fn ongoing_tool_use_hooks_defer_unseen_reclaim() {
+    let mut r = setup();
+    hook(&mut r, "t1", prompt("investigate"), T0);
+    hook(&mut r, "t1", tool("read_file", "a.rs", false, T0 + 10.0), T0 + 10.0);
+    scan(&mut r, "t1", Idle, AgentType::Antigravity, T0 + 16.0);
+    assert_eq!(status(&r, "t1"), Running, "tool use 6 s ago keeps the turn running");
+    hook(&mut r, "t1", tool("read_file", "b.rs", false, T0 + 22.0), T0 + 22.0);
+    scan(&mut r, "t1", Idle, AgentType::Antigravity, T0 + 30.0);
+    assert_eq!(status(&r, "t1"), Running, "continued tool hooks keep deferring reclaim");
+    // Once hooks go silent for 15 s, reclaim still works.
+    scan(&mut r, "t1", Idle, AgentType::Antigravity, T0 + 37.0);
+    assert_eq!(status(&r, "t1"), Idle);
+}
+
 #[test]
 fn urgent_hook_surfaces_even_when_screen_authoritative() {
     let mut r = setup();

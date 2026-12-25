@@ -43,6 +43,61 @@ fn cursor_hourglass_title_detects_as_running() {
 }
 
 #[test]
+fn antigravity_working_signals_and_tip_shortcut_line() {
+    let store = ManifestStore::bundled();
+    let cm = store.get("antigravity").expect("antigravity");
+
+    // Antigravity CLI's working footer ("esc to cancel") and braille spinner
+    // must match as Running even when Windows cmd.exe owns the OSC title.
+    let working_with_tip = lines(&[
+        "● Explored 5 files (notify.rs, agents.rs, platform.rs, +2)",
+        "⣯ Running command... 2s",
+        "└ Tip: Press ? to see keyboard shortcuts.",
+        "────────────────────────────────────────",
+        ">",
+        "────────────────────────────────────────",
+        "esc to cancel                 auto · Gemini Neon · high",
+    ]);
+    let d = cm.evaluate(&screen(&working_with_tip.to_lowercase()));
+    assert_eq!(d.state, AgentStatus::Running, "tip with '? ' must not falsely trigger Waiting: {d:?}");
+    assert!(d.visible_working);
+
+    // Braille spinner line alone also reads as Running.
+    let spinner_only = lines(&[
+        "⣾ 1/5 steps · Standard library atomics avoid ... 1m 54s",
+        "────────────────────────────────────────",
+        ">",
+        "────────────────────────────────────────",
+        "auto · Gemini Neon · high",
+    ]);
+    let d = cm.evaluate(&screen(&spinner_only.to_lowercase()));
+    assert_eq!(d.state, AgentStatus::Running);
+    assert!(d.visible_working);
+
+    // Idle screen with the keyboard-shortcut tip must not read as Waiting.
+    let idle_with_tip = lines(&[
+        "Done.",
+        "└ Tip: Press ? to see keyboard shortcuts.",
+        "────────────────────────────────────────",
+        ">",
+        "────────────────────────────────────────",
+        "auto · Gemini Neon · high",
+    ]);
+    assert_eq!(cm.evaluate(&screen(&idle_with_tip.to_lowercase())).state, AgentStatus::Unknown);
+
+    // Workspace trust prompt must read as Waiting.
+    let trust = lines(&[
+        "Do you trust the contents of this project?",
+        "Antigravity CLI requires permission to read, edit, and execute files here.",
+        "> Yes, I trust this folder",
+        "  No, exit",
+    ]);
+    let d = cm.evaluate(&screen(&trust.to_lowercase()));
+    assert_eq!(d.state, AgentStatus::Waiting);
+    assert!(d.visible_blocker);
+}
+
+#[test]
 fn pi_manifest_detection() {
     let store = ManifestStore::bundled();
     let cm = store.get("pi").expect("pi");

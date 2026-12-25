@@ -273,3 +273,22 @@ fn a_shell_root_is_still_set_aside() {
     assert_eq!(p.agent, None);
     assert_eq!(p.foreground_command_line.as_deref(), Some("brew update"));
 }
+
+#[test]
+fn windows_exe_suffixes_are_identified_under_cmd() {
+    let store = ManifestStore::bundled();
+    let agy_table = ProcessTable::from_procs(vec![
+        Proc::new(100, 1, &[r"C:\Windows\system32\cmd.exe"]),
+        Proc::new(101, 100, &[r"C:\Users\Test\AppData\Local\agy\bin\agy.exe", "--dangerously-skip-permissions"]),
+    ]);
+    let p = process::probe(&agy_table, 100, &store);
+    assert_eq!(p.agent, Some(AgentType::Antigravity));
+    assert!(p.saw_session);
+
+    let codex_table = ProcessTable::from_procs(vec![
+        Proc::new(200, 1, &[r"C:\Windows\system32\cmd.exe"]),
+        Proc::new(201, 200, &[r"C:\Program Files\nodejs\node.exe", r"C:\npm\node_modules\@openai\codex\bin\codex.js"]),
+    ]);
+    let p = process::probe(&codex_table, 200, &store);
+    assert_eq!(p.agent, Some(AgentType::Codex));
+}
