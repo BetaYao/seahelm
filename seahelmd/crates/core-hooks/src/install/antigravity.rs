@@ -22,6 +22,8 @@ pub const ENTRY: &str = "seahelm";
 
 /// The events seahelm listens to. `SessionStart` is also where the
 /// `::seahelm-suggest::` guidance goes in (`suggest::session_start_output`).
+/// Stop carries no reply text: the core reads the suggestion line from
+/// `transcriptPath`.
 pub const REQUIRED_EVENTS: [&str; 4] = ["SessionStart", "PreInvocation", "PostToolUse", "Stop"];
 
 /// Seconds Antigravity waits on the bridge, which gives up on its own well

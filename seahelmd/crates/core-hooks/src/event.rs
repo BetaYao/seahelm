@@ -460,6 +460,41 @@ pub fn antigravity_is_system_turn(path: &str) -> bool {
     saw_system
 }
 
+/// The turn's final reply, read from an Antigravity transcript. Stop carries
+/// no `last_assistant_message`; the reply is the newest `PLANNER_RESPONSE`
+/// with no tool calls. `transcript.jsonl` may truncate long fields, so the
+/// sibling `transcript_full.jsonl` is preferred when it is there.
+pub fn antigravity_last_reply(path: &str) -> Option<String> {
+    let path = std::path::Path::new(path);
+    let full = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .filter(|n| *n == "transcript.jsonl")
+        .map(|_| path.with_file_name("transcript_full.jsonl"))
+        .filter(|p| p.is_file());
+    let text = std::fs::read_to_string(full.as_deref().unwrap_or(path)).ok()?;
+    for line in text.lines().rev() {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let v: Value = serde_json::from_str(line).ok()?;
+        match v.get("type").and_then(Value::as_str) {
+            Some("SYSTEM_MESSAGE") => continue,
+            Some("PLANNER_RESPONSE") => {
+                let calls = v.get("tool_calls").and_then(Value::as_array);
+                if calls.is_some_and(|c| !c.is_empty()) {
+                    return None;
+                }
+                let content = v.get("content").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty())?;
+                return Some(content.to_string());
+            }
+            _ => return None,
+        }
+    }
+    None
+}
+
 /// An Antigravity tool call as Claude Code would name it, its own
 /// arguments kept beside the keys added.
 fn antigravity_tool(call: &Map) -> (String, Map) {
@@ -757,6 +792,54 @@ mod tests {
 
         // Missing file safely returns false.
         assert!(!antigravity_is_system_turn(tmp.path().join("missing.jsonl").to_str().unwrap()));
+    }
+
+    #[test]
+    fn antigravity_last_reply_reads_the_final_planner_response() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("transcript.jsonl");
+        std::fs::write(
+            &path,
+            concat!(
+                r#"{"type":"USER_INPUT","content":"hi"}"#,
+                "\n",
+                r#"{"type":"PLANNER_RESPONSE","content":"working","tool_calls":[{"name":"run_command"}]}"#,
+                "\n",
+                r#"{"type":"GENERIC","content":"ok"}"#,
+                "\n",
+                r#"{"type":"PLANNER_RESPONSE","content":"Done.\n::seahelm-suggest:: say hi | say bye","tool_calls":[]}"#,
+                "\n",
+                r#"{"type":"SYSTEM_MESSAGE","content":"hook note"}"#,
+                "\n",
+            ),
+        )
+        .unwrap();
+        assert_eq!(
+            antigravity_last_reply(path.to_str().unwrap()).as_deref(),
+            Some("Done.\n::seahelm-suggest:: say hi | say bye")
+        );
+
+        // A planner step that still has tool calls is not the turn's reply.
+        std::fs::write(
+            &path,
+            concat!(
+                r#"{"type":"PLANNER_RESPONSE","content":"Done.\n::seahelm-suggest:: a | b","tool_calls":[]}"#,
+                "\n",
+                r#"{"type":"PLANNER_RESPONSE","content":"","tool_calls":[{"name":"run_command"}]}"#,
+                "\n",
+            ),
+        )
+        .unwrap();
+        assert_eq!(antigravity_last_reply(path.to_str().unwrap()), None);
+
+        // The untruncated sibling wins when it is there.
+        std::fs::write(&path, r#"{"type":"PLANNER_RESPONSE","content":"cut","tool_calls":[]}"#.to_string() + "\n").unwrap();
+        std::fs::write(
+            tmp.path().join("transcript_full.jsonl"),
+            r#"{"type":"PLANNER_RESPONSE","content":"full reply","tool_calls":[]}"#.to_string() + "\n",
+        )
+        .unwrap();
+        assert_eq!(antigravity_last_reply(path.to_str().unwrap()).as_deref(), Some("full reply"));
     }
 
     // MARK: - Cursor native payload adapter

@@ -17,6 +17,13 @@ Cursor's `afterAgentResponse` event carries the final response text, so Seahelm
 parses the same marker there. Cursor's Stop payload has no final response and is
 never used to force a follow-up.
 
+## Antigravity CLI
+
+Antigravity's Stop payload likewise has no final response. Seahelm reads the
+newest `PLANNER_RESPONSE` with no tool calls from the hook's `transcriptPath`
+(`transcript_full.jsonl` when that sibling exists) and harvests the marker
+from that reply.
+
 ## Correlation
 
 The control socket carries the stable `pane_id` on both command/plugin events

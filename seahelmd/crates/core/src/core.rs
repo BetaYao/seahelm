@@ -2597,6 +2597,17 @@ impl State {
         {
             event.data.insert("prompt".into(), Value::String(String::new()));
         }
+        // Antigravity's Stop has no reply text: harvest it from the transcript
+        // so the `::seahelm-suggest::` line becomes a card, as Cursor's
+        // `afterAgentResponse` does.
+        if event.source == "antigravity"
+            && event.event == hooks::event::WebhookEventType::AgentStop
+            && event.data_str("last_assistant_message").filter(|m| !m.is_empty()).is_none()
+        {
+            if let Some(reply) = event.session_path.as_deref().and_then(hooks::event::antigravity_last_reply) {
+                event.data.insert("last_assistant_message".into(), Value::String(reply));
+            }
+        }
         // A subagent's hooks name its own model, not the pane's.
         let model = transcript_model.map(|m| HookModel { name: m.name, effort: m.effort }).or_else(|| {
             (!event.is_subagent())
@@ -4047,6 +4058,51 @@ mod pane_rename_tests {
         let row = panes["panes"].as_array().unwrap().iter().find(|p| p["pane_session_key"] == "seahelm-repo-a").unwrap();
         assert_eq!(row["status"], "Running");
         assert_eq!(core.lock().registry.pane("seahelm-repo-a").unwrap().last_user_prompt, "ci过了就合并");
+    }
+
+    #[test]
+    fn an_antigravity_stop_harvests_the_suggestion_from_its_transcript() {
+        // Antigravity's Stop payload has no last_assistant_message: the
+        // reply, and its ::seahelm-suggest:: line, live in the transcript.
+        let tmp = tempfile::tempdir().unwrap();
+        let core = Core::for_test(tmp.path());
+        call(&core, "pane.register", json!({"pane": "seahelm-repo-a", "worktree_path": "/w/repo"})).unwrap();
+        let transcript = tmp.path().join("transcript.jsonl");
+        std::fs::write(
+            &transcript,
+            concat!(
+                r#"{"step_index":0,"type":"USER_INPUT","status":"DONE","content":"hi"}"#,
+                "\n",
+                r#"{"step_index":1,"type":"PLANNER_RESPONSE","status":"DONE","content":"Done.\n::seahelm-suggest:: say hi | say bye","tool_calls":[]}"#,
+                "\n",
+            ),
+        )
+        .unwrap();
+        let Reply::Value(r) = core.clone().dispatch(
+            "hook",
+            json!({
+                "hookEventName": "Stop",
+                "conversationId": "9f1c2d3e-0000-4000-8000-000000000001",
+                "cwd": "/w/repo",
+                "workspacePaths": ["/w/repo"],
+                "transcriptPath": transcript.to_str().unwrap(),
+                "terminationReason": "NO_TOOL_CALL",
+                "fullyIdle": true,
+                "continuationActive": false,
+                "seahelm_pane_id": "seahelm-repo-a",
+                "seahelm_source": "antigravity",
+            }),
+            now(),
+        ) else {
+            panic!("a stream")
+        };
+        r.unwrap();
+        let cards = call(&core, "cards.list", json!({})).unwrap();
+        let cards = cards["cards"].as_array().cloned().unwrap_or_default();
+        let suggestion = cards.iter().find(|c| c["kind"] == "suggestion").expect("a suggestion card");
+        assert_eq!(suggestion["message"], "Done.");
+        assert_eq!(suggestion["options"], json!(["say hi", "say bye"]));
+        assert_eq!(suggestion["pane_session_key"], "seahelm-repo-a");
     }
 
     #[test]
