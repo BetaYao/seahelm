@@ -33,10 +33,17 @@ impl Proc {
         Proc { pid, ppid, argv: argv.iter().map(|s| s.to_string()).collect(), resident_bytes: None }
     }
 
-    /// argv0's basename, lowercased. Both separators are honoured so a
-    /// Windows path reads the same as a Unix one.
+    /// argv0's basename, lowercased, without Windows executable extensions
+    /// (`.exe`, `.cmd`, `.bat`). Both separators are honoured so a Windows
+    /// path reads the same as a Unix one.
     pub fn exec_basename(&self) -> String {
-        self.argv.first().map(|a| basename(a).to_lowercase()).unwrap_or_default()
+        let name = self.argv.first().map(|a| basename(a).to_lowercase()).unwrap_or_default();
+        for ext in [".exe", ".cmd", ".bat"] {
+            if let Some(stem) = name.strip_suffix(ext) {
+                return stem.to_string();
+            }
+        }
+        name
     }
 }
 

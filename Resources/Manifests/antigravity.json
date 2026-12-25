@@ -8,7 +8,8 @@
     "shift+tab",
     "accept edits",
     "to interrupt",
-    "ctrl+c to stop"
+    "ctrl+c to stop",
+    "esc to cancel"
   ],
   "process": {
     "exec_names": [
@@ -82,6 +83,11 @@
           "contains": [
             "esc to abort"
           ]
+        },
+        {
+          "contains": [
+            "esc to cancel"
+          ]
         }
       ],
       "visible_working": true
@@ -110,6 +116,11 @@
         {
           "line_regex": [
             "(?i)\\d+(\\.\\d+)?k tokens"
+          ]
+        },
+        {
+          "line_regex": [
+            "^\\s*[\\x{2800}-\\x{28FF}]\\s+"
           ]
         }
       ],
@@ -156,7 +167,12 @@
         },
         {
           "contains": [
-            "? "
+            "yes, i trust this folder"
+          ]
+        },
+        {
+          "contains": [
+            "do you trust the contents of this project?"
           ]
         }
       ],

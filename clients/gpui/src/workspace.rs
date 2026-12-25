@@ -2032,6 +2032,7 @@ impl Workspace {
             strip = strip.child(
                 div()
                     .id(SharedString::from(format!("pane-tab-{id}-{leaf}")))
+                    .occlude()
                     .h(px(24.))
                     .px(px(10.))
                     .rounded(px(6.))
@@ -2853,10 +2854,17 @@ fn glyph(name: &str, size: f32, colour: Rgba) -> gpui::Svg {
 
 /// Off macOS the client draws the titlebar, so a header is where the window
 /// is dragged from: a layer under the header's own controls (which occlude
-/// it, so a click on one is still a click). On macOS the window server
-/// drags from the transparent titlebar already.
+/// it, so a click on one is still a click). It occludes the workspace and
+/// column roots beneath it too — both call `.track_focus(...)`, whose
+/// built-in `MouseDownEvent` handler calls `window.prevent_default()`, which
+/// otherwise causes GPUI's Windows `WM_NCLBUTTONDOWN(HTCAPTION)` handler to
+/// swallow the drag. On macOS the window server drags from the transparent
+/// titlebar already.
 fn drag_area() -> impl IntoElement {
-    div().absolute().inset_0().when(!platform::MAC, |d| d.window_control_area(WindowControlArea::Drag))
+    div()
+        .absolute()
+        .inset_0()
+        .when(!platform::MAC, |d| d.occlude().window_control_area(WindowControlArea::Drag))
 }
 
 /// Minimise, maximise / restore and close, Windows-sized (46×40), at the

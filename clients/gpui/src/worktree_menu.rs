@@ -158,7 +158,8 @@ impl Workspace {
                         }
                         // Opened at once: its first pane attaches the session
                         // the core is holding, and the agent starts at its size.
-                        w.selected = Some(path);
+                        let selected = resolve_fleet_id(&w.fleet, &path).unwrap_or(path);
+                        w.selected = Some(selected);
                         w.needs_focus = true;
                         w.side_follow(cx);
                     }
@@ -591,9 +592,30 @@ pub(super) fn sheet_button(id: &'static str, label: &str, primary: bool, busy: b
         .child(label.to_string())
 }
 
+/// Find the fleet item `path` names, matching slash differences on Windows
+/// (git prints `C:/…`, while paths joined on Windows may carry `\`).
+fn resolve_fleet_id(fleet: &fleet::Snapshot, path: &str) -> Option<String> {
+    if let Some(it) = fleet.find(path) {
+        return Some(it.id.clone());
+    }
+    let norm = |s: &str| {
+        let s = s.replace('\\', "/");
+        let s = s.trim_end_matches('/');
+        if cfg!(windows) { s.to_ascii_lowercase() } else { s.to_string() }
+    };
+    let want = norm(path);
+    fleet
+        .groups
+        .iter()
+        .flat_map(|g| g.items.iter())
+        .find(|i| norm(&i.worktree_path) == want)
+        .map(|i| i.id.clone())
+}
+
 #[cfg(test)]
 mod tests {
-    use super::delete_detail;
+    use super::{delete_detail, resolve_fleet_id};
+    use crate::fleet::{Group, Item, Snapshot};
 
     #[test]
     fn the_delete_prompt_says_what_goes_and_what_stays() {
@@ -603,5 +625,26 @@ mod tests {
         assert!(d.contains("Its 1 pane and their sessions end."));
         assert!(d.ends_with("The branch task/x stays. It has work the trunk lacks (3 files)."));
         assert_eq!(delete_detail("detached", 1, 0, 2).lines().count(), 3);
+    }
+
+    #[test]
+    fn created_worktree_matches_fleet_across_slash_styles() {
+        let snap = Snapshot {
+            groups: vec![Group {
+                title: "seahelm".into(),
+                path: "C:/w/seahelm".into(),
+                items: vec![Item {
+                    id: "C:/w/seahelm-worktrees/task/fix".into(),
+                    worktree_path: "C:/w/seahelm-worktrees/task/fix".into(),
+                    ..Item::default()
+                }],
+                folder: false,
+            }],
+            error: None,
+        };
+        assert_eq!(
+            resolve_fleet_id(&snap, r"C:/w\seahelm-worktrees\task/fix").as_deref(),
+            Some("C:/w/seahelm-worktrees/task/fix")
+        );
     }
 }

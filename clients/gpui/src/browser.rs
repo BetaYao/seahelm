@@ -448,6 +448,7 @@ impl Workspace {
                 tabs = tabs.child(
                     div()
                         .id(SharedString::from(format!("browser-tab-{i}")))
+                        .occlude()
                         .h(px(24.))
                         .px(px(10.))
                         .rounded(px(6.))

@@ -321,18 +321,35 @@ pub fn always_flags(agent: AgentType) -> &'static [&'static str] {
     }
 }
 
-pub(crate) fn bare_command(agent: AgentType, yolo: bool) -> Option<String> {
+pub(crate) fn bare_argv(agent: AgentType, yolo: bool) -> Option<Vec<String>> {
     let (bin, flag) = launch_parts(agent)?;
-    let mut parts = vec![bin];
-    parts.extend(always_flags(agent));
+    let mut parts = vec![bin.to_string()];
+    parts.extend(always_flags(agent).iter().map(|f| (*f).to_string()));
     if yolo {
-        parts.extend(flag);
+        if let Some(f) = flag {
+            parts.push(f.to_string());
+        }
     }
-    Some(parts.join(" "))
+    Some(parts)
+}
+
+pub(crate) fn bare_command(agent: AgentType, yolo: bool) -> Option<String> {
+    Some(bare_argv(agent, yolo)?.join(" "))
+}
+
+/// The agent with its task as the initial prompt, split into argv elements.
+fn agent_argv(agent: AgentType, task: &str, yolo: bool) -> Option<Vec<String>> {
+    let mut parts = bare_argv(agent, yolo)?;
+    if let Some(flag) = task_flag(agent) {
+        parts.push(flag.to_string());
+    }
+    parts.push(task.to_string());
+    Some(parts)
 }
 
 /// The agent with its task as the initial prompt, a positional argument,
 /// as the macOS app launches every agent.
+#[cfg(any(unix, test))]
 fn agent_command(agent: AgentType, task: &str, yolo: bool) -> Option<String> {
     let flag = task_flag(agent).map(|f| format!("{f} ")).unwrap_or_default();
     Some(format!("{} {flag}{}", bare_command(agent, yolo)?, shell_quote(task)))
@@ -349,6 +366,7 @@ pub fn task_flag(agent: AgentType) -> Option<&'static str> {
     }
 }
 
+#[cfg(any(unix, test))]
 fn shell_quote(s: &str) -> String {
     if cfg!(windows) {
         format!("\"{}\"", s.replace('"', "\\\""))
@@ -434,9 +452,9 @@ fn worktree_create_with_hint(core: &Core, p: &Value, allow_hint: bool) -> RpcRes
     if !out.status.success() {
         return Err(RpcError::internal(format!("git worktree add: {}", String::from_utf8_lossy(&out.stderr).trim())));
     }
-    let path_s = path.to_string_lossy().to_string();
-    let launch = agent_command(agent, &task, crate::first_mate::UserConfig::load().agent_yolo).unwrap_or_default();
-    let setup = [path.join(".seahelm/setup.sh"), repo.join(".seahelm/setup.sh")].into_iter().find(|p| p.exists());
+    let path_s = worktree_display_path(&path);
+    let launch = agent_argv(agent, &task, crate::first_mate::UserConfig::load().agent_yolo).unwrap_or_default();
+    let setup = find_setup_script(&path, &repo);
     let session = gpui_session_name(&path_s);
     start_session(&session, &path, setup.as_deref(), &repo, &launch).map_err(RpcError::internal)?;
     core.register_pane(Registration {
@@ -487,7 +505,7 @@ fn folder_task(core: &Core, dir: &Path, agent: AgentType, task: &str, wanted: &s
     } else {
         return Err(RpcError::invalid_params(format!("session {wanted} is taken")));
     };
-    let launch = agent_command(agent, task, crate::first_mate::UserConfig::load().agent_yolo).unwrap_or_default();
+    let launch = agent_argv(agent, task, crate::first_mate::UserConfig::load().agent_yolo).unwrap_or_default();
     start_session(&session, dir, None, dir, &launch).map_err(RpcError::internal)?;
     core.register_pane(Registration {
         pane: session.clone(),
@@ -510,15 +528,116 @@ fn free_session_name(core: &Core, worktree: &str) -> Result<String, RpcError> {
         .ok_or_else(|| RpcError::internal("no free session name"))
 }
 
+/// The worktree's path as `git worktree list --porcelain` spells it, so the
+/// session key `gpui_session_name` hashes matches what the GPUI client hashes
+/// when it reads the fleet from git (forward slashes on Windows, resolved
+/// symlinks everywhere).
+fn worktree_display_path(path: &Path) -> String {
+    if let Some(top) = git(path, &["rev-parse", "--show-toplevel"]) {
+        let trimmed = top.trim();
+        if !trimmed.is_empty() {
+            return trimmed.to_string();
+        }
+    }
+    let raw = path.to_string_lossy().to_string();
+    if cfg!(windows) {
+        raw.replace('\\', "/")
+    } else {
+        raw
+    }
+}
+
+fn find_setup_script(path: &Path, repo: &Path) -> Option<PathBuf> {
+    #[cfg(windows)]
+    let names = [".seahelm/setup.cmd", ".seahelm/setup.bat"];
+    #[cfg(not(windows))]
+    let names = [".seahelm/setup.sh"];
+    for dir in [path, repo] {
+        for name in names {
+            let p = dir.join(name);
+            if p.exists() {
+                return Some(p);
+            }
+        }
+    }
+    None
+}
+
+/// Whether `arg` can be passed straight to `cmd.exe /k` as a split argv item
+/// without cmd's parser truncating newlines, expanding `%VAR%`, or splitting
+/// around embedded quotes / shell metacharacters.
+#[cfg(any(windows, test))]
+fn cmd_direct_safe(arg: &str) -> bool {
+    !arg.chars().any(|c| matches!(c, '\n' | '\r' | '%' | '"' | '&' | '|' | '<' | '>' | '^'))
+}
+
+#[cfg(any(windows, test))]
+fn ps_single_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "''"))
+}
+
+/// Build the Windows `cmd.exe /k …` argv (and optional `SEAHELM_INIT_TASK`
+/// env value) to launch `launch` after an optional `setup` script.
+///
+/// Passing one pre-quoted string to `cmd.exe /k` causes Windows' C-runtime
+/// quoting to escape inner `"` as `\"`, corrupting prompts and splitting on
+/// spaces. Passing split argv avoids that for simple single-line prompts;
+/// multi-line or metacharacter-heavy prompts (or a setup script) hop through
+/// `powershell.exe -Command` with the prompt carried in `SEAHELM_INIT_TASK`
+/// (cleared before the agent starts) so newlines, quotes and `%` arrive intact.
+#[cfg(any(windows, test))]
+fn windows_session_args(setup: Option<&Path>, launch: &[String]) -> (Vec<String>, Option<String>) {
+    if setup.is_none() && !launch.is_empty() && launch.iter().all(|a| cmd_direct_safe(a)) {
+        let mut args = vec!["cmd.exe".to_string(), "/k".to_string()];
+        args.extend(launch.iter().cloned());
+        return (args, None);
+    }
+    let Some((bin, rest)) = launch.split_first() else {
+        return (vec!["cmd.exe".to_string()], None);
+    };
+    let (prefix_args, task) = match rest.split_last() {
+        Some((last, head)) => (head, Some(last.clone())),
+        None => (&[][..], None),
+    };
+    let mut invoke = format!("& {}", ps_single_quote(bin));
+    for a in prefix_args {
+        invoke.push(' ');
+        invoke.push_str(&ps_single_quote(a));
+    }
+    let mut script = String::new();
+    if let Some(script_path) = setup {
+        script.push_str(&format!(
+            "& {}; if ($LASTEXITCODE -ne 0) {{ exit $LASTEXITCODE }}; ",
+            ps_single_quote(&script_path.to_string_lossy())
+        ));
+    }
+    if task.is_some() {
+        script.push_str(
+            "$q = [char]34; \
+             $t = [regex]::Replace($env:SEAHELM_INIT_TASK, ('(\\\\*)' + $q), ('$1$1\\' + $q)); \
+             Remove-Item Env:SEAHELM_INIT_TASK -ErrorAction SilentlyContinue; ",
+        );
+        invoke.push_str(" $t");
+    }
+    script.push_str(&invoke);
+    (
+        vec![
+            "cmd.exe".into(),
+            "/k".into(),
+            "powershell.exe".into(),
+            "-NoLogo".into(),
+            "-NoProfile".into(),
+            "-Command".into(),
+            script,
+        ],
+        task,
+    )
+}
+
 /// `seahelmd new --hold 15 <session> -- <shell> -lic '<setup> && <agent>; exec <shell> -l'`
 /// in the worktree: held for a client to attach, so the agent starts at the
 /// pane's size when someone opens it, and on its own after that.
-fn start_session(session: &str, dir: &Path, setup: Option<&Path>, repo: &Path, launch: &str) -> Result<(), String> {
-    let mut line = String::new();
-    if let Some(script) = setup {
-        line += &format!("{} && ", shell_quote(&script.to_string_lossy()));
-    }
-    line += launch;
+fn start_session(session: &str, dir: &Path, setup: Option<&Path>, repo: &Path, launch: &[String]) -> Result<(), String> {
     let mut cmd = seahelmd::platform::background_command(seahelmd_bin());
     cmd.current_dir(dir)
         .env("SEAHELM_WORKTREE", dir)
@@ -528,11 +647,28 @@ fn start_session(session: &str, dir: &Path, setup: Option<&Path>, repo: &Path, l
         .args(["new", "--hold", "15", session, "--"]);
     #[cfg(unix)]
     {
+        let mut line = String::new();
+        if let Some(script) = setup {
+            line += &format!("{} && ", shell_quote(&script.to_string_lossy()));
+        }
+        if let Some((last, head)) = launch.split_last() {
+            if !head.is_empty() {
+                line += &head.join(" ");
+                line.push(' ');
+            }
+            line += &shell_quote(last);
+        }
         let shell = std::env::var("SHELL").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "/bin/sh".into());
         cmd.args([shell.as_str(), "-lic", &format!("{line}; exec {} -l", shell_quote(&shell))]);
     }
     #[cfg(windows)]
-    cmd.args(["cmd.exe", "/k", &line]);
+    {
+        let (args, task_env) = windows_session_args(setup, launch);
+        if let Some(task) = task_env {
+            cmd.env("SEAHELM_INIT_TASK", task);
+        }
+        cmd.args(args);
+    }
     let out = cmd.output().map_err(|e| format!("seahelmd new: {e}"))?;
     if !out.status.success() {
         return Err(format!("seahelmd new: {}", String::from_utf8_lossy(&out.stderr).trim()));
@@ -724,6 +860,49 @@ mod tests {
         assert_eq!(ids, vec!["claudeCode", "openCode", "gemini", "cursor", "antigravity"]);
         assert_eq!(labels, vec!["Claude Code", "OpenCode", "Gemini", "Cursor", "Antigravity"]);
     }
+
+    #[test]
+    fn windows_session_args_splits_simple_launch_and_uses_env_for_multiline() {
+        let simple = agent_argv(AgentType::Antigravity, "fix the bug", true).unwrap();
+        let (args, env) = windows_session_args(None, &simple);
+        assert_eq!(args, vec!["cmd.exe", "/k", "agy", "--dangerously-skip-permissions", "-i", "fix the bug"]);
+        assert_eq!(env, None);
+
+        let multi = agent_argv(AgentType::Antigravity, "line 1\nline 2 \"quoted\" %PATH%", true).unwrap();
+        let (args, env) = windows_session_args(None, &multi);
+        assert_eq!(&args[..5], &["cmd.exe", "/k", "powershell.exe", "-NoLogo", "-NoProfile"]);
+        assert!(!args[6].contains('"'), "script must stay quote-free for cmd.exe /k: {}", args[6]);
+        assert!(args[6].contains("& 'agy' '--dangerously-skip-permissions' '-i' $t"), "{}", args[6]);
+        assert_eq!(env.as_deref(), Some("line 1\nline 2 \"quoted\" %PATH%"));
+    }
+
+    #[test]
+    fn worktree_display_path_matches_git_worktree_list() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("repo");
+        std::fs::create_dir(&repo).unwrap();
+        for args in [
+            vec!["init", "-q", "-b", "main"],
+            vec!["-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-q", "--allow-empty", "-m", "init"],
+        ] {
+            assert!(std::process::Command::new("git").arg("-C").arg(&repo).args(args).output().unwrap().status.success());
+        }
+        let wt = tmp.path().join("repo-worktrees").join("task/demo");
+        std::fs::create_dir_all(wt.parent().unwrap()).unwrap();
+        assert!(std::process::Command::new("git")
+            .arg("-C")
+            .arg(&repo)
+            .args(["worktree", "add", "-q", "-b", "task/demo"])
+            .arg(&wt)
+            .output()
+            .unwrap()
+            .status
+            .success());
+        let list = git(&repo, &["worktree", "list", "--porcelain"]).unwrap();
+        let listed: Vec<&str> = list.lines().filter_map(|l| l.strip_prefix("worktree ")).collect();
+        let displayed = worktree_display_path(&wt);
+        assert!(listed.contains(&displayed.as_str()), "displayed={displayed:?} not in {listed:?}");
+    }
 }
 
 /// `worktree.options`: what a remote "new worktree" form offers — the repos
@@ -788,7 +967,7 @@ pub fn pane_new(core: &Core, p: &Value) -> RpcResult {
         other => Some(launchable(other)?),
     };
     let session = free_session_name(core, &worktree)?;
-    let launch = agent.and_then(|a| bare_command(a, crate::first_mate::UserConfig::load().agent_yolo));
+    let launch = agent.and_then(|a| bare_argv(a, crate::first_mate::UserConfig::load().agent_yolo));
     start_plain_session(&session, &dir, launch.as_deref()).map_err(RpcError::internal)?;
     let field = |k: &str| like.as_ref().and_then(|r| r[k].as_str()).unwrap_or_default().to_string();
     let project = Some(field("project")).filter(|p| !p.is_empty()).unwrap_or_else(|| {
@@ -835,7 +1014,7 @@ pub fn pane_start_session(core: &Core, p: &Value) -> RpcResult {
 }
 
 /// The user's login shell, or `<agent>; exec <shell> -l`, held for a client.
-fn start_plain_session(session: &str, dir: &Path, launch: Option<&str>) -> Result<(), String> {
+fn start_plain_session(session: &str, dir: &Path, launch: Option<&[String]>) -> Result<(), String> {
     let mut cmd = seahelmd::platform::background_command(seahelmd_bin());
     // The pane context an app pane's session gets (`Station.seahelmdAttachCommand`).
     cmd.current_dir(dir).env("SEAHELM_ENV", "1").env("SEAHELM_PANE_ID", session).args(["new", "--hold", "15", session, "--"]);
@@ -843,14 +1022,18 @@ fn start_plain_session(session: &str, dir: &Path, launch: Option<&str>) -> Resul
     {
         let shell = std::env::var("SHELL").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "/bin/sh".into());
         match launch {
-            Some(l) => cmd.args([shell.as_str(), "-lic", &format!("{l}; exec {} -l", shell_quote(&shell))]),
-            None => cmd.args([shell.as_str(), "-l"]),
+            Some(l) if !l.is_empty() => cmd.args([shell.as_str(), "-lic", &format!("{}; exec {} -l", l.join(" "), shell_quote(&shell))]),
+            _ => cmd.args([shell.as_str(), "-l"]),
         };
     }
     #[cfg(windows)]
     match launch {
-        Some(l) => cmd.args(["cmd.exe", "/k", l]),
-        None => cmd.args(["cmd.exe"]),
+        Some(l) if !l.is_empty() => {
+            cmd.args(["cmd.exe", "/k"]).args(l);
+        }
+        _ => {
+            cmd.args(["cmd.exe"]);
+        }
     };
     let out = cmd.output().map_err(|e| format!("seahelmd new: {e}"))?;
     if !out.status.success() {
