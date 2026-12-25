@@ -4106,6 +4106,49 @@ mod pane_rename_tests {
     }
 
     #[test]
+    fn an_antigravity_followup_preinvocation_keeps_running_without_duplicating_prompt() {
+        let tmp = tempfile::tempdir().unwrap();
+        let core = Core::for_test(tmp.path());
+        call(&core, "pane.register", json!({"pane": "seahelm-repo-a", "worktree_path": "/w/repo"})).unwrap();
+        let dispatch_hook = |invocation_num: i64| {
+            let Reply::Value(r) = core.clone().dispatch(
+                "hook",
+                json!({
+                    "hookEventName": "PreInvocation",
+                    "invocationNum": invocation_num,
+                    "conversationId": "9f1c2d3e-0000-4000-8000-000000000001",
+                    "cwd": "/w/repo",
+                    "workspacePaths": ["/w/repo"],
+                    "lastUserInput": "fix the build",
+                    "seahelm_pane_id": "seahelm-repo-a",
+                    "seahelm_source": "antigravity",
+                }),
+                now(),
+            ) else {
+                panic!("a stream")
+            };
+            r.unwrap();
+        };
+
+        dispatch_hook(0);
+        dispatch_hook(2);
+
+        let snap = call(&core, "message.snapshot", json!({"pane_id": "seahelm-repo-a"})).unwrap();
+        let user_msgs: Vec<&str> = snap["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|m| m["kind"] == "user")
+            .filter_map(|m| m["text"].as_str())
+            .collect();
+        assert_eq!(user_msgs, vec!["fix the build"], "followup PreInvocation must not emit another user bubble");
+
+        let panes = call(&core, "pane.list", json!({})).unwrap();
+        let row = panes["panes"].as_array().unwrap().iter().find(|p| p["pane_session_key"] == "seahelm-repo-a").unwrap();
+        assert_eq!(row["status"], "Running");
+    }
+
+    #[test]
     fn a_name_is_shown_kept_cleared_and_forgotten() {
         let tmp = tempfile::tempdir().unwrap();
         let core = Core::for_test(tmp.path());

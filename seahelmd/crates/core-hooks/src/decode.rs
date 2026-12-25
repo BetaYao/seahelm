@@ -38,6 +38,7 @@ pub fn decode(ev: &WebhookEvent, now: Timestamp) -> Option<EventKind> {
             }
             EventKind::ToolUse { activity: activity::extract(ev, now) }
         }
+        T::Activity => EventKind::Activity,
         T::Prompt => EventKind::AwaitingInput { text: text("message").unwrap_or_else(|| "Waiting for input".into()) },
         T::AgentStop => EventKind::AgentStopped { success: true },
         T::StopFailure => EventKind::AgentStopped { success: false },
@@ -73,7 +74,7 @@ pub fn message(ev: &WebhookEvent) -> Option<String> {
         T::ToolUseFailed => Some(text("tool_name").map(|t| format!("Failed: {t}")).unwrap_or_else(|| "Tool failed".into())),
         T::StopFailure => Some(text("error").unwrap_or_else(|| "API error".into())),
         T::SubagentStart => Some("Subagent started".into()),
-        T::SubagentStop | T::CwdChanged | T::Suggest | T::AssistantResponse => None,
+        T::SubagentStop | T::CwdChanged | T::Suggest | T::AssistantResponse | T::Activity => None,
     }
 }
 

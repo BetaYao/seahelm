@@ -95,6 +95,27 @@ fn antigravity_working_signals_and_tip_shortcut_line() {
     let d = cm.evaluate(&screen(&trust.to_lowercase()));
     assert_eq!(d.state, AgentStatus::Waiting);
     assert!(d.visible_blocker);
+
+    // Background task / timer footer reports background_busy without marking
+    // an idle prompt as Running.
+    let bg_timer = lines(&[
+        ">",
+        "────────────────────────────────────────",
+        "  ● [21:30:18] 1h 30m timer running",
+        "────────────────────────────────────────",
+        "? for shortcuts    auto · Gemini Neon · high · 1 task(s) · /tasks",
+    ]);
+    let d = cm.evaluate(&screen(&bg_timer.to_lowercase()));
+    assert!(d.background_busy, "expected background_busy for timer/tasks footer: {d:?}");
+    assert_ne!(d.state, AgentStatus::Running, "background task must not mark idle prompt Running");
+
+    let zero_tasks = lines(&[
+        ">",
+        "────────────────────────────────────────",
+        "? for shortcuts    auto · Gemini Neon · high · 0 task(s) · /tasks",
+    ]);
+    let d = cm.evaluate(&screen(&zero_tasks.to_lowercase()));
+    assert!(!d.background_busy, "0 task(s) must not report background_busy: {d:?}");
 }
 
 #[test]

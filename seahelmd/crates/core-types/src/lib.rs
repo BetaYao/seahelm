@@ -507,6 +507,10 @@ pub enum EventKind {
     UserPrompt { text: String },
     /// tool_use_start / end / failed.
     ToolUse { activity: ActivityEvent },
+    /// Mid-turn agent activity heartbeat (e.g. Antigravity PreInvocation with
+    /// invocationNum > 0): keeps the pane Running without starting a new turn
+    /// or adding a tool/user timeline entry.
+    Activity,
     /// The agent is waiting for input.
     AwaitingInput { text: String },
     /// agent_stop (success) / stop_failure (not).

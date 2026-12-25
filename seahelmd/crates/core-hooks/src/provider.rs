@@ -396,7 +396,7 @@ fn extract_message(ev: &WebhookEvent) -> Option<String> {
         T::ToolUseFailed => Some(tool_summary(&ev.data, true).unwrap_or_else(|| "Tool failed".into())),
         T::StopFailure => Some(text("error").unwrap_or_else(|| "API error".into())),
         T::SubagentStart => Some("Subagent started".into()),
-        T::SubagentStop | T::CwdChanged | T::Suggest | T::AssistantResponse => None,
+        T::SubagentStop | T::CwdChanged | T::Suggest | T::AssistantResponse | T::Activity => None,
     }
 }
 

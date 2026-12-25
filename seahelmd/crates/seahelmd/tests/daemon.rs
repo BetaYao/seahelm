@@ -454,6 +454,32 @@ fn with_a_client_attached_the_daemon_leaves_the_7501_query_to_it() {
     assert!(h.contains("REPLY[]"), "the daemon answered over an attached client:\n{h}");
 }
 
+#[test]
+fn passive_and_takeover_viewers_do_not_suppress_7501_query_replies() {
+    let dir = Dir::new();
+    dir.cli(&["new", "ps-passive", "bash", "--norc", "-c", PROGRAM_STATUS], &[]);
+    let mut passive = dir.connect("ps-passive");
+    proto::write(&mut passive, &Msg::Attach { cols: 0, rows: 0 }).unwrap();
+    passive.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    assert!(matches!(proto::read(&mut passive), Ok(Some(Msg::Repaint(_)))));
+    let h = dir.wait_for("ps-passive", "REPLY[");
+    assert!(
+        h.contains("REPLY[]7501;?:states=idle,working,done,blocked,error"),
+        "a passive 0x0 viewer must not suppress the daemon's 7501 answer:\n{h}"
+    );
+
+    dir.cli(&["new", "ps-takeover", "bash", "--norc", "-c", PROGRAM_STATUS], &[]);
+    let mut web = dir.connect("ps-takeover");
+    proto::write(&mut web, &Msg::TakeOver { cols: 100, rows: 30 }).unwrap();
+    web.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    assert!(matches!(proto::read(&mut web), Ok(Some(Msg::Repaint(_)))));
+    let h = dir.wait_for("ps-takeover", "REPLY[");
+    assert!(
+        h.contains("REPLY[]7501;?:states=idle,working,done,blocked,error"),
+        "a TakeOver web viewer does not speak 7501, so the daemon must answer:\n{h}"
+    );
+}
+
 /// Ask for 7501 support and DA1 in one write, as Claude Code does, and print
 /// how the first answer starts.
 const ASK_7501_AND_DA1: &str = r#"
