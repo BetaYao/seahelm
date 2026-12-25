@@ -105,10 +105,27 @@ final class PreviewWebView: NSView, WKNavigationDelegate {
         // behind it (dark ink on dark paper), so paint WebKit's default white.
         webView.setValue(true, forKey: "drawsBackground")
         let schemeBase = baseURL.flatMap { Self.localResourceBaseURL(forDirectory: $0) }
+        let page = Self.previewable(html)
         load(keepScroll: keepScroll) { [weak self] in
             guard let self, self.lastRenderKey == key else { return }
-            self.webView.loadHTMLString(html, baseURL: schemeBase)
+            self.webView.loadHTMLString(page, baseURL: schemeBase)
         }
+    }
+
+    /// A page as the preview should load it. A fragment (no doctype, `<html>`
+    /// or `<body>`: a partial a build stitches into a page) often hides its
+    /// root — a tab panel marked `hidden` until the page's script picks it —
+    /// and would preview as a blank page. Its top-level elements are shown;
+    /// anything hidden inside them stays hidden. A whole document is left as
+    /// written.
+    static func previewable(_ html: String) -> String {
+        guard isFragment(html) else { return html }
+        return html + "\n<script>for (const el of document.body.children) el.removeAttribute('hidden')</script>\n"
+    }
+
+    static func isFragment(_ html: String) -> Bool {
+        let head = html.prefix(4096).lowercased()
+        return !head.contains("<!doctype") && !head.contains("<html") && !head.contains("<body")
     }
 
     /// Run `load`, first reading the current scroll offset when `keepScroll`

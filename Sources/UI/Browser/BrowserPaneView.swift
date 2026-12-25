@@ -470,14 +470,18 @@ final class BrowserPaneView: NSView {
             return CenterOverlayView(content: DiffReviewView(worktreePath: worktreePath, selectedPath: path),
                                      embedded: true, onClose: onClose)
         case .file(let path):
+            let openExternally = { Self.openInDefaultApp(path) }
             if CanvasFile.isCanvas(path) {
-                return CenterOverlayView(content: CanvasView(path: path), embedded: true, onClose: onClose)
+                return CenterOverlayView(content: CanvasView(path: path), onOpenExternally: openExternally,
+                                         embedded: true, onClose: onClose)
             }
             if let media = MediaPreviewView.make(path: path) {
-                return CenterOverlayView(content: media, embedded: true, onClose: onClose)
+                return CenterOverlayView(content: media, onOpenExternally: openExternally,
+                                         embedded: true, onClose: onClose)
             }
             // A spinner first; bytes are read off-main, then the editor takes its place.
-            let loading = CenterOverlayView(content: EditorLoadingView(), embedded: true, onClose: onClose)
+            let loading = CenterOverlayView(content: EditorLoadingView(), onOpenExternally: openExternally,
+                                            embedded: true, onClose: onClose)
             DispatchQueue.global(qos: .userInitiated).async { [weak self] in
                 let text = FileContentView.readContent(at: path)
                 DispatchQueue.main.async {
@@ -500,11 +504,22 @@ final class BrowserPaneView: NSView {
         }
     }
 
+    /// The file in the app macOS opens it with (an HTML file in the browser);
+    /// with none for its type, selected in Finder instead.
+    static func openInDefaultApp(_ path: String) {
+        let url = URL(fileURLWithPath: path)
+        if !NSWorkspace.shared.open(url) {
+            NSWorkspace.shared.activateFileViewerSelecting([url])
+        }
+    }
+
     /// The editor (with Save / Preview) for text, else a read-only fallback.
     private static func fileView(path: String, text: String?, onClose: @escaping () -> Void) -> NSView {
+        let openExternally = { Self.openInDefaultApp(path) }
         guard let text else {
             let fallback = MediaPreviewView.fallback(path: path) ?? FileContentView(path: path)
-            return CenterOverlayView(content: fallback, embedded: true, onClose: onClose)
+            return CenterOverlayView(content: fallback, onOpenExternally: openExternally,
+                                     embedded: true, onClose: onClose)
         }
         let editor = CodeEditorView(fileURL: URL(fileURLWithPath: path), text: text)
         weak var overlayRef: CenterOverlayView?
@@ -515,6 +530,7 @@ final class BrowserPaneView: NSView {
                 guard let editor else { return }
                 overlayRef?.setPreviewing(editor.togglePreview())
             } : nil,
+            onOpenExternally: openExternally,
             embedded: true,
             onClose: onClose
         )
