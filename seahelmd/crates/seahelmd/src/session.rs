@@ -244,6 +244,7 @@ impl Session {
                     // sends it beside DA1 and reads DA1's answer as "none of
                     // the rest are coming"; a 7501 answer after it is ignored.
                     let mut replies = Vec::new();
+                    let mut osc7501_replies = Vec::new();
                     let mut at = 0;
                     for (end, osc) in scanner.feed(&buf[..n]) {
                         if matches!(&osc, Osc::ProgramStatus { body, .. } if body.as_slice() == b"?") {
@@ -251,29 +252,43 @@ impl Session {
                             replies.append(&mut guard.terminal.take_events().replies);
                             at = end;
                         }
-                        replies.append(&mut guard.signals.take(vec![osc]));
+                        let mut signal_replies = guard.signals.take(vec![osc]);
+                        if !signal_replies.is_empty() {
+                            osc7501_replies.extend_from_slice(&signal_replies);
+                            replies.append(&mut signal_replies);
+                        }
                     }
                     guard.terminal.write(&buf[at..n]);
                     guard.signals.generation += 1;
                     replies.append(&mut guard.terminal.take_events().replies);
-                    // The grid's answers go to the program only while nobody
-                    // is attached: an attached client is handed the question
-                    // in the output below and answers it itself, and two
-                    // answers are one too many. Taken every time either way,
-                    // so they never pile up.
+                    // Only active, sized, unparked viewers answer terminal
+                    // queries: a passive viewer (size 0x0, e.g. seahelm-web's
+                    // default stream) never answers, so it must not suppress
+                    // the daemon's own answers. A `TakeOver` viewer (web
+                    // xterm.js) does not speak OSC 7501, so when no native
+                    // (non-takeover) viewer is unparked the daemon still
+                    // answers 7501 support queries.
                     //
-                    // Except under ConPTY, where the grid always answers where
-                    // the cursor is and the question goes no further: ConPTY
-                    // asks it as it opens and holds the program's output back
-                    // until it hears — from whoever is watching, which may be
-                    // a client that does not answer, or nobody yet. The grid
-                    // is drawn from the same stream as every client's screen,
-                    // so its answer is theirs.
-                    let attached = !guard.subscribers.is_empty();
-                    let unanswered = match (attached, CONPTY) {
-                        (false, _) => (!replies.is_empty()).then_some(replies),
-                        (true, true) => Some(cursor_reports(&replies)).filter(|r| !r.is_empty()),
-                        (true, false) => None,
+                    // Under ConPTY, the grid always answers cursor-position
+                    // queries and strips them from forwarded output: ConPTY
+                    // blocks output until it hears back, and the attached
+                    // client may not answer.
+                    let active_sized = |s: &Subscriber| {
+                        s.size.0 > 0 && s.size.1 > 0 && !s.parked.load(Ordering::Acquire)
+                    };
+                    let has_sized_viewer = guard.subscribers.iter().any(active_sized);
+                    let has_native_viewer = guard.subscribers.iter().any(|s| active_sized(s) && !s.takes_over);
+                    let unanswered = if !has_sized_viewer {
+                        (!replies.is_empty()).then_some(replies)
+                    } else {
+                        let mut partial = Vec::new();
+                        if !has_native_viewer {
+                            partial.extend_from_slice(&osc7501_replies);
+                        }
+                        if CONPTY {
+                            partial.extend_from_slice(&cursor_reports(&replies));
+                        }
+                        (!partial.is_empty()).then_some(partial)
                     };
 
                     // One allocation for the whole fan-out.

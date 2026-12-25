@@ -42,10 +42,14 @@ pub enum WebhookEventType {
     /// `text`). Not a status signal; it is where Cursor's inline
     /// `::seahelm-suggest::` line is harvested from.
     AssistantResponse,
+    /// Mid-turn running heartbeat (e.g. Antigravity `PreInvocation` after the
+    /// turn's first invocation). Refreshes running activity without starting a
+    /// new user prompt or tool entry.
+    Activity,
 }
 
 impl WebhookEventType {
-    pub const ALL: [WebhookEventType; 16] = [
+    pub const ALL: [WebhookEventType; 17] = [
         Self::SessionStart,
         Self::ToolUseStart,
         Self::ToolUseEnd,
@@ -62,6 +66,7 @@ impl WebhookEventType {
         Self::CwdChanged,
         Self::Suggest,
         Self::AssistantResponse,
+        Self::Activity,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -82,6 +87,7 @@ impl WebhookEventType {
             Self::CwdChanged => "cwd_changed",
             Self::Suggest => "suggest",
             Self::AssistantResponse => "assistant_response",
+            Self::Activity => "activity",
         }
     }
 
@@ -102,7 +108,8 @@ impl WebhookEventType {
             | Self::UserPrompt
             | Self::ToolUseFailed
             | Self::WorktreeCreate
-            | Self::CwdChanged => AgentStatus::Running,
+            | Self::CwdChanged
+            | Self::Activity => AgentStatus::Running,
             Self::AgentStop => AgentStatus::Idle,
             Self::Error | Self::StopFailure => AgentStatus::Error,
             Self::Prompt => AgentStatus::Waiting,
@@ -381,13 +388,14 @@ fn cursor_cwd(json: &Map) -> Option<String> {
 ///
 /// A turn is one or more invocations of the model: the first one's
 /// `PreInvocation` is the user's prompt; later ones (after a tool call)
-/// say nothing new and are refused here.
+/// keep the pane's running heartbeat alive without starting a new prompt.
 fn parse_antigravity(json: &Map, name: &str) -> Result<WebhookEvent, ParseError> {
     let event = match name {
         "SessionStart" => WebhookEventType::SessionStart,
         "PreInvocation" if json.get("invocationNum").and_then(Value::as_i64).unwrap_or(0) == 0 => {
             WebhookEventType::UserPrompt
         }
+        "PreInvocation" => WebhookEventType::Activity,
         "PreToolUse" => WebhookEventType::ToolUseStart,
         "PostToolUse" if str_field(json, "error").is_some_and(|e| !e.is_empty()) => WebhookEventType::ToolUseFailed,
         "PostToolUse" => WebhookEventType::ToolUseEnd,
@@ -707,11 +715,14 @@ mod tests {
         assert!(start.session_path.as_deref().is_some_and(|p| p.ends_with("transcript.jsonl")));
         assert_eq!(start.data_str("model"), Some("gemini-3-pro"));
 
-        // The turn's first invocation is the prompt; later ones are refused.
+        // The turn's first invocation is the prompt; later ones keep the
+        // running heartbeat alive without duplicating the prompt.
         let prompt = ev(r#""hookEventName":"PreInvocation","invocationNum":0,"initialNumSteps":3"#).unwrap();
         assert_eq!(prompt.event, WebhookEventType::UserPrompt);
         assert_eq!(prompt.data_str("prompt"), Some("fix the build"));
-        assert!(ev(r#""hookEventName":"PreInvocation","invocationNum":2"#).is_err());
+        let next_step = ev(r#""hookEventName":"PreInvocation","invocationNum":2"#).unwrap();
+        assert_eq!(next_step.event, WebhookEventType::Activity);
+        assert_eq!(next_step.data_str("prompt"), None);
         assert!(ev(r#""hookEventName":"PostInvocation","invocationNum":0"#).is_err());
 
         // Its shell tool reads as Bash, its file writes as Write / Edit.

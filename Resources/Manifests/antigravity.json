@@ -127,6 +127,26 @@
       "visible_working": true
     },
     {
+      "id": "background_tasks",
+      "state": "running",
+      "priority": 380,
+      "region": "bottom_lines:4",
+      "any": [
+        {
+          "line_regex": [
+            "·\\s*[1-9]\\d*\\s+task\\(s\\)\\s*·\\s*/tasks\\b"
+          ]
+        },
+        {
+          "line_regex": [
+            "^\\s*●\\s+\\[\\d{2}:\\d{2}:\\d{2}\\]\\s+.+\\btimer running\\b"
+          ]
+        }
+      ],
+      "visible_working": true,
+      "background_task": true
+    },
+    {
       "id": "error_line",
       "state": "error",
       "priority": 700,

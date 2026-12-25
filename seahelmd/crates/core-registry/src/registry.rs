@@ -632,6 +632,9 @@ impl Registry {
                     message = activity.detail.clone();
                 }
             }
+            EventKind::Activity => {
+                self.hook_running(&mut next, now);
+            }
             EventKind::AwaitingInput { text } => {
                 self.hook_waiting(&mut next, now);
                 message = text.clone();

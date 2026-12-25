@@ -384,7 +384,7 @@ impl Cards {
             // The agent moved past its question (answered in the TUI).
             // AskUserQuestion's own tool start is decoded as a Question, so it
             // cannot clear itself.
-            EventKind::ToolUse { .. } | EventKind::AgentStopped { .. } => {
+            EventKind::ToolUse { .. } | EventKind::Activity | EventKind::AgentStopped { .. } => {
                 let active = self.remove_where(|c| c.kind.is_question() && c.pane == pane, CardState::Gone, None, None, now);
                 self.finish_absent_where(|c| c.kind.is_question() && c.pane == pane, now) || active
             }

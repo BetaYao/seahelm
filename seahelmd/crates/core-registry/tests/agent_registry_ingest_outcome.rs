@@ -116,6 +116,22 @@ fn ongoing_tool_use_hooks_defer_unseen_reclaim() {
 }
 
 #[test]
+fn activity_heartbeat_defers_reclaim_without_overwriting_prompt_or_message() {
+    let mut r = setup();
+    hook(&mut r, "t1", prompt("investigate"), T0);
+    hook(&mut r, "t1", tool("read_file", "a.rs", false, T0 + 2.0), T0 + 2.0);
+    let before = r.pane("t1").unwrap().clone();
+    hook(&mut r, "t1", seahelm_core_types::EventKind::Activity, T0 + 12.0);
+    scan(&mut r, "t1", Idle, AgentType::Antigravity, T0 + 20.0);
+    let after = r.pane("t1").unwrap().clone();
+    assert_eq!(after.status, Running, "activity heartbeat 8 s ago keeps the turn running");
+    assert_eq!(after.last_user_prompt, before.last_user_prompt);
+    assert_eq!(after.last_message, before.last_message);
+    scan(&mut r, "t1", Idle, AgentType::Antigravity, T0 + 27.0);
+    assert_eq!(status(&r, "t1"), Idle);
+}
+
+#[test]
 fn urgent_hook_surfaces_even_when_screen_authoritative() {
     let mut r = setup();
     let first = scan(&mut r, "t1", Idle, AgentType::ClaudeCode, T0);
