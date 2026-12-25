@@ -452,6 +452,11 @@ fn worktree_create_with_hint(core: &Core, p: &Value, allow_hint: bool) -> RpcRes
     if !out.status.success() {
         return Err(RpcError::internal(format!("git worktree add: {}", String::from_utf8_lossy(&out.stderr).trim())));
     }
+    if agent == AgentType::Antigravity {
+        crate::antigravity_trust::trust(&path);
+    } else {
+        crate::antigravity_trust::inherit_trust(&repo, &path);
+    }
     let path_s = worktree_display_path(&path);
     let launch = agent_argv(agent, &task, crate::first_mate::UserConfig::load().agent_yolo).unwrap_or_default();
     let setup = find_setup_script(&path, &repo);
@@ -505,6 +510,9 @@ fn folder_task(core: &Core, dir: &Path, agent: AgentType, task: &str, wanted: &s
     } else {
         return Err(RpcError::invalid_params(format!("session {wanted} is taken")));
     };
+    if agent == AgentType::Antigravity {
+        crate::antigravity_trust::trust(dir);
+    }
     let launch = agent_argv(agent, task, crate::first_mate::UserConfig::load().agent_yolo).unwrap_or_default();
     start_session(&session, dir, None, dir, &launch).map_err(RpcError::internal)?;
     core.register_pane(Registration {

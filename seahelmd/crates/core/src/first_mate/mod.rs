@@ -712,6 +712,8 @@ impl FirstMate {
             // sit at it with every order unanswered.
             if agent == pane::Agent::CLAUDE {
                 crate::claude_trust::trust(&self.dir);
+            } else if agent == pane::Agent(seahelm_core_types::AgentType::Antigravity) {
+                crate::antigravity_trust::trust(&self.dir);
             }
             pane::mark_session_current(&self.dir, agent, self.config.language);
             let out = seahelmd::platform::background_command(crate::actions::seahelmd_bin())

@@ -1090,6 +1090,9 @@ dashboard.stationManager = terminalCoordinator.stationManager
             do {
                 let branchName = WorktreeCreator.branchName(fromTaskDescription: task, existingBranches: branches)
                 let info = try WorktreeCreator.createWorktree(repoPath: repoPath, branchName: branchName, baseBranch: base)
+                if agentType == .antigravity {
+                    AntigravityTrust.trust(info.path)
+                }
                 WorktreeAgentTypeStore.shared.set(agentType, forWorktree: info.path)
                 WorktreeTaskStore.shared.set(task, forWorktree: info.path)
                 if reuseEnv, let currentPath { WorktreeCreator.copyEnvironmentFiles(from: currentPath, to: info.path) }

@@ -104,6 +104,7 @@ enum WorktreeCreator {
         // without it a worktree stacked on another agent's branch reports that
         // branch's commits as its own changes.
         WorktreeBaseBranchStore.shared.set(baseBranch, forWorktree: worktreePath)
+        AntigravityTrust.inheritTrust(from: repoPath, to: worktreePath)
 
         return WorktreeInfo(
             path: worktreePath,
