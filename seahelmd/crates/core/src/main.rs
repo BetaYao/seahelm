@@ -16,6 +16,7 @@
 
 mod actions;
 mod agent_commands;
+mod antigravity_trust;
 mod bridge;
 mod claude_trust;
 mod cli;

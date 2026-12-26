@@ -386,6 +386,7 @@ fn ensure_repo(path: &Path) -> Result<(), String> {
     // Claude Code trusts a worktree whose main repository is trusted, so
     // trusting the repository the core made (and only that) once is enough.
     crate::claude_trust::trust(path);
+    crate::antigravity_trust::trust(path);
     Ok(())
 }
 
