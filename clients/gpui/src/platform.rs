@@ -13,6 +13,8 @@ pub use seahelmd::platform::Stream;
 /// transparent titlebar; elsewhere the client draws them.
 pub const MAC: bool = cfg!(target_os = "macos");
 
+pub const WINDOWS: bool = cfg!(target_os = "windows");
+
 /// `$HOME`, else `%USERPROFILE%` (Windows sets no HOME).
 pub fn home() -> PathBuf {
     std::env::var_os("HOME")
@@ -101,32 +103,93 @@ pub fn connect(path: &Path) -> io::Result<Stream> {
     Stream::connect(path)
 }
 
-/// The app's shortcut modifier: cmd on macOS. Elsewhere ctrl belongs to the
-/// terminal, so the app's shortcuts are ctrl+shift (copy, paste), as in
-/// every Linux and Windows terminal.
-pub fn is_app_shortcut(m: &gpui::Modifiers) -> bool {
-    if MAC {
+/// What a keystroke in the terminal does with the clipboard, if anything.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TerminalClipboard {
+    /// Copy the selection, keeping it selected (Cmd+C on macOS,
+    /// Ctrl+Shift+C elsewhere).
+    Copy,
+    /// Copy the selection and clear it so a follow-up Ctrl+C sends SIGINT
+    /// (Ctrl+C on Windows when text is selected; falls through otherwise).
+    CopyAndClear,
+    /// Paste text from the clipboard (Cmd+V on macOS, Ctrl+Shift+V elsewhere).
+    Paste,
+    /// Paste text from the clipboard when it holds text, else let the key
+    /// reach the terminal (Ctrl+V on Windows, so pasting an image into an
+    /// agent still sends Ctrl+V).
+    PasteTextOrPass,
+}
+
+/// Clipboard shortcut for a terminal keystroke on this platform: Cmd+C/V on
+/// macOS, Ctrl+Shift+C/V elsewhere, plus Windows' Ctrl+C (copy when text is
+/// selected, else pass SIGINT) and Ctrl+V (paste text when the clipboard has
+/// text, else pass Ctrl+V).
+pub fn terminal_clipboard(ks: &gpui::Keystroke) -> Option<TerminalClipboard> {
+    terminal_clipboard_for(ks, MAC, WINDOWS)
+}
+
+fn terminal_clipboard_for(ks: &gpui::Keystroke, mac: bool, windows: bool) -> Option<TerminalClipboard> {
+    let m = &ks.modifiers;
+    let app = if mac {
         m.platform
     } else {
         m.control && m.shift && !m.alt && !m.platform
+    };
+    if app {
+        if ks.key.eq_ignore_ascii_case("c") {
+            return Some(TerminalClipboard::Copy);
+        }
+        if ks.key.eq_ignore_ascii_case("v") {
+            return Some(TerminalClipboard::Paste);
+        }
+        return None;
     }
+    if windows && m.control && !m.shift && !m.alt && !m.platform {
+        if ks.key.eq_ignore_ascii_case("c") {
+            return Some(TerminalClipboard::CopyAndClear);
+        }
+        if ks.key.eq_ignore_ascii_case("v") {
+            return Some(TerminalClipboard::PasteTextOrPass);
+        }
+    }
+    None
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    fn ks(s: &str) -> gpui::Keystroke {
+        gpui::Keystroke::parse(s).unwrap()
+    }
+
     #[test]
-    fn app_shortcuts_leave_the_terminal_its_keys() {
-        let ctrl = gpui::Modifiers { control: true, ..Default::default() };
-        let ctrl_shift = gpui::Modifiers { control: true, shift: true, ..Default::default() };
-        let cmd = gpui::Modifiers { platform: true, ..Default::default() };
-        assert!(!is_app_shortcut(&ctrl), "ctrl is the terminal's");
-        if MAC {
-            assert!(is_app_shortcut(&cmd));
-            assert!(!is_app_shortcut(&ctrl_shift));
-        } else {
-            assert!(is_app_shortcut(&ctrl_shift));
-        }
+    fn terminal_clipboard_shortcuts_per_platform() {
+        // macOS: Cmd+C / Cmd+V only; Ctrl stays the terminal's.
+        assert_eq!(terminal_clipboard_for(&ks("cmd-c"), true, false), Some(TerminalClipboard::Copy));
+        assert_eq!(terminal_clipboard_for(&ks("cmd-v"), true, false), Some(TerminalClipboard::Paste));
+        assert_eq!(terminal_clipboard_for(&ks("ctrl-c"), true, false), None);
+        assert_eq!(terminal_clipboard_for(&ks("ctrl-v"), true, false), None);
+        assert_eq!(terminal_clipboard_for(&ks("ctrl-shift-c"), true, false), None);
+
+        // Linux: Ctrl+Shift+C / Ctrl+Shift+V only; Ctrl stays the terminal's.
+        assert_eq!(terminal_clipboard_for(&ks("ctrl-shift-c"), false, false), Some(TerminalClipboard::Copy));
+        assert_eq!(terminal_clipboard_for(&ks("ctrl-shift-v"), false, false), Some(TerminalClipboard::Paste));
+        assert_eq!(terminal_clipboard_for(&ks("ctrl-c"), false, false), None);
+        assert_eq!(terminal_clipboard_for(&ks("ctrl-v"), false, false), None);
+
+        // Windows: both Ctrl+Shift+C/V and smart Ctrl+C/V.
+        assert_eq!(terminal_clipboard_for(&ks("ctrl-shift-c"), false, true), Some(TerminalClipboard::Copy));
+        assert_eq!(terminal_clipboard_for(&ks("ctrl-shift-v"), false, true), Some(TerminalClipboard::Paste));
+        assert_eq!(terminal_clipboard_for(&ks("ctrl-c"), false, true), Some(TerminalClipboard::CopyAndClear));
+        assert_eq!(terminal_clipboard_for(&ks("ctrl-v"), false, true), Some(TerminalClipboard::PasteTextOrPass));
+        assert_eq!(terminal_clipboard_for(&ks("ctrl-alt-c"), false, true), None);
+        assert_eq!(terminal_clipboard_for(&ks("ctrl-a"), false, true), None);
+        assert_eq!(terminal_clipboard_for(&ks("c"), false, true), None);
+
+        // Case-insensitive key matching.
+        let mut upper = ks("ctrl-c");
+        upper.key = "C".into();
+        assert_eq!(terminal_clipboard_for(&upper, false, true), Some(TerminalClipboard::CopyAndClear));
     }
 }

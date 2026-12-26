@@ -40,7 +40,9 @@ over seahelmd's own transport (named pipes on Windows, the pipe names
 `seahelm-core` uses), the home directory is `%USERPROFILE%` when there is no
 `HOME`, the terminal face defaults to the bundled JetBrains Mono, and the
 app's shortcuts are ctrl+shift (paste is ctrl+shift+v) because ctrl belongs
-to the terminal. On Windows the window has no caption: the header is the
+to the terminal — on Windows, ctrl+c also copies when text is selected (else
+sends SIGINT) and ctrl+v pastes clipboard text (falling through when the
+clipboard holds no text, e.g. an image). On Windows the window has no caption: the header is the
 drag area and draws minimise / maximise / close itself. On Linux the window
 manager decorates it. Windows CI builds and tests the client on x86_64 and
 ARM64; the fleet column is still read from the macOS app, so off macOS it
@@ -82,7 +84,8 @@ everything already queued, up to 256 KiB.
 
 - Scrollback (wheel, overlay thumb), mouse selection (drag, double-click
   word, triple-click line, alt for a rectangle, autoscroll), copy (cmd+c /
-  ctrl+shift+c), paste.
+  ctrl+shift+c, and ctrl+c with a selection on Windows), paste (cmd+v /
+  ctrl+shift+v, and ctrl+v on Windows).
 - Input methods: composition drawn at the cursor, candidates placed there.
 - Splits per worktree, each pane its own seahelmd session: cmd+d /
   cmd+shift+d / cmd+w / cmd+alt+arrows on macOS; ctrl+shift+e / o / w and
