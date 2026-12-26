@@ -326,6 +326,23 @@ mod tests {
         let r = rows(&["::seahelm-suggest:: merge it |", "  run the tests"]);
         let (_, spans) = locate_suggestion(&opts(&["merge it", "run the tests"]), &r).unwrap();
         assert_eq!(spans, vec![Span { row: 0, col: 20, width: 8 }, Span { row: 1, col: 2, width: 13 }]);
+
+        let cjk = rows(&[
+            "::seahelm-suggest:: 生成正式的单页报价单（HTML + 手机长图） | 再精简成 150 字微信极简版 |",
+            "把联名报价方案归档到 hq 仓库",
+        ]);
+        let (marker, spans) = locate_suggestion(
+            &opts(&[
+                "生成正式的单页报价单（HTML + 手机长图）",
+                "再精简成 150 字微信极简版",
+                "把联名报价方案归档到 hq 仓库",
+            ]),
+            &cjk,
+        )
+        .unwrap();
+        assert_eq!(marker, Span { row: 0, col: 0, width: 19 });
+        assert_eq!(spans.len(), 3);
+        assert_eq!((spans[0].row, spans[1].row, spans[2].row), (0, 0, 1));
     }
 
     #[test]

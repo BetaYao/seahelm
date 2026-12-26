@@ -6,17 +6,21 @@
 //! seahelm-gateway's (`gateway_page`).
 //!
 //! - General: `agent_yolo` (agents seahelm starts run without permission
-//!   prompts) and `seahelm-core install-hooks` again (it also runs at launch).
+//!   prompts), `seahelm-core install-hooks` again (it also runs at launch),
+//!   and application updates (Sparkle on macOS app bundles; in-app check,
+//!   download, verification and install on Windows/Linux).
 //! - First Mate: `autopilot_enabled`. The core re-reads it and starts or
 //!   stops First Mate on its own.
 
-use gpui::{div, prelude::*, px, ClickEvent, Context, FontWeight, Window};
+use gpui::{div, prelude::*, px, relative, ClickEvent, Context, Entity, FontWeight, Subscription, Window};
 use serde_json::json;
 
 use crate::core_client;
 use crate::gateway_page::{button, card, muted, section_head};
+use crate::platform;
 use crate::theme;
 use crate::tokens::{self, SYSTEM};
+use crate::updater::{self, UpdateController, UpdateState};
 use crate::user_config;
 
 /// The pages of Settings, in the order the macOS app lists them.
@@ -60,15 +64,26 @@ pub struct SettingsPage {
     section: SettingsSection,
     first_mate: bool,
     yolo: bool,
+    updater: Entity<UpdateController>,
+    _updater_sub: Subscription,
     /// The last thing done here, and whether it went well.
     note: Option<(String, bool)>,
     busy: bool,
 }
 
 impl SettingsPage {
-    pub fn new(_cx: &mut Context<Self>) -> Self {
-        let mut p = Self { section: SettingsSection::General, first_mate: false, yolo: false, note: None, busy: false };
-        p.reload();
+    pub fn new(updater: Entity<UpdateController>, cx: &mut Context<Self>) -> Self {
+        let updater_sub = cx.subscribe(&updater, |_, _, _: &updater::StateChanged, cx| cx.notify());
+        let mut p = Self {
+            section: SettingsSection::General,
+            first_mate: false,
+            yolo: false,
+            updater,
+            _updater_sub: updater_sub,
+            note: None,
+            busy: false,
+        };
+        p.reload(cx);
         p
     }
 
@@ -82,9 +97,10 @@ impl SettingsPage {
     }
 
     /// From the file again: the macOS app may have changed it meanwhile.
-    pub fn reload(&mut self) {
+    pub fn reload(&mut self, cx: &mut Context<Self>) {
         self.first_mate = user_config::flag("autopilot_enabled");
         self.yolo = user_config::flag("agent_yolo");
+        self.updater.update(cx, |u, cx| u.reload_prefs(cx));
     }
 
     fn set(&mut self, key: &'static str, on: bool, done: &str, cx: &mut Context<Self>) {
@@ -92,7 +108,7 @@ impl SettingsPage {
             Ok(()) => self.note = Some((done.to_string(), true)),
             Err(e) => self.note = Some((format!("Not saved: {e}"), false)),
         }
-        self.reload();
+        self.reload(cx);
         cx.notify();
     }
 
@@ -106,8 +122,42 @@ impl SettingsPage {
         self.set("agent_yolo", on, "Applies to the next agent seahelm starts.", cx);
     }
 
+    fn toggle_auto_update(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let on = !self.updater.read(cx).auto_check();
+        let res = self.updater.update(cx, |u, cx| u.set_auto_check(on, cx));
+        self.note = Some(match res {
+            Ok(()) => (
+                if on {
+                    "Seahelm will check for updates automatically."
+                } else {
+                    "Automatic update checks turned off."
+                }
+                .to_string(),
+                true,
+            ),
+            Err(e) => (format!("Not saved: {e}"), false),
+        });
+        cx.notify();
+    }
+
     fn check_for_updates(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
-        crate::app_menu::check_for_updates(cx);
+        if platform::MAC {
+            crate::app_menu::check_for_updates(cx);
+        } else {
+            self.updater.update(cx, |u, cx| u.check_now(cx));
+        }
+    }
+
+    fn download_update(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.updater.update(cx, |u, cx| u.download_update(cx));
+    }
+
+    fn install_and_restart(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.updater.update(cx, |u, cx| u.install_and_restart(cx));
+    }
+
+    fn skip_update(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.updater.update(cx, |u, cx| u.skip_version(cx));
     }
 
     fn install_hooks(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
@@ -128,6 +178,217 @@ impl SettingsPage {
         })
         .detach();
         cx.notify();
+    }
+
+    fn updates_card(&self, cx: &mut Context<Self>) -> gpui::Div {
+        let current = updater::current_version();
+        if platform::MAC {
+            return card()
+                .child(div().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).text_color(tokens::ink()).child("Updates"))
+                .child(muted(&format!(
+                    "Current version v{current}. Check for a newer Seahelm release (Sparkle on macOS app bundles, or the GitHub releases page otherwise)."
+                )))
+                .child(
+                    div().flex().flex_row().child(
+                        button("settings-updates", "Check for Updates…", false, false)
+                            .on_click(cx.listener(Self::check_for_updates)),
+                    ),
+                );
+        }
+
+        let auto_on = self.updater.read(cx).auto_check();
+        let state = self.updater.read(cx).state().clone();
+        let toggle_status = if auto_on {
+            (tokens::running(), "Checks automatically".to_string())
+        } else {
+            (tokens::idle(), "Manual checks only".to_string())
+        };
+
+        let mut c = card().child(section_head(
+            "Updates",
+            &format!("Current version v{current}. Checks GitHub Releases and installs updates in-app."),
+            auto_on,
+            toggle_status,
+            cx.listener(Self::toggle_auto_update),
+            "settings-auto-update",
+        ));
+
+        match state {
+            UpdateState::Idle => {
+                c = c.child(
+                    div().flex().flex_row().gap(px(8.)).child(
+                        button("settings-updates-check", "Check for Updates", false, false)
+                            .on_click(cx.listener(Self::check_for_updates)),
+                    ),
+                );
+            }
+            UpdateState::Checking => {
+                c = c.child(
+                    div().flex().flex_row().gap(px(8.)).child(
+                        button("settings-updates-checking", "Checking…", false, true),
+                    ),
+                );
+            }
+            UpdateState::UpToDate { latest } => {
+                c = c
+                    .child(
+                        div()
+                            .text_size(px(11.5))
+                            .text_color(tokens::running())
+                            .child(format!("You're up to date (v{latest}).")),
+                    )
+                    .child(
+                        div().flex().flex_row().gap(px(8.)).child(
+                            button("settings-updates-recheck", "Check Again", false, false)
+                                .on_click(cx.listener(Self::check_for_updates)),
+                        ),
+                    );
+            }
+            UpdateState::Available(r) => {
+                let size_hint = r
+                    .asset_size
+                    .map(|s| format!(" ({})", updater::format_bytes(s)))
+                    .unwrap_or_default();
+                let url = r.html_url.clone();
+                let has_package = r.download_url.is_some();
+                let mut actions = div().flex().flex_row().gap(px(8.));
+                if has_package {
+                    actions = actions
+                        .child(
+                            button("settings-updates-download", "Download Update", true, false)
+                                .on_click(cx.listener(Self::download_update)),
+                        )
+                        .child(
+                            button("settings-updates-notes", "Release Notes", false, false).on_click(
+                                cx.listener(move |_, _: &ClickEvent, _, cx| {
+                                    cx.open_url(&url);
+                                }),
+                            ),
+                        );
+                } else {
+                    actions = actions.child(
+                        button("settings-updates-open", "Open Releases Page", true, false).on_click(
+                            cx.listener(move |_, _: &ClickEvent, _, cx| {
+                                cx.open_url(&url);
+                            }),
+                        ),
+                    );
+                }
+                c = c
+                    .child(
+                        div()
+                            .text_size(px(11.5))
+                            .text_color(tokens::accent())
+                            .child(format!("Version v{} is available{size_hint}.", r.version)),
+                    )
+                    .child(actions);
+            }
+            UpdateState::Downloading { release, downloaded, total } => {
+                let (label, frac) = match total.filter(|&t| t > 0) {
+                    Some(t) => {
+                        let f = (downloaded as f32 / t as f32).clamp(0.0, 1.0);
+                        let pct = (f * 100.0).round() as u32;
+                        (
+                            format!(
+                                "Downloading v{}… {pct}% ({} / {})",
+                                release.version,
+                                updater::format_bytes(downloaded),
+                                updater::format_bytes(t)
+                            ),
+                            Some(f),
+                        )
+                    }
+                    None => (
+                        format!("Downloading v{}… {}", release.version, updater::format_bytes(downloaded)),
+                        None,
+                    ),
+                };
+                c = c.child(div().text_size(px(11.5)).text_color(tokens::accent()).child(label));
+                if let Some(f) = frac {
+                    c = c.child(
+                        div()
+                            .w_full()
+                            .h(px(6.))
+                            .rounded(px(3.))
+                            .bg(tokens::hairline())
+                            .child(div().h_full().w(relative(f)).rounded(px(3.)).bg(tokens::accent())),
+                    );
+                }
+            }
+            UpdateState::Verifying(r) => {
+                c = c.child(
+                    div()
+                        .text_size(px(11.5))
+                        .text_color(tokens::accent())
+                        .child(format!("Verifying v{}…", r.version)),
+                );
+            }
+            UpdateState::ReadyToInstall { release, .. } => {
+                c = c
+                    .child(
+                        div()
+                            .text_size(px(11.5))
+                            .text_color(tokens::running())
+                            .child(format!("Version v{} is downloaded and verified.", release.version)),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .gap(px(8.))
+                            .child(
+                                button("settings-updates-restart", "Restart & Update", true, false)
+                                    .on_click(cx.listener(Self::install_and_restart)),
+                            )
+                            .child(
+                                button("settings-updates-skip", "Skip", false, false)
+                                    .on_click(cx.listener(Self::skip_update)),
+                            ),
+                    );
+            }
+            UpdateState::Installing(r) => {
+                c = c
+                    .child(
+                        div()
+                            .text_size(px(11.5))
+                            .text_color(tokens::accent())
+                            .child(format!("Installing v{}…", r.version)),
+                    )
+                    .child(
+                        div().flex().flex_row().child(
+                            button("settings-updates-installing", "Restarting…", true, true),
+                        ),
+                    );
+            }
+            UpdateState::Failed { message, retry, html_url } => {
+                let mut actions = div().flex().flex_row().gap(px(8.));
+                if retry.is_some() {
+                    actions = actions.child(
+                        button("settings-updates-retry", "Retry", true, false)
+                            .on_click(cx.listener(Self::download_update)),
+                    );
+                } else {
+                    actions = actions.child(
+                        button("settings-updates-try-again", "Try Again", true, false)
+                            .on_click(cx.listener(Self::check_for_updates)),
+                    );
+                }
+                if let Some(url) = html_url {
+                    actions = actions.child(
+                        button("settings-updates-releases", "Open Releases Page", false, false).on_click(
+                            cx.listener(move |_, _: &ClickEvent, _, cx| {
+                                cx.open_url(&url);
+                            }),
+                        ),
+                    );
+                }
+                c = c
+                    .child(div().text_size(px(11.5)).text_color(tokens::danger()).child(message))
+                    .child(actions);
+            }
+        }
+
+        c
     }
 }
 
@@ -174,17 +435,7 @@ impl Render for SettingsPage {
                             ),
                         ),
                 )
-                .child(
-                    card()
-                        .child(div().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).text_color(tokens::ink()).child("Updates"))
-                        .child(muted("Check for a newer Seahelm release (Sparkle on macOS app bundles, or the GitHub releases page otherwise)."))
-                        .child(
-                            div().flex().flex_row().child(
-                                button("settings-updates", "Check for Updates…", false, false)
-                                    .on_click(cx.listener(Self::check_for_updates)),
-                            ),
-                        ),
-                ),
+                .child(self.updates_card(cx)),
         };
         if let Some((text, ok)) = &self.note {
             column = column.child(div().text_size(px(11.5)).text_color(if *ok { tokens::running() } else { tokens::danger() }).child(text.clone()));

@@ -170,8 +170,62 @@ pub fn trash(path: &Path) -> Result<(), String> {
         .map_err(|e| e.localizedDescription().to_string())
 }
 
-/// No Trash to move to off macOS yet: refused rather than deleted.
-#[cfg(not(target_os = "macos"))]
+/// `path` moved to the Windows Recycle Bin (`SHFileOperationW` + `FOF_ALLOWUNDO`).
+#[cfg(windows)]
+pub fn trash(path: &Path) -> Result<(), String> {
+    if !exists(path) {
+        return Err(format!("“{}” is gone.", name_of(path)));
+    }
+    use std::ffi::c_void;
+    const FO_DELETE: u32 = 0x0003;
+    const FOF_SILENT: u16 = 0x0004;
+    const FOF_NOCONFIRMATION: u16 = 0x0010;
+    const FOF_ALLOWUNDO: u16 = 0x0040;
+    const FOF_NOERRORUI: u16 = 0x0400;
+
+    #[cfg_attr(target_pointer_width = "32", repr(C, packed(1)))]
+    #[cfg_attr(not(target_pointer_width = "32"), repr(C))]
+    struct ShFileOpStructW {
+        hwnd: *mut c_void,
+        w_func: u32,
+        p_from: *const u16,
+        p_to: *const u16,
+        f_flags: u16,
+        f_any_operations_aborted: i32,
+        h_name_mappings: *mut c_void,
+        lpsz_progress_title: *const u16,
+    }
+
+    #[link(name = "shell32")]
+    extern "system" {
+        fn SHFileOperationW(lp_file_op: *mut ShFileOpStructW) -> i32;
+    }
+
+    let raw = path.to_string_lossy();
+    let clean = raw.strip_prefix(r"\\?\").unwrap_or(&raw).replace('/', "\\");
+    let wide: Vec<u16> = clean.encode_utf16().chain([0, 0]).collect();
+    let mut op = ShFileOpStructW {
+        hwnd: std::ptr::null_mut(),
+        w_func: FO_DELETE,
+        p_from: wide.as_ptr(),
+        p_to: std::ptr::null(),
+        f_flags: FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_NOERRORUI | FOF_SILENT,
+        f_any_operations_aborted: 0,
+        h_name_mappings: std::ptr::null_mut(),
+        lpsz_progress_title: std::ptr::null(),
+    };
+    let rc = unsafe { SHFileOperationW(&mut op) };
+    if rc != 0 || op.f_any_operations_aborted != 0 {
+        return Err(format!(
+            "could not move “{}” to Recycle Bin (error {rc})",
+            name_of(path)
+        ));
+    }
+    Ok(())
+}
+
+/// No Trash to move to on this platform yet: refused rather than deleted.
+#[cfg(not(any(target_os = "macos", windows)))]
 pub fn trash(path: &Path) -> Result<(), String> {
     Err(format!(
         "moving “{}” to the trash is not supported on this system",
@@ -265,5 +319,16 @@ mod tests {
             std::fs::read_link(copy.join("link")).unwrap(),
             Path::new("inner/f.txt")
         );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn trash_moves_entry_to_recycle_bin_on_windows() {
+        let t = tempfile::tempdir().unwrap();
+        let f = t.path().join("trash-me.txt");
+        std::fs::write(&f, "bye").unwrap();
+        trash(&f).unwrap();
+        assert!(!f.exists());
+        assert!(trash(&f).unwrap_err().contains("is gone"));
     }
 }

@@ -205,7 +205,12 @@ impl TerminalView {
                 self.session = Some(session);
                 cx.spawn(async move |this, cx| {
                     while rx.next().await.is_some() {
-                        let alive = this.update(cx, |_, cx| cx.notify()).is_ok();
+                        let alive = this
+                            .update(cx, |v, cx| {
+                                v.flush_clipboard(cx);
+                                cx.notify();
+                            })
+                            .is_ok();
                         if !alive {
                             break;
                         }
@@ -214,6 +219,20 @@ impl TerminalView {
                 .detach();
             }
             Err(e) => self.attach_error = Some(format!("{e:#}")),
+        }
+    }
+
+    /// Place any text a program wrote via OSC 52 onto the system clipboard.
+    fn flush_clipboard(&mut self, cx: &mut Context<Self>) {
+        let text = self
+            .session
+            .as_ref()
+            .and_then(|s| s.grid.lock().ok().and_then(|mut g| g.clipboard.take()));
+        if let Some(text) = text {
+            if debug_keys() {
+                eprintln!("osc52 clipboard write ({} bytes)", text.len());
+            }
+            cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
         }
     }
 
@@ -289,23 +308,38 @@ impl TerminalView {
         if keys::is_text(&event.keystroke) && (flags & kitty::REPORT_ALL == 0 || self.marked.is_some()) {
             return;
         }
-        if crate::platform::is_app_shortcut(&event.keystroke.modifiers) {
-            match event.keystroke.key.as_str() {
-                "v" => {
+        if let Some(action) = crate::platform::terminal_clipboard(&event.keystroke) {
+            match action {
+                crate::platform::TerminalClipboard::Copy => {
+                    self.copy_selection(cx);
+                    cx.stop_propagation();
+                    return;
+                }
+                crate::platform::TerminalClipboard::CopyAndClear => {
+                    if self.copy_selection(cx) {
+                        self.selecting = None;
+                        self.with_terminal(|t| t.clear_selection());
+                        cx.stop_propagation();
+                        cx.notify();
+                        return;
+                    }
+                }
+                crate::platform::TerminalClipboard::Paste => {
+                    self.paste_clipboard(cx);
+                    cx.stop_propagation();
+                    cx.notify();
+                    return;
+                }
+                crate::platform::TerminalClipboard::PasteTextOrPass => {
                     if let Some(text) = cx.read_from_clipboard().and_then(|c| c.text()) {
-                        self.paste(&text);
+                        if !text.is_empty() {
+                            self.paste(&text);
+                        }
+                        cx.stop_propagation();
+                        cx.notify();
+                        return;
                     }
-                    cx.stop_propagation();
-                    return;
                 }
-                "c" => {
-                    if let Some(text) = self.with_terminal(|t| t.selection_text()).flatten().filter(|t| !t.is_empty()) {
-                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
-                    }
-                    cx.stop_propagation();
-                    return;
-                }
-                _ => {}
             }
         }
         let bytes = match keys::legacy_newline(&event.keystroke, flags) {

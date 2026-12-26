@@ -458,6 +458,7 @@ pub fn model(v: &Value) -> Option<Model> {
             let p = v.get("payload")?;
             Some(Model { name: text(p.get("model"))?, effort: text(p.get("effort")) })
         }
+        Some("PLANNER_RESPONSE") => Some(Model { name: text(v.get("model"))?, effort: None }),
         _ => None,
     }
 }
@@ -491,9 +492,18 @@ fn prose_value(v: &Value) -> Option<Entry> {
                 _ => return None,
             }
         }
+        Some("PLANNER_RESPONSE") => {
+            let said = v.get("content").and_then(Value::as_str).map(str::to_string).into_iter().collect();
+            let thought = v.get("thinking").and_then(Value::as_str).map(str::to_string).into_iter().collect();
+            (said, thought)
+        }
         _ => return None,
     };
-    let timestamp = v.get("timestamp").and_then(Value::as_str).and_then(parse_iso8601);
+    let timestamp = v
+        .get("timestamp")
+        .or_else(|| v.get("created_at"))
+        .and_then(Value::as_str)
+        .and_then(parse_iso8601);
     // The same cleaning the Stop hook's final message gets, so the two compare equal.
     let text = strip_sentinel(&said.join("\n"));
     if !text.is_empty() {
@@ -932,6 +942,24 @@ mod tests {
         let got = Tail::default().new_prose(&f.path(), 0.0);
         assert_eq!(got.iter().map(|e| e.thinking).collect::<Vec<_>>(), [true, false]);
         assert_eq!(texts(&got), ["链路验证通了，接下来查时间戳格式。", "顺序对了。"]);
+    }
+
+    #[test]
+    fn reads_antigravity_planner_response_prose_and_model() {
+        let mut f = File::new();
+        let line = json!({
+            "type": "PLANNER_RESPONSE",
+            "created_at": stamp(1005),
+            "model": "gemini-4-neon-high",
+            "thinking": "checking",
+            "content": "Done.\n\n::seahelm-suggest:: ship | test\n"
+        })
+        .to_string();
+        f.write(&(line + "\n"));
+        let mut tail = Tail::default();
+        let got = tail.new_prose(&f.path(), 0.0);
+        assert_eq!(texts(&got), ["Done."]);
+        assert_eq!(tail.model(&f.path()), Some(&Model { name: "gemini-4-neon-high".into(), effort: None }));
     }
 
     #[test]

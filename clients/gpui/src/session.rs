@@ -28,6 +28,9 @@ pub struct Grid {
     pub generation: u64,
     pub ended: bool,
     pub title: String,
+    /// Latest text a program wrote to the clipboard via OSC 52, waiting for
+    /// the UI thread to place on the system clipboard.
+    pub clipboard: Option<String>,
 }
 
 pub struct Session {
@@ -157,6 +160,7 @@ impl Session {
             generation: 0,
             ended: false,
             title: String::new(),
+            clipboard: None,
         }));
         let session = Arc::new(Self {
             name: name.to_string(),
@@ -187,7 +191,7 @@ impl Session {
                     Ok(Some(m)) => m,
                     _ => break,
                 };
-                let replies = {
+                let (replies, clipboard_updated) = {
                     let Ok(mut g) = grid.lock() else { break };
                     match msg {
                         Msg::Repaint(data) => {
@@ -200,7 +204,7 @@ impl Session {
                             let _ = fresh.take_events();
                             g.terminal = fresh;
                             g.generation += 1;
-                            Vec::new()
+                            (Vec::new(), false)
                         }
                         Msg::Output(data) => {
                             bytes_in.fetch_add(data.len() as u64, Ordering::Relaxed);
@@ -209,6 +213,7 @@ impl Session {
                             // seahelmd's session reader for why).
                             let mut replies = Vec::new();
                             let mut titled = false;
+                            let mut clipboard_updated = false;
                             let mut at = 0;
                             for (end, osc) in scanner.feed(&data) {
                                 let Osc::ProgramStatus { body, bel } = osc else { continue };
@@ -219,6 +224,10 @@ impl Session {
                                 let mut events = g.terminal.take_events();
                                 titled |= events.title;
                                 replies.append(&mut events.replies);
+                                if let Some(bytes) = events.clipboard.pop() {
+                                    g.clipboard = Some(String::from_utf8_lossy(&bytes).into_owned());
+                                    clipboard_updated = true;
+                                }
                                 replies.extend_from_slice(b"\x1b]7501;");
                                 replies.extend_from_slice(program_status::QUERY_REPLY.as_bytes());
                                 replies.extend_from_slice(if bel { b"\x07" } else { b"\x1b\\" });
@@ -227,20 +236,24 @@ impl Session {
                             g.terminal.write(&data[at..]);
                             let mut events = g.terminal.take_events();
                             replies.append(&mut events.replies);
+                            if let Some(bytes) = events.clipboard.pop() {
+                                g.clipboard = Some(String::from_utf8_lossy(&bytes).into_owned());
+                                clipboard_updated = true;
+                            }
                             if titled || events.title {
                                 g.title = g.terminal.title();
                             }
-                            replies
+                            (replies, clipboard_updated)
                         }
                         Msg::Ended => {
                             g.ended = true;
-                            Vec::new()
+                            (Vec::new(), false)
                         }
                         Msg::Error(e) => {
                             eprintln!("seahelmd: {e}");
-                            Vec::new()
+                            (Vec::new(), false)
                         }
-                        _ => Vec::new(),
+                        _ => (Vec::new(), false),
                     }
                 };
                 if !replies.is_empty() {
@@ -248,7 +261,11 @@ impl Session {
                         let _ = proto::write(&mut *w, &Msg::Input(replies));
                     }
                 }
-                notify(&pending);
+                if clipboard_updated {
+                    let _ = wake.unbounded_send(());
+                } else {
+                    notify(&pending);
+                }
             }
             if let Ok(mut g) = grid.lock() {
                 g.ended = true;
