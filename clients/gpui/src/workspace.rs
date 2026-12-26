@@ -20,6 +20,7 @@ use crate::notify;
 use crate::fleet::{self, Dot, GitStats, Group, Grouping, Item, Snapshot};
 use crate::gateway_page::GatewayPage;
 use crate::settings_page::{SettingsPage, SettingsSection};
+use crate::updater::{self, UpdateController, UpdateState};
 use crate::platform;
 use crate::session;
 #[path = "worktree_menu.rs"]
@@ -250,6 +251,9 @@ pub struct Workspace {
     /// The Settings page on show, kept across closing and reopening.
     settings_section: SettingsSection,
     settings_page: Entity<SettingsPage>,
+    /// In-app update state (Windows/Linux; idle on macOS where Sparkle owns updates).
+    updater: Entity<UpdateController>,
+    _updater_sub: Subscription,
     /// What the core knows about each pane, by session (`pane_extras`).
     pane_facts: pane_extras::Facts,
     /// Each worktree's colour label, by path (`labels`).
@@ -299,6 +303,9 @@ impl Workspace {
     pub fn new(cx: &mut Context<Self>) -> Self {
         let side_panel = cx.new(SidePanel::new);
         let schedules_panel = cx.new(SchedulesPanel::new);
+        let updater = cx.new(UpdateController::new);
+        let updater_sub = cx.subscribe(&updater, |_, _, _: &updater::StateChanged, cx| cx.notify());
+        let settings_page = cx.new(|cx| SettingsPage::new(updater.clone(), cx));
         let side_closed = [
             cx.subscribe(&side_panel, |w, _, _: &side_panel::CloseRequested, cx| w.set_side(None, cx)),
             cx.subscribe(&schedules_panel, |w, _, _: &schedules_panel::CloseRequested, cx| w.set_side(None, cx)),
@@ -355,7 +362,9 @@ impl Workspace {
             rename_pane: None,
             settings_open: false,
             settings_section: SettingsSection::General,
-            settings_page: cx.new(SettingsPage::new),
+            settings_page,
+            updater,
+            _updater_sub: updater_sub,
             pane_facts: HashMap::new(),
             share: None,
             pane_menu: None,
@@ -383,7 +392,7 @@ impl Workspace {
         Self::poll_core(cx);
         Self::listen_core(cx);
         Self::poll_usage(cx);
-        notify::log("launch", serde_json::json!({"version": env!("CARGO_PKG_VERSION")}));
+        notify::log("launch", serde_json::json!({"version": updater::current_version()}));
         Self::poll_fleet(cx);
         Self::poll_git(cx);
         Self::poll_memory(cx);
@@ -959,7 +968,7 @@ impl Workspace {
         if open {
             self.first_mate_open = false;
             self.settings_page.update(cx, |p, cx| {
-                p.reload();
+                p.reload(cx);
                 cx.notify();
             });
             self.show_settings_section(self.settings_section, cx);
@@ -2652,6 +2661,7 @@ impl Workspace {
             Some(b) => b,
             None => self.empty_agents_body(cx).into_any_element(),
         };
+        let update_banner = self.update_banner(cx);
         div()
             .flex_1()
             .min_w_0()
@@ -2660,8 +2670,206 @@ impl Workspace {
             .flex_col()
             .bg(theme::rgb(theme::bg()))
             .child(header)
+            .children(update_banner)
             .children(cards)
             .child(body)
+    }
+
+    /// Inline 32px update bar under the header on Windows/Linux (matching the
+    /// macOS app's `UpdateBanner`).
+    fn update_banner(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        if !self.updater.read(cx).banner_visible() {
+            return None;
+        }
+        let state = self.updater.read(cx).state().clone();
+        let pill = |id: &'static str, label: &'static str, primary: bool| {
+            let tint = if primary { tokens::accent() } else { tokens::ink_dim() };
+            div()
+                .id(id)
+                .flex_none()
+                .px(px(8.))
+                .h(px(22.))
+                .rounded(px(5.))
+                .flex()
+                .items_center()
+                .text_size(px(11.))
+                .font_weight(if primary { FontWeight::MEDIUM } else { FontWeight::NORMAL })
+                .border_1()
+                .border_color(tokens::alpha(tint, if primary { 0.65 } else { 0.35 }))
+                .text_color(tint)
+                .when(primary, |d| d.bg(tokens::alpha(tint, 0.14)))
+                .cursor_pointer()
+                .hover(|s| s.bg(tokens::alpha(tint, 0.22)))
+                .child(label)
+        };
+
+        let mut bar = div()
+            .id("update-banner")
+            .h(px(32.))
+            .flex_none()
+            .px(px(14.))
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(8.))
+            .font_family(SYSTEM)
+            .bg(tokens::alpha(tokens::accent(), 0.12))
+            .border_b_1()
+            .border_color(tokens::hairline());
+
+        match state {
+            UpdateState::Available(r) => {
+                bar = bar.child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .one_line()
+                        .text_size(px(12.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(tokens::accent())
+                        .child(format!("New version v{} available", r.version)),
+                );
+                if r.download_url.is_some() {
+                    bar = bar.child(pill("update-banner-install", "Update", true).on_click(
+                        cx.listener(|w, _: &ClickEvent, _, cx| {
+                            w.updater.update(cx, |u, cx| u.download_update(cx));
+                        }),
+                    ));
+                } else {
+                    let url = r.html_url.clone();
+                    bar = bar.child(pill("update-banner-releases", "Releases", true).on_click(
+                        cx.listener(move |_, _: &ClickEvent, _, cx| cx.open_url(&url)),
+                    ));
+                }
+                bar = bar
+                    .child(pill("update-banner-skip", "Skip", false).on_click(cx.listener(
+                        |w, _: &ClickEvent, _, cx| {
+                            w.updater.update(cx, |u, cx| u.skip_version(cx));
+                        },
+                    )))
+                    .child(pill("update-banner-dismiss", "×", false).on_click(cx.listener(
+                        |w, _: &ClickEvent, _, cx| {
+                            w.updater.update(cx, |u, cx| u.dismiss_banner(cx));
+                        },
+                    )));
+            }
+            UpdateState::Downloading { release, downloaded, total } => {
+                let (text, frac) = match total.filter(|&t| t > 0) {
+                    Some(t) => {
+                        let f = (downloaded as f32 / t as f32).clamp(0.0, 1.0);
+                        let pct = (f * 100.0).round() as u32;
+                        (format!("Downloading v{}… {pct}%", release.version), Some(f))
+                    }
+                    None => (
+                        format!("Downloading v{}… {}", release.version, updater::format_bytes(downloaded)),
+                        None,
+                    ),
+                };
+                bar = bar.child(
+                    div()
+                        .text_size(px(12.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(tokens::accent())
+                        .child(text),
+                );
+                if let Some(f) = frac {
+                    bar = bar.child(
+                        div()
+                            .w(px(120.))
+                            .h(px(5.))
+                            .rounded(px(3.))
+                            .bg(tokens::hairline())
+                            .child(div().h_full().w(relative(f)).rounded(px(3.)).bg(tokens::accent())),
+                    );
+                }
+                bar = bar.child(div().flex_1());
+            }
+            UpdateState::Verifying(r) => {
+                bar = bar.child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .one_line()
+                        .text_size(px(12.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(tokens::accent())
+                        .child(format!("Verifying v{}…", r.version)),
+                );
+            }
+            UpdateState::ReadyToInstall { release, .. } => {
+                bar = bar
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .one_line()
+                            .text_size(px(12.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(tokens::running())
+                            .child(format!("Version v{} ready to install", release.version)),
+                    )
+                    .child(pill("update-banner-restart", "Restart & Update", true).on_click(
+                        cx.listener(|w, _: &ClickEvent, _, cx| {
+                            w.updater.update(cx, |u, cx| u.install_and_restart(cx));
+                        }),
+                    ))
+                    .child(pill("update-banner-later", "Later", false).on_click(cx.listener(
+                        |w, _: &ClickEvent, _, cx| {
+                            w.updater.update(cx, |u, cx| u.dismiss_banner(cx));
+                        },
+                    )));
+            }
+            UpdateState::Installing(r) => {
+                bar = bar.child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .one_line()
+                        .text_size(px(12.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(tokens::accent())
+                        .child(format!("Installing v{}…", r.version)),
+                );
+            }
+            UpdateState::Failed { message, retry, html_url } => {
+                bar = bar.child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .one_line()
+                        .text_size(px(12.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(tokens::danger())
+                        .child(format!("Update failed: {message}")),
+                );
+                if retry.is_some() {
+                    bar = bar.child(pill("update-banner-retry", "Retry", true).on_click(
+                        cx.listener(|w, _: &ClickEvent, _, cx| {
+                            w.updater.update(cx, |u, cx| u.download_update(cx));
+                        }),
+                    ));
+                } else {
+                    bar = bar.child(pill("update-banner-retry", "Retry", true).on_click(
+                        cx.listener(|w, _: &ClickEvent, _, cx| {
+                            w.updater.update(cx, |u, cx| u.check_now(cx));
+                        }),
+                    ));
+                }
+                if let Some(url) = html_url {
+                    bar = bar.child(pill("update-banner-open", "Releases", false).on_click(
+                        cx.listener(move |_, _: &ClickEvent, _, cx| cx.open_url(&url)),
+                    ));
+                }
+                bar = bar.child(pill("update-banner-close", "×", false).on_click(cx.listener(
+                    |w, _: &ClickEvent, _, cx| {
+                        w.updater.update(cx, |u, cx| u.dismiss_banner(cx));
+                    },
+                )));
+            }
+            _ => return None,
+        }
+
+        Some(bar.into_any_element())
     }
 
     /// Empty right panel: every supported AI agent, lit when on PATH.

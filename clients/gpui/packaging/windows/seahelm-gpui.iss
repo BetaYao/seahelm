@@ -82,13 +82,21 @@ Filename: "{sys}\taskkill.exe"; Parameters: "/F /IM seahelmd.exe"; Flags: runhid
 [Code]
 // Upgrading: seahelm-core and seahelm-gateway are background services the
 // client restarts on its next launch, so stop them rather than fail on their
-// files being in use. seahelmd is left to Restart Manager's prompt: stopping
-// it ends the user's terminal sessions.
+// files being in use. For seahelmd.exe, rename the running executable aside
+// (legal on NTFS while running) so active terminal sessions survive silent
+// in-app updates while the new seahelmd.exe lands cleanly.
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
   Code: Integer;
+  DaemonPath, OldDaemonPath: String;
 begin
   Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM seahelm-gateway.exe', '', SW_HIDE, ewWaitUntilTerminated, Code);
   Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM seahelm-core.exe', '', SW_HIDE, ewWaitUntilTerminated, Code);
+  DaemonPath := ExpandConstant('{app}\seahelmd.exe');
+  OldDaemonPath := ExpandConstant('{app}\seahelmd.exe.old');
+  if FileExists(OldDaemonPath) then
+    DeleteFile(OldDaemonPath);
+  if FileExists(DaemonPath) then
+    RenameFile(DaemonPath, OldDaemonPath);
   Result := '';
 end;

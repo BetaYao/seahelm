@@ -67,10 +67,20 @@ pub fn flag_or(key: &str, default: bool) -> bool {
 /// Set one key, keeping the rest. Refuses to touch a file that is there
 /// but does not parse, rather than replace it with one key.
 pub fn set(key: &str, value: Value) -> Result<(), String> {
+    write_merged(|current| merged(current, key, value))
+}
+
+/// Set (or remove, when `value` is `Value::Null`) one key inside a top-level
+/// JSON object (`section`), keeping sibling keys and the rest of the file.
+pub fn set_in(section: &str, key: &str, value: Value) -> Result<(), String> {
+    write_merged(|current| merged_in(current, section, key, value))
+}
+
+fn write_merged(merge: impl FnOnce(Option<&str>) -> Result<String, String>) -> Result<(), String> {
     let _writing = WRITING.lock().unwrap_or_else(|e| e.into_inner());
     let p = path();
     let current = std::fs::read_to_string(&p).ok();
-    let text = merged(current.as_deref(), key, value).map_err(|e| format!("{}: {e}", p.display()))?;
+    let text = merge(current.as_deref()).map_err(|e| format!("{}: {e}", p.display()))?;
     std::fs::create_dir_all(crate::platform::config_dir()).map_err(|e| e.to_string())?;
     // Written beside and moved over, so a reader never sees half a file.
     let tmp = p.with_extension("json.gpui-tmp");
@@ -80,20 +90,41 @@ pub fn set(key: &str, value: Value) -> Result<(), String> {
 
 /// The file's text with `key` set: everything else as it was.
 fn merged(current: Option<&str>, key: &str, value: Value) -> Result<String, String> {
-    let mut obj = match current {
-        Some(text) if !text.trim().is_empty() => match serde_json::from_str::<Value>(text) {
-            Ok(Value::Object(o)) => o,
-            _ => return Err("not a JSON object; not changed".into()),
-        },
-        _ => Map::new(),
-    };
+    let mut obj = parse_root(current)?;
     obj.insert(key.to_string(), value);
     serde_json::to_string_pretty(&Value::Object(obj)).map_err(|e| e.to_string())
 }
 
+/// The file's text with `section.key` set (or removed if `Value::Null`).
+fn merged_in(current: Option<&str>, section: &str, key: &str, value: Value) -> Result<String, String> {
+    let mut obj = parse_root(current)?;
+    let entry = obj.entry(section.to_string()).or_insert_with(|| Value::Object(Map::new()));
+    if !entry.is_object() {
+        *entry = Value::Object(Map::new());
+    }
+    if let Value::Object(sub) = entry {
+        if value.is_null() {
+            sub.remove(key);
+        } else {
+            sub.insert(key.to_string(), value);
+        }
+    }
+    serde_json::to_string_pretty(&Value::Object(obj)).map_err(|e| e.to_string())
+}
+
+fn parse_root(current: Option<&str>) -> Result<Map<String, Value>, String> {
+    match current {
+        Some(text) if !text.trim().is_empty() => match serde_json::from_str::<Value>(text) {
+            Ok(Value::Object(o)) => Ok(o),
+            _ => Err("not a JSON object; not changed".into()),
+        },
+        _ => Ok(Map::new()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::merged;
+    use super::{merged, merged_in};
     use serde_json::{json, Value};
 
     #[test]
@@ -123,5 +154,24 @@ mod tests {
         // A file that does not parse is left alone.
         assert!(merged(Some("{oops"), "agent_yolo", json!(true)).is_err());
         assert!(merged(Some("[1]"), "agent_yolo", json!(true)).is_err());
+    }
+
+    #[test]
+    fn setting_nested_key_preserves_siblings() {
+        let before = r#"{"auto_update": {"enabled": true, "check_interval_hours": 6}, "theme_mode": "dark"}"#;
+        let after: Value = serde_json::from_str(&merged_in(Some(before), "auto_update", "skipped_version", json!("2.0.99")).unwrap()).unwrap();
+        assert_eq!(after["auto_update"]["enabled"], true);
+        assert_eq!(after["auto_update"]["check_interval_hours"], 6);
+        assert_eq!(after["auto_update"]["skipped_version"], "2.0.99");
+        assert_eq!(after["theme_mode"], "dark");
+
+        // Null removes the key while preserving siblings.
+        let cleared: Value = serde_json::from_str(&merged_in(Some(&after.to_string()), "auto_update", "skipped_version", Value::Null).unwrap()).unwrap();
+        assert!(cleared["auto_update"].get("skipped_version").is_none());
+        assert_eq!(cleared["auto_update"]["check_interval_hours"], 6);
+
+        // Fresh file creates the section object.
+        let fresh: Value = serde_json::from_str(&merged_in(None, "auto_update", "enabled", json!(false)).unwrap()).unwrap();
+        assert_eq!(fresh, json!({"auto_update": {"enabled": false}}));
     }
 }
