@@ -95,6 +95,47 @@ pub fn call_slow(method: &str, params: Value, timeout: Duration) -> Result<Value
     call_at_for(&socket(), method, params, timeout)
 }
 
+/// How a Files-tree write asked of seahelm-core went (`CoreGit.WriteOutcome`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum WriteOutcome {
+    Done(Option<String>),
+    /// The filesystem refused the write (`-32060`): show the message and do
+    /// not retry locally.
+    Refused(String),
+    /// The core is unavailable or does not know this worktree: fall back to
+    /// the local filesystem.
+    Unavailable,
+}
+
+const FS_REFUSED: i64 = -32060;
+
+pub fn call_fs_write(method: &str, params: Value) -> WriteOutcome {
+    let Ok(mut stream) = crate::platform::connect(&socket()) else { return WriteOutcome::Unavailable };
+    stream.set_read_timeout(Some(Duration::from_secs(15))).ok();
+    let Ok(mut line) = serde_json::to_vec(&json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params})) else {
+        return WriteOutcome::Unavailable;
+    };
+    line.push(b'\n');
+    if stream.write_all(&line).is_err() {
+        return WriteOutcome::Unavailable;
+    }
+    let mut reply = String::new();
+    if BufReader::new(stream).read_line(&mut reply).is_err() {
+        return WriteOutcome::Unavailable;
+    }
+    let Ok(v) = serde_json::from_str::<Value>(&reply) else { return WriteOutcome::Unavailable };
+    if let Some(e) = v.get("error") {
+        let code = e.get("code").and_then(Value::as_i64);
+        let msg = e.get("message").and_then(Value::as_str).map(str::to_string).unwrap_or_else(|| e.to_string());
+        if code == Some(FS_REFUSED) {
+            return WriteOutcome::Refused(msg);
+        }
+        return WriteOutcome::Unavailable;
+    }
+    let path = v.get("result").and_then(|r| r.get("path")).and_then(Value::as_str).map(str::to_string);
+    WriteOutcome::Done(path)
+}
+
 fn call_at_for(path: &std::path::Path, method: &str, params: Value, timeout: Duration) -> Result<Value, String> {
     let mut stream = crate::platform::connect(path).map_err(|e| e.to_string())?;
     stream.set_read_timeout(Some(timeout)).ok();

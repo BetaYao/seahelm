@@ -32,7 +32,8 @@ mod share_popover;
 mod pane_menu;
 #[path = "browser.rs"]
 mod browser;
-use worktree_menu::{CancelSheet, NewWorktree, RowMenu};
+pub use worktree_menu::CancelSheet;
+use worktree_menu::{NewWorktree, RowMenu};
 use crate::schedules_panel::{self, SchedulesPanel};
 use crate::side_panel::{self, SidePanel};
 
@@ -140,6 +141,7 @@ pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("escape", CancelSheet, Some("NewWorktreeSheet")),
         KeyBinding::new("escape", CancelSheet, Some("RenamePaneSheet")),
+        KeyBinding::new("escape", CancelSheet, Some("FilePromptSheet")),
     ]);
 }
 

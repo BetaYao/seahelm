@@ -9,8 +9,370 @@
 //! core does not answer, this module reads git itself, the merge alone
 //! (`origin/main`, `origin/master`, `main`, `master`).
 
-use std::collections::BTreeSet;
-use std::path::Path;
+use std::collections::{BTreeSet, HashMap};
+use std::path::{Path, PathBuf};
+
+/// Empty Excalidraw scene written by New Canvas, matching macOS's `CanvasFile.emptyScene`.
+pub const EMPTY_CANVAS_SCENE: &str = "{\n  \"type\": \"excalidraw\",\n  \"version\": 2,\n  \"source\": \"seahelm\",\n  \"elements\": [],\n  \"appState\": {},\n  \"files\": {}\n}\n";
+
+pub fn is_canvas(name: &str) -> bool {
+    name.to_ascii_lowercase().ends_with(".excalidraw")
+}
+
+/// One entry in a directory listing (`fs.dir` or local `read_dir`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DirEntry {
+    pub name: String,
+    pub is_dir: bool,
+}
+
+/// Join a worktree root and a `/`-separated relative path with native
+/// separators (on Windows, Win32 Shell APIs like `ParseDisplayName` and
+/// `SHFileOperationW` require `\` rather than `/`).
+pub fn join_rel(worktree: &str, rel: &str) -> PathBuf {
+    let base = if cfg!(windows) { worktree.replace('/', "\\") } else { worktree.to_string() };
+    let mut p = PathBuf::from(base);
+    if !rel.is_empty() {
+        for part in rel.split('/').filter(|s| !s.is_empty()) {
+            p.push(part);
+        }
+    }
+    p
+}
+
+/// Validate a filename entered in New File / New Canvas / New Folder / Rename.
+pub fn validate_entry_name(raw: &str) -> Result<String, String> {
+    let name = raw.trim();
+    if name.is_empty() {
+        return Err("Enter a name.".into());
+    }
+    if name == "." || name == ".." || name.contains('/') || name.contains('\\') {
+        return Err("Name cannot contain path separators.".into());
+    }
+    Ok(name.to_string())
+}
+
+/// Order directory entries: directories first, then files, case-insensitively
+/// (as macOS's `FileTreeOutlineController.ordered`).
+pub fn sort_entries(entries: &mut [DirEntry]) {
+    entries.sort_by(|a, b| {
+        b.is_dir
+            .cmp(&a.is_dir)
+            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+            .then_with(|| a.name.cmp(&b.name))
+    });
+}
+
+/// One directory's entries: seahelm-core's `fs.dir` when it answers, else the
+/// disk directly. Dot-names are omitted unless `show_hidden`.
+pub fn dir_entries(dir: &Path, show_hidden: bool) -> Vec<DirEntry> {
+    let mut entries = crate::core_client::call(
+        "fs.dir",
+        serde_json::json!({"path": dir.to_string_lossy(), "show_hidden": show_hidden}),
+    )
+    .ok()
+    .and_then(|v| {
+        let arr = v.get("entries")?.as_array()?;
+        Some(
+            arr.iter()
+                .filter_map(|e| {
+                    let name = e.get("name")?.as_str()?.to_string();
+                    if name.is_empty() {
+                        return None;
+                    }
+                    let is_dir = e.get("dir").and_then(serde_json::Value::as_bool).unwrap_or(false);
+                    Some(DirEntry { name, is_dir })
+                })
+                .collect::<Vec<_>>(),
+        )
+    })
+    .unwrap_or_else(|| local_dir_entries(dir, show_hidden));
+    sort_entries(&mut entries);
+    entries
+}
+
+fn local_dir_entries(dir: &Path, show_hidden: bool) -> Vec<DirEntry> {
+    let Ok(read) = std::fs::read_dir(dir) else { return Vec::new() };
+    read.filter_map(Result::ok)
+        .filter_map(|e| {
+            let name = e.file_name().to_string_lossy().into_owned();
+            if !show_hidden && name.starts_with('.') {
+                return None;
+            }
+            let is_dir = e.file_type().map(|t| t.is_dir()).unwrap_or(false);
+            Some(DirEntry { name, is_dir })
+        })
+        .collect()
+}
+
+/// Build flattened tree rows from cached per-directory listings (`""` is the
+/// worktree root), preserving empty directories.
+pub fn tree_rows_from_dirs(entries: &HashMap<String, Vec<DirEntry>>, expanded: &BTreeSet<String>) -> Vec<TreeRow> {
+    fn walk(
+        entries: &HashMap<String, Vec<DirEntry>>,
+        dir: &str,
+        depth: usize,
+        expanded: &BTreeSet<String>,
+        out: &mut Vec<TreeRow>,
+    ) {
+        let Some(children) = entries.get(dir) else { return };
+        for child in children {
+            let path = if dir.is_empty() { child.name.clone() } else { format!("{dir}/{}", child.name) };
+            let open = child.is_dir && expanded.contains(&path);
+            out.push(TreeRow {
+                depth,
+                name: child.name.clone(),
+                path: path.clone(),
+                is_dir: child.is_dir,
+                expanded: open,
+            });
+            if open {
+                walk(entries, &path, depth + 1, expanded, out);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(entries, "", 0, expanded, &mut out);
+    out
+}
+
+fn run_write(
+    core: crate::core_client::WriteOutcome,
+    local: impl FnOnce() -> Result<Option<String>, String>,
+) -> Result<Option<String>, String> {
+    use crate::core_client::WriteOutcome;
+    match core {
+        WriteOutcome::Done(path) => Ok(path),
+        WriteOutcome::Refused(msg) => Err(msg),
+        WriteOutcome::Unavailable => local(),
+    }
+}
+
+fn entry_exists(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok()
+}
+
+fn entry_name(path: &Path) -> String {
+    path.file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| path.to_string_lossy().into_owned())
+}
+
+pub fn create_file(path: &Path, text: &str) -> Result<(), String> {
+    let core = crate::core_client::call_fs_write(
+        "fs.create",
+        serde_json::json!({"path": path.to_string_lossy(), "kind": "file", "text": text}),
+    );
+    run_write(core, || {
+        use std::io::Write;
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(path)
+            .map_err(|e| {
+                if e.kind() == std::io::ErrorKind::AlreadyExists {
+                    format!("“{}” already exists.", entry_name(path))
+                } else {
+                    e.to_string()
+                }
+            })?;
+        f.write_all(text.as_bytes()).map_err(|e| e.to_string())?;
+        Ok(Some(path.to_string_lossy().into_owned()))
+    })
+    .map(|_| ())
+}
+
+pub fn create_dir(path: &Path) -> Result<(), String> {
+    let core = crate::core_client::call_fs_write(
+        "fs.create",
+        serde_json::json!({"path": path.to_string_lossy(), "kind": "dir"}),
+    );
+    run_write(core, || {
+        std::fs::create_dir(path).map_err(|e| {
+            if e.kind() == std::io::ErrorKind::AlreadyExists {
+                format!("“{}” already exists.", entry_name(path))
+            } else {
+                e.to_string()
+            }
+        })?;
+        Ok(Some(path.to_string_lossy().into_owned()))
+    })
+    .map(|_| ())
+}
+
+pub fn rename_entry(from: &Path, to: &Path) -> Result<(), String> {
+    let core = crate::core_client::call_fs_write(
+        "fs.rename",
+        serde_json::json!({"from": from.to_string_lossy(), "to": to.to_string_lossy()}),
+    );
+    run_write(core, || {
+        if !entry_exists(from) {
+            return Err(format!("“{}” is gone.", entry_name(from)));
+        }
+        let same_entry = from.parent() == to.parent()
+            && entry_name(from).to_lowercase() == entry_name(to).to_lowercase();
+        if entry_exists(to) && !same_entry {
+            return Err(format!("“{}” already exists.", entry_name(to)));
+        }
+        std::fs::rename(from, to).map_err(|e| e.to_string())?;
+        Ok(Some(to.to_string_lossy().into_owned()))
+    })
+    .map(|_| ())
+}
+
+pub fn duplicate_entry(path: &Path) -> Result<PathBuf, String> {
+    let core = crate::core_client::call_fs_write(
+        "fs.duplicate",
+        serde_json::json!({"path": path.to_string_lossy()}),
+    );
+    let made = run_write(core, || {
+        if !entry_exists(path) {
+            return Err(format!("“{}” is gone.", entry_name(path)));
+        }
+        let dest = copy_name(path);
+        copy_tree(path, &dest).map_err(|e| {
+            let _ = remove_tree(&dest);
+            e.to_string()
+        })?;
+        Ok(Some(dest.to_string_lossy().into_owned()))
+    })?;
+    Ok(made.map(PathBuf::from).unwrap_or_else(|| copy_name(path)))
+}
+
+pub fn trash_entry(path: &Path) -> Result<(), String> {
+    let core = crate::core_client::call_fs_write(
+        "fs.trash",
+        serde_json::json!({"path": path.to_string_lossy()}),
+    );
+    // An older running seahelm-core on Windows may still reply "not supported"
+    // before it is restarted; fall back to local Recycle Bin in that case.
+    let core = match core {
+        crate::core_client::WriteOutcome::Refused(msg) if cfg!(windows) && msg.contains("not supported") => {
+            crate::core_client::WriteOutcome::Unavailable
+        }
+        other => other,
+    };
+    run_write(core, || local_trash(path).map(|()| None)).map(|_| ())
+}
+
+fn copy_name(path: &Path) -> PathBuf {
+    let dir = path.parent().unwrap_or(Path::new("."));
+    let name = entry_name(path);
+    let (base, ext) = match name.rfind('.') {
+        Some(i) if i > 0 => (&name[..i], Some(&name[i + 1..])),
+        _ => (name.as_str(), None),
+    };
+    let named = |suffix: String| match ext {
+        Some(ext) => dir.join(format!("{base} {suffix}.{ext}")),
+        None => dir.join(format!("{base} {suffix}")),
+    };
+    let mut candidate = named("copy".into());
+    let mut n = 2;
+    while entry_exists(&candidate) {
+        candidate = named(format!("copy {n}"));
+        n += 1;
+    }
+    candidate
+}
+
+fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
+    let meta = std::fs::symlink_metadata(from)?;
+    if meta.file_type().is_symlink() {
+        #[cfg(unix)]
+        return std::os::unix::fs::symlink(std::fs::read_link(from)?, to);
+        #[cfg(not(unix))]
+        return std::fs::copy(from, to).map(|_| ());
+    }
+    if meta.is_dir() {
+        std::fs::create_dir(to)?;
+        std::fs::set_permissions(to, meta.permissions())?;
+        for entry in std::fs::read_dir(from)? {
+            let entry = entry?;
+            copy_tree(&entry.path(), &to.join(entry.file_name()))?;
+        }
+        return Ok(());
+    }
+    std::fs::copy(from, to).map(|_| ())
+}
+
+fn remove_tree(path: &Path) -> std::io::Result<()> {
+    match std::fs::symlink_metadata(path) {
+        Ok(m) if m.is_dir() => std::fs::remove_dir_all(path),
+        Ok(_) => std::fs::remove_file(path),
+        Err(_) => Ok(()),
+    }
+}
+
+#[cfg(windows)]
+fn local_trash(path: &Path) -> Result<(), String> {
+    if !entry_exists(path) {
+        return Err(format!("“{}” is gone.", entry_name(path)));
+    }
+    use std::ffi::c_void;
+    const FO_DELETE: u32 = 0x0003;
+    const FOF_SILENT: u16 = 0x0004;
+    const FOF_NOCONFIRMATION: u16 = 0x0010;
+    const FOF_ALLOWUNDO: u16 = 0x0040;
+    const FOF_NOERRORUI: u16 = 0x0400;
+
+    #[cfg_attr(target_pointer_width = "32", repr(C, packed(1)))]
+    #[cfg_attr(not(target_pointer_width = "32"), repr(C))]
+    struct ShFileOpStructW {
+        hwnd: *mut c_void,
+        w_func: u32,
+        p_from: *const u16,
+        p_to: *const u16,
+        f_flags: u16,
+        f_any_operations_aborted: i32,
+        h_name_mappings: *mut c_void,
+        lpsz_progress_title: *const u16,
+    }
+
+    #[link(name = "shell32")]
+    extern "system" {
+        fn SHFileOperationW(lp_file_op: *mut ShFileOpStructW) -> i32;
+    }
+
+    let raw = path.to_string_lossy();
+    let clean = raw.strip_prefix(r"\\?\").unwrap_or(&raw).replace('/', "\\");
+    let wide: Vec<u16> = clean.encode_utf16().chain([0, 0]).collect();
+    let mut op = ShFileOpStructW {
+        hwnd: std::ptr::null_mut(),
+        w_func: FO_DELETE,
+        p_from: wide.as_ptr(),
+        p_to: std::ptr::null(),
+        f_flags: FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_NOERRORUI | FOF_SILENT,
+        f_any_operations_aborted: 0,
+        h_name_mappings: std::ptr::null_mut(),
+        lpsz_progress_title: std::ptr::null(),
+    };
+    let rc = unsafe { SHFileOperationW(&mut op) };
+    if rc != 0 || op.f_any_operations_aborted != 0 {
+        return Err(format!("could not move “{}” to Recycle Bin (error {rc})", entry_name(path)));
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn local_trash(path: &Path) -> Result<(), String> {
+    if !entry_exists(path) {
+        return Err(format!("“{}” is gone.", entry_name(path)));
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let status = std::process::Command::new("osascript")
+            .args(["-e", "on run argv", "-e", "tell application \"Finder\" to delete POSIX file (item 1 of argv)", "-e", "end run", "--"])
+            .arg(path)
+            .output()
+            .map_err(|e| e.to_string())?;
+        if status.status.success() {
+            return Ok(());
+        }
+        return Err(String::from_utf8_lossy(&status.stderr).trim().to_string());
+    }
+    #[cfg(not(target_os = "macos"))]
+    Err(format!("moving “{}” to the trash is not supported on this system", entry_name(path)))
+}
 
 /// Trunk names tried, in order, when picking what to compare against.
 const BASES: &[&str] = &["origin/main", "origin/master", "main", "master"];
@@ -31,6 +393,7 @@ fn git(path: &str, args: &[&str]) -> Option<Vec<u8>> {
 
 /// Every file git would show: tracked, and untracked but not ignored.
 /// Sorted, `/`-separated, relative to the worktree.
+#[cfg(test)]
 pub fn files(path: &str) -> Vec<String> {
     let out = git(path, &["ls-files", "-z", "--cached", "--others", "--exclude-standard"]).unwrap_or_default();
     let set: BTreeSet<String> = split_z(&out).into_iter().collect();
@@ -331,6 +694,7 @@ pub struct TreeRow {
 /// The rows the tree shows for `files` (sorted, `/`-separated) with the
 /// directories in `expanded` open: directories before files at each level,
 /// both by name.
+#[cfg(test)]
 pub fn tree_rows(files: &[String], expanded: &BTreeSet<String>) -> Vec<TreeRow> {
     #[derive(Default)]
     struct Node {
@@ -492,6 +856,81 @@ mod tests {
         let feat = c.committed().next().unwrap();
         assert_eq!((feat.added, feat.removed), (Some(2), Some(0)));
         assert_eq!(files(d), ["base.txt", "feature.txt", "new.txt", "shared.txt"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn dir_tree_includes_empty_dirs_and_respects_hidden() {
+        let dir = std::env::temp_dir().join(format!("sh-gpui-fs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("empty-dir")).unwrap();
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        std::fs::write(dir.join("src/lib.rs"), "").unwrap();
+        std::fs::write(dir.join(".env"), "").unwrap();
+        std::fs::write(dir.join("README.md"), "").unwrap();
+
+        let mut root_no_hidden = local_dir_entries(&dir, false);
+        sort_entries(&mut root_no_hidden);
+        assert_eq!(
+            root_no_hidden.iter().map(|e| (e.name.as_str(), e.is_dir)).collect::<Vec<_>>(),
+            [("empty-dir", true), ("src", true), ("README.md", false)]
+        );
+        let mut root_with_hidden = local_dir_entries(&dir, true);
+        sort_entries(&mut root_with_hidden);
+        assert!(root_with_hidden.iter().any(|e| e.name == ".env"));
+
+        let mut map = HashMap::new();
+        map.insert(String::new(), root_no_hidden);
+        map.insert("src".into(), local_dir_entries(&dir.join("src"), false));
+        let expanded: BTreeSet<String> = ["src".to_string()].into();
+        let rows = tree_rows_from_dirs(&map, &expanded);
+        assert_eq!(
+            rows.iter().map(|r| (r.depth, r.path.as_str(), r.is_dir)).collect::<Vec<_>>(),
+            [(0, "empty-dir", true), (0, "src", true), (1, "src/lib.rs", false), (0, "README.md", false)]
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn validate_entry_name_rejects_separators_and_blanks() {
+        assert_eq!(validate_entry_name("  hello.txt "), Ok("hello.txt".into()));
+        assert!(validate_entry_name("   ").is_err());
+        assert!(validate_entry_name("..").is_err());
+        assert!(validate_entry_name("a/b").is_err());
+        assert!(validate_entry_name(r"a\b").is_err());
+        assert!(is_canvas("sketch.EXCALIDRAW"));
+        assert!(!is_canvas("sketch.txt"));
+    }
+
+    #[test]
+    fn local_crud_creates_renames_duplicates_and_trashes() {
+        let dir = std::env::temp_dir().join(format!("sh-gpui-crud-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let f = dir.join("note.txt");
+        create_file(&f, "hello").unwrap();
+        assert_eq!(std::fs::read_to_string(&f).unwrap(), "hello");
+        assert!(create_file(&f, "dup").is_err());
+
+        let dup = duplicate_entry(&f).unwrap();
+        assert_eq!(dup, dir.join("note copy.txt"));
+        assert_eq!(std::fs::read_to_string(&dup).unwrap(), "hello");
+
+        let renamed = dir.join("renamed.txt");
+        rename_entry(&dup, &renamed).unwrap();
+        assert!(!dup.exists() && renamed.exists());
+
+        let sub = dir.join("sub");
+        create_dir(&sub).unwrap();
+        assert!(sub.is_dir());
+
+        #[cfg(windows)]
+        {
+            trash_entry(&renamed).unwrap();
+            assert!(!renamed.exists());
+        }
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
