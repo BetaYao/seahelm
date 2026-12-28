@@ -681,6 +681,8 @@
   .fp-tools span{flex:1}
   .fp-tools button{background:none;border:0;color:var(--accent);padding:10px;cursor:pointer}
   .fp-tools button:disabled{color:var(--faint)}
+  .fp-tools .fp-dl,.fp-msg .fp-dl{color:var(--accent);text-decoration:none;padding:10px;cursor:pointer}
+  .fp-msg .fp-retry{background:none;border:0;color:var(--accent);padding:6px 10px;cursor:pointer}
   .fp-scroll{overflow:auto;flex:1}
   .fp-grid table{border-spacing:0;min-width:100%;text-align:left}
   .fp-grid :is(th,td){padding:9px 12px;border-bottom:1px solid var(--panel3);vertical-align:top;
@@ -705,7 +707,17 @@
     transform-origin:0 0;will-change:transform}
   .fp-zoom img{max-width:100%;max-height:100%;object-fit:contain;user-select:none;-webkit-user-select:none;
     -webkit-touch-callout:none;pointer-events:none}
-  .fp-pdf{width:100%;height:100%;border:0;background:#fff}
+  .fp-pdf{display:block;width:100%;height:100%;border:0;background:#fff}
+  .fp-pdf-view{display:flex;flex-direction:column;height:100%;font-size:13px;font-variant-numeric:tabular-nums}
+  .fp-pdf-view .fp-tools{border-bottom:1px solid var(--panel3);background:var(--panel)}
+  .fp-pdf-zoom{min-width:52px;text-align:center}
+  .fp-pdf-scroll{background:#161618;-webkit-overflow-scrolling:touch}
+  .fp-pdf-pages{display:flex;flex-direction:column;gap:12px;padding:12px;width:max-content;min-width:100%;box-sizing:border-box}
+  .fp-pdf-page{position:relative;flex:none;margin:0 auto;background:#fff;border-radius:2px;
+    box-shadow:0 2px 10px rgba(0,0,0,.35);overflow:hidden}
+  .fp-pdf-page::before{content:attr(data-page);position:absolute;right:8px;bottom:6px;
+    font-size:11px;color:#999;pointer-events:none}
+  .fp-pdf-canvas{position:relative;display:block;width:100%;height:100%}
   .fp-video{display:block;width:100%;height:100%;object-fit:contain;background:#000}
   /* An HTML file, drawn on white as a browser would: the frame is sandboxed
      and reaches no network (file-preview.js, htmlSrcdoc). */
@@ -1657,8 +1669,16 @@ function linkLost(r){ return !!(r && r.ok === false && r.error && r.error.code =
 const HEARTBEAT_MS = 15000;
 const HEARTBEAT_TIMEOUT_MS = 8000;
 const WAKE_PROBE_TIMEOUT_MS = 4000;
+const TRANSFER_PROBE_TIMEOUT_MS = 20000;
 const CONNECT_TIMEOUT_MS = 15000;
 const AUTH_TIMEOUT_MS = 20000;
+const TRANSFER_METHODS = new Set(['fs.preview.read', 'fs.read', 'file.upload', 'file.upload_part', 'voice.transcribe']);
+
+function hasTransferInFlight(gw){
+  if (!gw || !gw.req) return false;
+  for (const cb of gw.req.values()) if (TRANSFER_METHODS.has(cb.method)) return true;
+  return false;
+}
 
 function probeLink(timeoutMs){
   const gw = S.gw;
@@ -1666,13 +1686,20 @@ function probeLink(timeoutMs){
   // Dead means silent, not slow: on a thin link the reply queues behind
   // whatever is still streaming in, and giving up on a socket that is busy
   // delivering was what looped a slow phone through reconnect after reconnect.
+  const sentAt = performance.now();
+  const allowance = () => hasTransferInFlight(gw) ? Math.max(timeoutMs, TRANSFER_PROBE_TIMEOUT_MS) : timeoutMs;
   const check = () => {
     if (S.gw !== gw || !gw.probe) return;
-    if (performance.now() - (gw.lastRx || 0) < timeoutMs) { gw.probe = setTimeout(check, timeoutMs); return; }
+    if ((gw.lastRx || 0) >= sentAt) { gw.probe = null; return; }
+    const wait = allowance();
+    if (performance.now() - Math.max(sentAt, gw.lastRx || 0) < wait) {
+      gw.probe = setTimeout(check, Math.min(timeoutMs, 2000));
+      return;
+    }
     gw.probe = null;
     dropDeadSocket(gw);
   };
-  gw.probe = setTimeout(check, timeoutMs);
+  gw.probe = setTimeout(check, allowance());
   gwSend('ping', {}, () => { clearTimeout(gw.probe); gw.probe = null; });
 }
 
@@ -2588,10 +2615,12 @@ $('messageTimeline').addEventListener('click', (ev) => {
     if (!ref) return;
     const pane = S.panes.get($('messageTimeline').dataset.key);
     const request = (method, params, cb) => isLinked() ? sendCommand(method, params, cb)
-      : cb({ ok: false, error: { message: "Not connected" } });
+      : cb({ ok: false, error: { code: LINK_LOST, message: "Not connected" } });
     SeahelmFilePreview.open(ref, pane && pane.worktree_path, request, {
       markdown: SeahelmMarkdown.render,
       copy: (text) => copyToClipboard(text).then(() => showActionToast('Copied')).catch(() => showActionToast('Copy failed', true)),
+      pdfjsUrl: './vendor/pdfjs/pdf.min.mjs',
+      pdfjsWorkerUrl: './vendor/pdfjs/pdf.worker.min.mjs',
     });
     return;
   }

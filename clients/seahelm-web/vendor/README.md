@@ -10,3 +10,12 @@ Node builtin the bundle never actually calls.
 Refresh with:
 
     npm pack ghostty-web@<version>   # then copy dist/ghostty-web.js + the stub
+
+`pdfjs/` — `pdfjs-dist` 4.10.38 (`legacy/build/pdf.min.mjs`,
+`legacy/build/pdf.worker.min.mjs`, `cmaps/` and `standard_fonts/`), loaded on
+demand when the timeline file preview opens a PDF so mobile and embedded WebKit
+views render every page instead of only the first.
+
+Refresh with:
+
+    npm pack pdfjs-dist@<version>    # copy legacy/build/pdf*.min.mjs, cmaps/, standard_fonts/, LICENSE

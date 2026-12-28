@@ -4,7 +4,12 @@
 // Run:  node devbroker/file-preview-test.js
 'use strict';
 
-const { parse, resolve, kindOf, tablePage, numbered, htmlSrcdoc, HTML_CSP } = require('../file-preview.js');
+const path = require('path');
+const { pathToFileURL } = require('url');
+const {
+  parse, resolve, kindOf, tablePage, numbered, htmlSrcdoc, HTML_CSP,
+  INLINE_TEXT, BINARY_CHUNK, requestWithRetry, pdfView,
+} = require('../file-preview.js');
 
 let pass = 0, fail = 0;
 const check = (name, got, want) => {
@@ -80,5 +85,259 @@ check('one row per line, the trailing newline not one', (html.match(/fp-line/g) 
 check('the asked line is marked', /class="fp-line on" data-n="2"/.test(html), true);
 check('text is escaped', html.includes('&lt;b&gt;'), true);
 
-console.log(`\n${pass} passed, ${fail} failed`);
-process.exit(fail ? 1 : 0);
+function buildPdf(sizes) {
+  const objs = [
+    '1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj',
+    `2 0 obj << /Type /Pages /Kids [${sizes.map((_, i) => `${i + 3} 0 R`).join(' ')}] /Count ${sizes.length} >> endobj`,
+    ...sizes.map(([w, h], i) => `${i + 3} 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 ${w} ${h}] >> endobj`),
+  ];
+  let out = '%PDF-1.4\n';
+  const offs = [0];
+  for (const o of objs) { offs.push(out.length); out += o + '\n'; }
+  const xref = out.length;
+  out += `xref\n0 ${objs.length + 1}\n0000000000 65535 f \n`;
+  for (let i = 1; i < offs.length; i++) out += String(offs[i]).padStart(10, '0') + ' 00000 n \n';
+  out += `trailer << /Size ${objs.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF`;
+  return new Uint8Array(Buffer.from(out, 'ascii'));
+}
+
+function mockDom() {
+  const makeNode = (tag, cls = '', attrs = {}) => {
+    const listeners = new Map();
+    const node = {
+      tagName: tag.toUpperCase(),
+      className: cls,
+      attrs,
+      dataset: {},
+      style: {},
+      children: [],
+      parentNode: null,
+      textContent: '',
+      disabled: false,
+      onclick: null,
+      scrollTop: 0,
+      clientWidth: 624,
+      clientHeight: 500,
+      width: 0,
+      height: 0,
+      get offsetHeight() { return parseFloat(this.style.height) || 0; },
+      get offsetTop() {
+        if (!this.parentNode) return 0;
+        let y = 12;
+        for (const sib of this.parentNode.children) {
+          if (sib === this) break;
+          y += sib.offsetHeight + 12;
+        }
+        return y;
+      },
+      get scrollHeight() {
+        if (!this.children.length) return 0;
+        let h = 0;
+        for (const c of this.children) h += c.scrollHeight || c.offsetHeight;
+        return h + Math.max(0, this.children.length - 1) * 12 + 24;
+      },
+      appendChild(child) {
+        if (child.tagName === 'FRAGMENT') {
+          for (const c of [...child.children]) this.appendChild(c);
+          child.children.length = 0;
+          return child;
+        }
+        if (child.parentNode) child.parentNode.removeChild(child);
+        child.parentNode = this;
+        this.children.push(child);
+        return child;
+      },
+      removeChild(child) {
+        const i = this.children.indexOf(child);
+        if (i >= 0) { this.children.splice(i, 1); child.parentNode = null; }
+        return child;
+      },
+      addEventListener(type, fn) {
+        if (!listeners.has(type)) listeners.set(type, []);
+        listeners.get(type).push(fn);
+      },
+      dispatch(type, ev = {}) {
+        for (const fn of (listeners.get(type) || [])) fn(ev);
+      },
+      getContext() {
+        return new Proxy({ canvas: this }, {
+          get(t, k) {
+            if (k in t) return t[k];
+            return (...args) => {
+              if (k === 'getTransform') return { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 };
+              if (k === 'createImageData') return { data: new Uint8ClampedArray((args[0] || 1) * (args[1] || 1) * 4) };
+            };
+          },
+          set(t, k, v) { t[k] = v; return true; },
+        });
+      },
+      querySelectorAll(sel) {
+        const out = [];
+        const match = (el) => {
+          if (sel.startsWith('.')) return el.className.split(/\s+/).includes(sel.slice(1));
+          const m = /^\[data-([\w-]+)="([^"]+)"\]$/.exec(sel);
+          if (m) return el.attrs[`data-${m[1]}`] === m[2] || el.dataset[m[1]] === m[2];
+          return el.tagName.toLowerCase() === sel.toLowerCase();
+        };
+        const walk = (el) => {
+          for (const c of el.children) {
+            if (match(c)) out.push(c);
+            walk(c);
+          }
+        };
+        walk(this);
+        return out;
+      },
+      querySelector(sel) { return this.querySelectorAll(sel)[0] || null; },
+    };
+    return node;
+  };
+
+  let rawHtml = '';
+  const body = makeNode('div', 'fp-body');
+  Object.defineProperty(body, 'innerHTML', {
+    get() { return rawHtml; },
+    set(v) {
+      rawHtml = String(v);
+      body.children = [];
+      if (rawHtml.includes('fp-pdf-view')) {
+        const view = makeNode('div', 'fp-pdf-view');
+        const tools = makeNode('div', 'fp-tools');
+        tools.appendChild(makeNode('span', 'fp-pdf-status'));
+        tools.appendChild(makeNode('button', '', { 'data-zoom': 'out' }));
+        tools.appendChild(makeNode('button', 'fp-pdf-zoom', { 'data-zoom': 'fit' }));
+        tools.appendChild(makeNode('button', '', { 'data-zoom': 'in' }));
+        if (rawHtml.includes('fp-dl')) tools.appendChild(makeNode('a', 'fp-dl'));
+        const scroll = makeNode('div', 'fp-scroll fp-pdf-scroll');
+        scroll.appendChild(makeNode('div', 'fp-pdf-pages'));
+        view.appendChild(tools);
+        view.appendChild(scroll);
+        body.appendChild(view);
+      } else if (rawHtml.includes('fp-msg')) {
+        const msg = makeNode('div', 'fp-msg');
+        msg.textContent = rawHtml.replace(/<[^>]+>/g, '');
+        body.appendChild(msg);
+      } else if (rawHtml.includes('fp-pdf')) {
+        body.appendChild(makeNode('iframe', 'fp-pdf'));
+      }
+    },
+  });
+
+  const doc = {
+    baseURI: pathToFileURL(path.resolve(__dirname, '../index.html')).href,
+    defaultView: { devicePixelRatio: 2 },
+    createElement: (tag) => makeNode(tag),
+    createDocumentFragment: () => makeNode('fragment'),
+  };
+  return { doc, body };
+}
+
+const settle = async (rounds = 12) => {
+  for (let i = 0; i < rounds; i++) await new Promise((r) => setTimeout(r, 5));
+};
+
+(async () => {
+  console.log('pdf');
+  const pdfBytes = buildPdf([[600, 800], [600, 800], [800, 400]]);
+  const { doc, body } = mockDom();
+  // Split into two chunks to verify chunk concatenation before PDF.js reads it.
+  const chunks = [pdfBytes.slice(0, 120), pdfBytes.slice(120)];
+  const handle = pdfView(doc, body, chunks, {
+    name: 'spec.pdf', fileName: 'spec.pdf', objectUrl: 'blob:test/spec',
+  });
+  await handle.promise;
+  await settle();
+
+  const pages = body.querySelectorAll('.fp-pdf-page');
+  check('all pages created, not just page 1', pages.map((p) => p.dataset.page), ['1', '2', '3']);
+  check('status shows page 1 of 3', body.querySelector('.fp-pdf-status').textContent, 'Page 1 / 3');
+  check('download link included', !!body.querySelector('.fp-dl'), true);
+  check('visible window pre-renders pages 1 and 2 while page 3 waits off-screen', body.querySelectorAll('canvas').length, 2);
+  check('portrait page 1 aspect ratio', [pages[0].style.width, pages[0].style.height], ['600px', '800px']);
+
+  const scroll = body.querySelector('.fp-pdf-scroll');
+  scroll.scrollTop = pages[2].offsetTop;
+  scroll.dispatch('scroll');
+  await settle();
+  check('scrolling to page 3 renders page 3 and updates indicator',
+    [body.querySelector('.fp-pdf-status').textContent, body.querySelectorAll('canvas').length], ['Page 3 / 3', 3]);
+  check('landscape page 3 aspect ratio updated on render', [pages[2].style.width, pages[2].style.height], ['600px', '300px']);
+
+  body.querySelector('[data-zoom="in"]').onclick();
+  await settle();
+  check('zoom in updates toolbar and page width', [body.querySelector('.fp-pdf-zoom').textContent, pages[0].style.width], ['125%', '750px']);
+  body.querySelector('[data-zoom="fit"]').onclick();
+  await settle();
+  check('zoom fit resets to 100%', [body.querySelector('.fp-pdf-zoom').textContent, pages[0].style.width], ['100%', '600px']);
+
+  const canvasesBeforeDestroy = body.querySelectorAll('canvas');
+  handle.destroy();
+  check('destroy releases every canvas backing buffer',
+    canvasesBeforeDestroy.every((c) => c.width === 0 && c.height === 0) && body.querySelectorAll('canvas').length === 0, true);
+
+  // Jump to requested page (`report.pdf:8`) and bound live canvases on long PDFs.
+  const tenPageBytes = buildPdf(Array.from({ length: 10 }, () => [600, 800]));
+  const m2 = mockDom();
+  const h2 = pdfView(m2.doc, m2.body, [tenPageBytes], {
+    name: 'long.pdf:8', fileName: 'long.pdf', initialPage: 8,
+  }, { maxLiveCanvases: 3 });
+  await h2.promise;
+  await settle(20);
+  check('initialPage jumps to requested page', m2.body.querySelector('.fp-pdf-status').textContent, 'Page 8 / 10');
+  const scroll2 = m2.body.querySelector('.fp-pdf-scroll');
+  scroll2.scrollTop = 0;
+  scroll2.dispatch('scroll');
+  await settle(20);
+  check('all 10 page slots stay in flow while off-screen canvases evict',
+    [m2.body.querySelectorAll('.fp-pdf-page').length, m2.body.querySelectorAll('canvas').length <= 5], [10, true]);
+  h2.destroy();
+
+  // Corrupt PDF shows a clear message rather than throwing unhandled rejections.
+  const m3 = mockDom();
+  const h3 = pdfView(m3.doc, m3.body, [new Uint8Array([1, 2, 3, 4])], {
+    name: 'bad.pdf', fileName: 'bad.pdf', objectUrl: 'blob:test/bad',
+  });
+  await h3.promise;
+  check('corrupt pdf reports an error message', /Could not render this PDF/.test(m3.body.querySelector('.fp-msg').textContent), true);
+  h3.destroy();
+
+  console.log('chunking and reconnect retry');
+  check('preview chunks fit well under 1 MiB tunnel frame caps',
+    [INLINE_TEXT, BINARY_CHUNK], [256 << 10, 256 << 10]);
+
+  let calls = 0, retries = 0;
+  const recovered = await new Promise((done) => {
+    requestWithRetry((_m, _p, cb) => {
+      calls++;
+      if (calls === 1) cb({ ok: false, error: { code: 'link-lost', message: 'Connection lost' } });
+      else if (calls === 2) cb({ ok: false, error: { message: 'Not connected' } });
+      else cb({ ok: true, result: { kind: 'text', text: 'ok' } });
+    }, 'fs.preview.read', { path: '/a' }, {
+      retryDelays: [5, 5, 5],
+      onRetry: (n) => { retries = n; },
+    }, done);
+  });
+  check('transient link-lost and not-connected errors retry and recover',
+    [calls, retries, recovered.ok && recovered.result.text], [3, 2, 'ok']);
+
+  let permCalls = 0;
+  const perm = await new Promise((done) => {
+    requestWithRetry((_m, _p, cb) => {
+      permCalls++;
+      cb({ ok: false, error: { code: -32602, message: 'not inside a worktree' } });
+    }, 'fs.preview.read', { path: '/b' }, { retryDelays: [5, 5] }, done);
+  });
+  check('non-link errors fail immediately without retry', [permCalls, perm.ok], [1, false]);
+
+  let cancelledCalls = 0, cancelledDone = false;
+  const cancel = requestWithRetry((_m, _p, cb) => {
+    cancelledCalls++;
+    cb({ ok: false, error: { code: 'link-lost', message: 'Connection lost' } });
+  }, 'fs.preview.read', { path: '/c' }, { retryDelays: [30, 30] }, () => { cancelledDone = true; });
+  cancel();
+  await settle(10);
+  check('cancelling stops pending reconnect retries', [cancelledCalls, cancelledDone], [1, false]);
+
+  console.log(`\n${pass} passed, ${fail} failed`);
+  process.exit(fail ? 1 : 0);
+})();

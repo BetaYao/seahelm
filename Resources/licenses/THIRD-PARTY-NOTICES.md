@@ -23,6 +23,7 @@ Seahelm's own source is licensed separately under the MIT License; see [`LICENSE
 | [TextStory](https://github.com/ChimeHQ/TextStory) | 0.9.2 | BSD-3-Clause |
 | [TextFormation](https://github.com/ChimeHQ/TextFormation) | 0.9.0 | BSD-3-Clause |
 | [swift-collections](https://github.com/apple/swift-collections) | 1.6.0 | Apache-2.0 |
+| [PDF.js (`pdfjs-dist`, in seahelm-web)](https://github.com/mozilla/pdf.js) | 4.10.38 | Apache-2.0 (+ BSD-3-Clause CMaps/Foxit fonts, SIL OFL 1.1 Liberation Sans) |
 
 Build-time only, not distributed: SwiftLintPlugin (lint phase), XcodeGen.
 
@@ -750,4 +751,11 @@ Apache License
     you may redistribute such product without providing attribution as would
     otherwise be required by Sections 4(a), 4(b) and 4(d) of the License.
 ```
+
+### PDF.js (`pdfjs-dist`, in seahelm-web)
+
+https://github.com/mozilla/pdf.js — Apache-2.0 (see Apache License 2.0 text above, and `Contents/Resources/seahelm-web/vendor/pdfjs/pdfjs.LICENSE`).
+
+Bundled CMap files (`vendor/pdfjs/cmaps/LICENSE`) are Copyright 1990-2009 Adobe Systems Incorporated under BSD-3-Clause. Bundled fallback fonts (`vendor/pdfjs/standard_fonts/`) include PDFium/Foxit fonts under BSD-3-Clause (`LICENSE_FOXIT`) and Liberation Sans under SIL Open Font License 1.1 (`LICENSE_LIBERATION`).
+
 

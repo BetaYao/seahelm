@@ -547,8 +547,18 @@ impl Session {
                 }
                 self.core("pane.send_text", p).await
             }
-            // Seconds of git, or a session to start: answered when done.
-            "worktree.create" | "pane.new" | "worktree.delete" => {
+            // Seconds of git, disk reads, or a session to start: answered off
+            // the select loop so pings and broadcast streams never stall.
+            "worktree.create"
+            | "pane.new"
+            | "worktree.delete"
+            | "fs.preview.read"
+            | "fs.read"
+            | "fs.list"
+            | "fs.dir"
+            | "git.diff"
+            | "git.changes"
+            | "git.stats" => {
                 let gw = self.gw.clone();
                 let out = self.out.clone();
                 let id = id.clone();
