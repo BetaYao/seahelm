@@ -90,3 +90,26 @@ fn run_types_into_a_shell_session() {
     s.wait_for("history", "w3", "typed-in");
     let _ = s.cli(&["kill", "w3"]);
 }
+
+#[test]
+fn ctrl_c_interrupts_a_running_process() {
+    // Regression: spawning the daemon with CREATE_NEW_PROCESS_GROUP set
+    // CONSOLE_IGNORE_CTRL_C on the daemon and every ConPTY child inherited it,
+    // silently dropping Ctrl+C (0x03).
+    let s = Space::new("ctrlc");
+    let out = s.cli(&["new", "w4", "--", "ping", "-n", "60", "127.0.0.1"]);
+    assert!(out.status.success(), "new: {}", String::from_utf8_lossy(&out.stderr));
+    s.wait_for("history", "w4", "127.0.0.1");
+
+    let out = s.cli(&["send", "w4", "\x03"]);
+    assert!(out.status.success(), "send: {}", String::from_utf8_lossy(&out.stderr));
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while s.text(&["list"]).contains("name=w4") {
+        if Instant::now() >= deadline {
+            let _ = s.cli(&["kill", "w4"]);
+            panic!("Ctrl+C (0x03) did not interrupt the running process");
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}

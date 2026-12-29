@@ -64,6 +64,7 @@ impl Lazy {
 }
 
 pub fn serve(socket: &Path, name: &str, argv: &[String], hold: Option<Duration>) -> Result<()> {
+    crate::platform::enable_ctrl_c();
     let mut command = match argv.split_first() {
         Some((program, args)) => {
             let mut c = CommandBuilder::new(program);

@@ -6,22 +6,22 @@ final class ChromeCollapseUITests: SeahelmUITestCase {
     func testCommandBCollapsesSidebarChrome() {
         let chrome = page.chrome
 
-        // Expanded: theme / First Mate icons are hosted in the sidebar header.
+        // Expanded: First Mate / Files icons are hosted in the sidebar header.
         XCTAssertTrue(
-            chrome.themeButton.waitForExistence(timeout: 15),
-            "Expected chrome.icon.theme after launch (sidebar header)"
+            chrome.firstMateButton.waitForExistence(timeout: 15),
+            "Expected chrome.icon.firstMate after launch (sidebar header)"
         )
         XCTAssertTrue(
-            chrome.firstMateButton.waitForExistence(timeout: 5),
-            "Expected chrome.icon.firstMate after launch"
+            chrome.filesButton.waitForExistence(timeout: 5),
+            "Expected chrome.icon.files after launch"
         )
 
         page.app.typeKey("b", modifierFlags: .command)
 
         // Collapsed: icons remain reachable on the terminal header; expand control present.
         XCTAssertTrue(
-            chrome.themeButton.waitForExistence(timeout: 5),
-            "Expected chrome.icon.theme after ⌘B (terminal header)"
+            chrome.firstMateButton.waitForExistence(timeout: 5),
+            "Expected chrome.icon.firstMate after ⌘B (terminal header)"
         )
         XCTAssertTrue(
             chrome.sidebarToggle.waitForExistence(timeout: 5),

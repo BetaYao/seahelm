@@ -25,6 +25,7 @@ use crate::workspace::CancelSheet;
 
 const HEADER_H: f32 = 34.0;
 const ROW_H: f32 = 22.0;
+#[allow(dead_code)]
 const LINE_H: f32 = 17.0;
 
 /// The panel asks its owner to close it (its ×): the fleet comes back.
@@ -857,6 +858,7 @@ pub fn panel_header(title: &str) -> gpui::Div {
 
 /// A file's lines, drawn only where on screen; long lines are cut at the
 /// panel's edge.
+#[allow(dead_code)]
 pub fn code_lines(id: &'static str, lines: Vec<SharedString>) -> impl IntoElement {
     uniform_list(id, lines.len(), move |range, _window, _cx| {
         range

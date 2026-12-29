@@ -7,6 +7,7 @@ Build and launch the GPUI Seahelm client on Windows (counterpart to ./run.sh on 
 .\run.ps1 -Release
 .\run.ps1 -CleanRestart
 .\run.ps1 -SkipDaemons -DebugKeys
+.\run.ps1 -Wait
 .\run.ps1 -Session test-pane
 #>
 [CmdletBinding()]
@@ -15,6 +16,7 @@ param(
     [switch]$CleanRestart,
     [switch]$SkipDaemons,
     [switch]$KillAll,
+    [switch]$Wait,
     [switch]$DebugKeys,
     [switch]$Stats,
     [string]$Session
@@ -77,32 +79,34 @@ if (-not (Test-Path $VtLib)) {
 $Exe = Join-Path $GpuiDir "target\$Profile\seahelm-gpui.exe"
 $ExeFull = [System.IO.Path]::GetFullPath($Exe)
 
-# Stop previously launched dev seahelm-gpui before linking so Windows does not
-# reject overwriting the running .exe. Leave any separately installed Seahelm
-# GPUI instance alone unless -KillAll is passed, and never kill seahelmd
-# (killing seahelmd ends active terminal sessions).
-$Running = @(Get-Process -Name "seahelm-gpui" -ErrorAction SilentlyContinue)
-$ToStop = @()
-foreach ($proc in $Running) {
-    $procPath = $null
-    try { $procPath = $proc.Path } catch {}
-    if ($KillAll -or ($procPath -and ([System.IO.Path]::GetFullPath($procPath) -ieq $ExeFull))) {
-        $ToStop += $proc
+# Stop previously launched dev seahelm-gpui before overwriting/deleting the .exe.
+# Leave any separately installed Seahelm GPUI instance alone unless -KillAll is
+# passed, and never kill seahelmd (killing seahelmd ends active terminal sessions).
+function Stop-ExistingDevGpui {
+    $Running = @(Get-Process -Name "seahelm-gpui" -ErrorAction SilentlyContinue)
+    $ToStop = @()
+    foreach ($proc in $Running) {
+        $procPath = $null
+        try { $procPath = $proc.Path } catch {}
+        if ($KillAll -or ($procPath -and ([System.IO.Path]::GetFullPath($procPath) -ieq $ExeFull))) {
+            $ToStop += $proc
+        }
     }
-}
-if ($ToStop.Count -gt 0) {
-    Write-Host "==> Stopping existing dev seahelm-gpui..."
-    foreach ($proc in $ToStop) {
-        Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
-    }
-    for ($i = 0; $i -lt 50; $i++) {
-        $stillUp = $ToStop | Where-Object { Get-Process -Id $_.Id -ErrorAction SilentlyContinue }
-        if (-not $stillUp) { break }
-        Start-Sleep -Milliseconds 100
+    if ($ToStop.Count -gt 0) {
+        Write-Host "==> Stopping existing dev seahelm-gpui..."
+        foreach ($proc in $ToStop) {
+            Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
+        }
+        for ($i = 0; $i -lt 50; $i++) {
+            $stillUp = $ToStop | Where-Object { Get-Process -Id $_.Id -ErrorAction SilentlyContinue }
+            if (-not $stillUp) { break }
+            Start-Sleep -Milliseconds 100
+        }
     }
 }
 
 if ($CleanRestart) {
+    Stop-ExistingDevGpui
     Write-Host "==> Performing clean restart (clearing clients\gpui\target)..."
     $GpuiTarget = Join-Path $GpuiDir "target"
     if (Test-Path $GpuiTarget) {
@@ -114,6 +118,10 @@ $CargoArgs = @("build", "--locked")
 if ($Release) {
     $CargoArgs += "--release"
 }
+
+# Stop existing dev seahelm-gpui before stopping seahelm-core so the running
+# window's watchdog does not respawn seahelm-core mid-build.
+Stop-ExistingDevGpui
 
 if (-not $SkipDaemons) {
     # Restart seahelm-core so the rebuilt binary takes over the named pipe
@@ -207,8 +215,71 @@ if ($Session) {
 
 Write-Host "==> Launching Seahelm GPUI ($Exe)"
 Write-Host "    Logs: $OutLog | $ErrLog"
-if ($LaunchArgs.Count -gt 0) {
-    Start-Process -FilePath $Exe -ArgumentList $LaunchArgs -WorkingDirectory $Root -RedirectStandardOutput $OutLog -RedirectStandardError $ErrLog
+if ($Wait) {
+    $StartParams = @{
+        FilePath               = $Exe
+        WorkingDirectory       = $Root
+        RedirectStandardOutput = $OutLog
+        RedirectStandardError  = $ErrLog
+    }
+    if ($LaunchArgs.Count -gt 0) {
+        $StartParams["ArgumentList"] = $LaunchArgs
+    }
+    Write-Host "    Waiting for Seahelm GPUI to exit (-Wait)..."
+    $proc = Start-Process @StartParams -PassThru -Wait
+    if ($null -ne $proc -and $null -ne $proc.ExitCode) {
+        exit $proc.ExitCode
+    }
 } else {
-    Start-Process -FilePath $Exe -WorkingDirectory $Root -RedirectStandardOutput $OutLog -RedirectStandardError $ErrLog
+    # Launch via WMI (Win32_Process.Create) so the new GUI process breaks completely
+    # free of the caller's ConPTY console group and any Windows Job Object
+    # (JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE) when run.ps1 is invoked inside a
+    # Seahelm terminal pane or an AI agent session, while hiding the debug
+    # build's auxiliary console window.
+    $LauncherCmd = Join-Path $LogDir "launch-gpui.cmd"
+    $QuotedArgs = ($LaunchArgs | ForEach-Object { "`"$($_ -replace '"', '\"')`"" }) -join " "
+    $ExtraPathPrefix = ($ExtraPaths | Where-Object { Test-Path $_ }) -join ";"
+    $CmdLines = @(
+        "@echo off",
+        "cd /d `"$Root`""
+    )
+    if ($ExtraPathPrefix) { $CmdLines += "set `"PATH=$ExtraPathPrefix;%PATH%`"" }
+    if ($DebugKeys) { $CmdLines += "set `"SEAHELM_GPUI_KEYS=1`"" }
+    if ($Stats)     { $CmdLines += "set `"SEAHELM_GPUI_STATS=1`"" }
+    $ExecLine = "`"$Exe`""
+    if ($QuotedArgs) { $ExecLine += " $QuotedArgs" }
+    $ExecLine += " > `"$OutLog`" 2> `"$ErrLog`""
+    $CmdLines += $ExecLine
+    [System.IO.File]::WriteAllLines($LauncherCmd, $CmdLines, [System.Text.Encoding]::Default)
+
+    $LaunchedDetached = $false
+    try {
+        $Startup = New-CimInstance -ClassName Win32_ProcessStartup -ClientOnly -Property @{
+            ShowWindow = [uint16]0
+        }
+        $Res = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{
+            CommandLine               = "cmd.exe /d /c `"$LauncherCmd`""
+            CurrentDirectory          = $Root
+            ProcessStartupInformation = $Startup
+        }
+        if ($Res.ReturnValue -eq 0) {
+            $LaunchedDetached = $true
+        }
+    } catch {
+        $LaunchedDetached = $false
+    }
+
+    if (-not $LaunchedDetached) {
+        $StartParams = @{
+            FilePath               = $Exe
+            WorkingDirectory       = $Root
+            WindowStyle            = "Hidden"
+            RedirectStandardOutput = $OutLog
+            RedirectStandardError  = $ErrLog
+        }
+        if ($LaunchArgs.Count -gt 0) {
+            $StartParams["ArgumentList"] = $LaunchArgs
+        }
+        Start-Process @StartParams
+    }
 }

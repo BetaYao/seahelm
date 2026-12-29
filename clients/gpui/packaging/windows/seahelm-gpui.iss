@@ -68,6 +68,16 @@ Name: "{group}\Seahelm GPUI"; Filename: "{app}\seahelm-gpui.exe"; IconFilename: 
 Name: "{group}\{cm:UninstallProgram,Seahelm GPUI}"; Filename: "{uninstallexe}"
 Name: "{autodesktop}\Seahelm GPUI"; Filename: "{app}\seahelm-gpui.exe"; IconFilename: "{app}\seahelm.ico"; Tasks: desktopicon
 
+[Registry]
+; Register per-user seahelm:// URL handler and toast AppUserModelId so clicking
+; a Windows notification focuses the running window and jumps to the pane.
+Root: HKCU; Subkey: "Software\Classes\seahelm"; ValueType: string; ValueName: ""; ValueData: "URL:Seahelm Protocol"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\seahelm"; ValueType: string; ValueName: "URL Protocol"; ValueData: ""
+Root: HKCU; Subkey: "Software\Classes\seahelm\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: """{app}\seahelm-gpui.exe"",0"
+Root: HKCU; Subkey: "Software\Classes\seahelm\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\seahelm-gpui.exe"" --open-url ""%1"""
+Root: HKCU; Subkey: "Software\Classes\AppUserModelId\Seahelm.GPUI"; ValueType: string; ValueName: "DisplayName"; ValueData: "Seahelm"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\AppUserModelId\Seahelm.GPUI"; ValueType: string; ValueName: "IconUri"; ValueData: "{app}\seahelm.ico"
+
 [Run]
 Filename: "{app}\seahelm-gpui.exe"; Description: "{cm:LaunchProgram,Seahelm GPUI}"; Flags: nowait postinstall skipifsilent
 

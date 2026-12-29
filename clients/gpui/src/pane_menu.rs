@@ -5,6 +5,7 @@
 use gpui::{anchored, deferred, div, point, prelude::*, px, ClickEvent, Context, Focusable, MouseButton, Pixels, Point};
 
 use super::Workspace;
+use crate::platform::Shortcut;
 use crate::split::{Axis, LeafId};
 use crate::terminal_view::ContextMenuRequested;
 use crate::tokens::{self, SYSTEM};
@@ -61,18 +62,18 @@ impl Workspace {
             .text_size(px(12.5))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
         menu = menu
-            .child(item("pm-split-h", "Split Horizontally", true).on_click(cx.listener(|w, _: &ClickEvent, window, cx| {
+            .child(item("pm-split-h", "Split Horizontally", true, Some(Shortcut::SplitRight)).on_click(cx.listener(|w, _: &ClickEvent, window, cx| {
                 w.pane_menu = None;
                 w.split(Axis::Horizontal, window, cx);
             })))
-            .child(item("pm-split-v", "Split Vertically", true).on_click(cx.listener(|w, _: &ClickEvent, window, cx| {
+            .child(item("pm-split-v", "Split Vertically", true, Some(Shortcut::SplitDown)).on_click(cx.listener(|w, _: &ClickEvent, window, cx| {
                 w.pane_menu = None;
                 w.split(Axis::Vertical, window, cx);
             })))
             .child(separator());
         if let (Some(rel), Some(root)) = (m.preview.clone(), self.fleet.find(&m.worktree).map(|i| i.worktree_path.clone())) {
             menu = menu
-                .child(item("pm-preview", "Preview", true).on_click(cx.listener(move |w, _: &ClickEvent, _, cx| {
+                .child(item("pm-preview", "Preview", true, None).on_click(cx.listener(move |w, _: &ClickEvent, _, cx| {
                     w.pane_menu = None;
                     w.open_in_browser(crate::side_panel::OpenItem::File { worktree: root.clone(), path: rel.clone() }, cx);
                 })))
@@ -81,11 +82,11 @@ impl Workspace {
         if let Some(link) = m.link.clone() {
             let copy = link.clone();
             menu = menu
-                .child(item("pm-open-link", "Open Link in Browser", true).on_click(cx.listener(move |w, _: &ClickEvent, _, cx| {
+                .child(item("pm-open-link", "Open Link in Browser", true, None).on_click(cx.listener(move |w, _: &ClickEvent, _, cx| {
                     cx.open_url(&link);
                     w.close_pane_menu(cx);
                 })))
-                .child(item("pm-copy-link", "Copy Link", true).on_click(cx.listener(move |w, _: &ClickEvent, _, cx| {
+                .child(item("pm-copy-link", "Copy Link", true, None).on_click(cx.listener(move |w, _: &ClickEvent, _, cx| {
                     cx.write_to_clipboard(gpui::ClipboardItem::new_string(copy.clone()));
                     w.close_pane_menu(cx);
                 })))
@@ -94,7 +95,7 @@ impl Workspace {
         let (copy_view, paste_view) = (view.clone(), view.clone());
         let can_paste = cx.read_from_clipboard().and_then(|c| c.text()).is_some_and(|t| !t.is_empty());
         menu = menu
-            .child(item("pm-copy", "Copy", m.has_selection).when(m.has_selection, |d| {
+            .child(item("pm-copy", "Copy", m.has_selection, Some(Shortcut::Copy)).when(m.has_selection, |d| {
                 d.on_click(cx.listener(move |w, _: &ClickEvent, _, cx| {
                     if let Some(v) = &copy_view {
                         v.update(cx, |v, cx| v.copy_selection(cx));
@@ -102,7 +103,7 @@ impl Workspace {
                     w.close_pane_menu(cx);
                 }))
             }))
-            .child(item("pm-paste", "Paste", can_paste).when(can_paste, |d| {
+            .child(item("pm-paste", "Paste", can_paste, Some(Shortcut::Paste)).when(can_paste, |d| {
                 d.on_click(cx.listener(move |w, _: &ClickEvent, window, cx| {
                     w.close_pane_menu(cx);
                     if let Some(v) = &paste_view {
@@ -112,18 +113,18 @@ impl Workspace {
                 }))
             }))
             .child(separator())
-            .child(item("pm-rename", "Rename Pane…", true).on_click(cx.listener(move |w, _: &ClickEvent, window, cx| {
+            .child(item("pm-rename", "Rename Pane…", true, None).on_click(cx.listener(move |w, _: &ClickEvent, window, cx| {
                 w.pane_menu = None;
                 w.open_rename(key.clone(), window, cx);
             })))
-            .child(item("pm-sleep", "Sleep Pane", true).when(true, |d| {
+            .child(item("pm-sleep", "Sleep Pane", true, None).when(true, |d| {
                 let (wt, leaf) = (m.worktree.clone(), m.leaf);
                 d.on_click(cx.listener(move |w, _: &ClickEvent, _, cx| {
                     w.pane_menu = None;
                     w.sleep_pane(&wt, leaf, cx);
                 }))
             }))
-            .child(item("pm-close", "Close Pane", can_close).when(can_close, |d| {
+            .child(item("pm-close", "Close Pane", can_close, Some(Shortcut::ClosePane)).when(can_close, |d| {
                 d.on_click(cx.listener(|w, _: &ClickEvent, window, cx| {
                     w.pane_menu = None;
                     w.close_pane(window, cx);
@@ -158,7 +159,7 @@ fn file_in(root: &str, word: &str) -> Option<String> {
     full.strip_prefix(root).ok().map(|r| r.to_string_lossy().replace('\\', "/"))
 }
 
-fn item(id: &'static str, label: &str, enabled: bool) -> gpui::Stateful<gpui::Div> {
+fn item(id: &'static str, label: &str, enabled: bool, shortcut: Option<Shortcut>) -> gpui::Stateful<gpui::Div> {
     div()
         .id(id)
         .mx(px(5.))
@@ -171,7 +172,8 @@ fn item(id: &'static str, label: &str, enabled: bool) -> gpui::Stateful<gpui::Di
         .text_color(tokens::ink())
         .when(enabled, |d| d.cursor_pointer().hover(|s| s.bg(tokens::row_hover())))
         .when(!enabled, |d| d.opacity(0.4))
-        .child(label.to_string())
+        .child(div().flex_1().child(label.to_string()))
+        .when_some(shortcut, |d, s| d.child(div().ml(px(24.)).text_color(tokens::ink_dim()).child(s.label())))
 }
 
 fn separator() -> gpui::Div {

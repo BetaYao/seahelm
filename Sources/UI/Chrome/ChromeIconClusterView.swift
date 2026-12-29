@@ -1,11 +1,10 @@
 import AppKit
 
-/// Shared Theme · First Mate · Files · Schedules icon strip used by both chrome headers.
+/// Shared First Mate · Files · Schedules icon strip used by both chrome headers.
 final class ChromeIconClusterView: NSView {
     weak var delegate: ChromeHeaderDelegate?
 
     private let stack = NSStackView()
-    private let themeButton = ChromeIconButton()
     private let firstMateButton = ChromeIconButton()
     private let filesButton = ChromeIconButton()
     private let schedulesButton = ChromeIconButton()
@@ -50,9 +49,6 @@ final class ChromeIconClusterView: NSView {
         stack.translatesAutoresizingMaskIntoConstraints = false
         addSubview(stack)
 
-        configure(themeButton, symbol: "circle.lefthalf.filled",
-                  identifier: "chrome.icon.theme", label: "Theme",
-                  action: #selector(themeClicked))
         configure(firstMateButton, symbol: "sailboat",
                   identifier: "chrome.icon.firstMate", label: "First Mate",
                   action: #selector(firstMateClicked))
@@ -64,7 +60,7 @@ final class ChromeIconClusterView: NSView {
                   action: #selector(schedulesClicked))
         schedulesButton.toolTip = "Schedules"
 
-        [themeButton, firstMateButton, filesButton, schedulesButton].forEach {
+        [firstMateButton, filesButton, schedulesButton].forEach {
             stack.addArrangedSubview($0)
         }
 
@@ -106,24 +102,18 @@ final class ChromeIconClusterView: NSView {
         firstMateButton.contentTintColor = activePane == .firstMate ? Theme.accent : Self.idleTint
         filesButton.contentTintColor = activePane == .files ? Theme.accent : Self.idleTint
         schedulesButton.contentTintColor = activePane == .schedules ? Theme.accent : Self.idleTint
-        // Theme is never a pane; keep idle tint.
-        themeButton.contentTintColor = Self.idleTint
     }
 
     private func applyWorktreeContext() {
         filesButton.isEnabled = worktreeContextEnabled
         filesButton.alphaValue = worktreeContextEnabled ? 1 : 0.3
-        for button in [firstMateButton, schedulesButton, themeButton] {
+        for button in [firstMateButton, schedulesButton] {
             button.isEnabled = true
             button.alphaValue = 1
         }
     }
 
     // MARK: - Actions
-
-    @objc private func themeClicked() {
-        delegate?.chromeDidToggleTheme()
-    }
 
     @objc private func firstMateClicked() {
         delegate?.chromeDidSelectPane(.firstMate)

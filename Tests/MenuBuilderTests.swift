@@ -47,4 +47,29 @@ final class MenuBuilderTests: XCTestCase {
     func testPairingKeepsItsTitle() {
         XCTAssertTrue(allItems(MenuBuilder.buildMainMenu()).contains { $0.title == "Pair Remote Clients..." })
     }
+
+    /// The terminal's right-click menu surfaces the same shortcuts as the main menu.
+    func testPaneContextMenuShortcuts() {
+        let menu = GhosttyNSView(frame: .zero).makePaneContextMenu()
+        let byTitle = Dictionary(uniqueKeysWithValues: menu.items.filter { !$0.isSeparatorItem }.map { ($0.title, $0) })
+
+        let expected: [(String, String, NSEvent.ModifierFlags)] = [
+            ("Split Horizontally", "d", [.command]),
+            ("Split Vertically", "d", [.command, .shift]),
+            ("Copy", "c", [.command]),
+            ("Paste", "v", [.command]),
+            ("Close Pane", "w", [.command]),
+        ]
+        for (title, key, mods) in expected {
+            guard let item = byTitle[title] else {
+                XCTFail("Missing pane context menu item: \(title)")
+                continue
+            }
+            XCTAssertEqual(item.keyEquivalent, key, title)
+            XCTAssertEqual(item.keyEquivalentModifierMask, mods, title)
+        }
+        for title in ["Rename Pane…", "Sleep Pane"] {
+            XCTAssertEqual(byTitle[title]?.keyEquivalent, "", title)
+        }
+    }
 }

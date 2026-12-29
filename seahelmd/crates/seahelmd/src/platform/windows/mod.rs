@@ -22,7 +22,6 @@ const PIPE_PREFIX: &str = r"\\.\pipe\";
 const MAX_PIPE_NAME: usize = 256;
 
 const DETACHED_PROCESS: u32 = 0x0000_0008;
-const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
 const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
@@ -84,10 +83,16 @@ pub fn session_names() -> Vec<String> {
 }
 
 /// Start the daemon so that it outlives whoever started it: no console of
-/// its own, its own process group, and out of the starter's job — a client
-/// run inside a job (an IDE's terminal, a CI runner) would otherwise take
-/// every session down when it closes. A job that forbids breaking away
-/// refuses the first attempt; the daemon then starts inside it.
+/// its own and out of the starter's job — a client run inside a job (an IDE's
+/// terminal, a CI runner) would otherwise take every session down when it
+/// closes. A job that forbids breaking away refuses the first attempt; the
+/// daemon then starts inside it.
+///
+/// Deliberately omits `CREATE_NEW_PROCESS_GROUP`: Windows implicitly sets
+/// `CONSOLE_IGNORE_CTRL_C` for a new process group and every child spawned
+/// into the daemon's ConPTY would inherit it, causing `Ctrl+C` (`0x03`) to be
+/// silently dropped. `DETACHED_PROCESS` already detaches from the starter's
+/// console.
 pub fn spawn_detached(cmd: &mut Command) -> io::Result<Child> {
     use std::os::windows::process::CommandExt;
     use windows_sys::Win32::Foundation::{SetHandleInformation, HANDLE_FLAG_INHERIT};
@@ -105,13 +110,24 @@ pub fn spawn_detached(cmd: &mut Command) -> io::Result<Child> {
             }
         }
     }
-    cmd.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_BREAKAWAY_FROM_JOB);
+    cmd.creation_flags(DETACHED_PROCESS | CREATE_BREAKAWAY_FROM_JOB);
     match cmd.spawn() {
         Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
-            cmd.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP);
+            cmd.creation_flags(DETACHED_PROCESS);
             cmd.spawn()
         }
         other => other,
+    }
+}
+
+/// Clear any inherited `CONSOLE_IGNORE_CTRL_C` flag before spawning a ConPTY
+/// child, so `Ctrl+C` (`0x03`) delivers `CTRL_C_EVENT` to programs inside the
+/// session even when `seahelmd` itself was started from a parent process that
+/// had Ctrl+C disabled.
+pub fn enable_ctrl_c() {
+    use windows_sys::Win32::System::Console::SetConsoleCtrlHandler;
+    unsafe {
+        SetConsoleCtrlHandler(None, 0);
     }
 }
 

@@ -594,12 +594,16 @@ pub(super) fn sheet_button(id: &'static str, label: &str, primary: bool, busy: b
 
 /// Find the fleet item `path` names, matching slash differences on Windows
 /// (git prints `C:/…`, while paths joined on Windows may carry `\`).
-fn resolve_fleet_id(fleet: &fleet::Snapshot, path: &str) -> Option<String> {
+pub(super) fn resolve_fleet_id(fleet: &fleet::Snapshot, path: &str) -> Option<String> {
+    if path.trim().is_empty() {
+        return None;
+    }
     if let Some(it) = fleet.find(path) {
         return Some(it.id.clone());
     }
     let norm = |s: &str| {
         let s = s.replace('\\', "/");
+        let s = s.strip_prefix("//?/").unwrap_or(&s);
         let s = s.trim_end_matches('/');
         if cfg!(windows) { s.to_ascii_lowercase() } else { s.to_string() }
     };

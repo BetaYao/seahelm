@@ -25,7 +25,6 @@ final class ChromeHeaderPage {
         return app.descendants(matching: .any)[identifier]
     }
 
-    var themeButton: XCUIElement { app.buttons["chrome.icon.theme"] }
     var firstMateButton: XCUIElement { app.buttons["chrome.icon.firstMate"] }
     var filesButton: XCUIElement { app.buttons["chrome.icon.files"] }
     var schedulesButton: XCUIElement { app.buttons["chrome.icon.schedules"] }
@@ -35,7 +34,6 @@ final class ChromeHeaderPage {
         app.groups["chrome.worktreeRow.\(id)"]
     }
 
-    func clickTheme() { themeButton.waitAndClick() }
     func clickFirstMate() { firstMateButton.waitAndClick() }
     func clickFiles() { filesButton.waitAndClick() }
     func clickSchedules() { schedulesButton.waitAndClick() }

@@ -6,7 +6,7 @@
 //! |---|---|---|
 //! | where a session listens | a socket in `/tmp/seahelmd-<uid>/` | a named pipe `\\.\pipe\seahelmd-<user>-<name>` |
 //! | which sessions exist | the socket files there | the pipes with that prefix |
-//! | daemon outlives its starter | `setsid` | detached, own process group, out of any job |
+//! | daemon outlives its starter | `setsid` | detached, out of any job |
 //! | a session's end takes its children | `killpg` | the process tree |
 //! | a process's cwd / name | `proc_pidinfo` (macOS), `/proc` (Linux) | the PEB / the image name |
 //! | the attach CLI's terminal | termios raw mode | console modes |

@@ -376,9 +376,9 @@ fn local_trash(path: &Path) -> Result<(), String> {
 
 /// Trunk names tried, in order, when picking what to compare against.
 const BASES: &[&str] = &["origin/main", "origin/master", "main", "master"];
-/// A preview stops here: the panel is for a look, not an editor.
-const PREVIEW_BYTES: usize = 512 * 1024;
-const PREVIEW_LINES: usize = 5000;
+/// Maximum UTF-8 file size opened into the Browser's editable text view (2 MB,
+/// matching `seahelm-core`'s `MAX_PREVIEW_TEXT`).
+const EDIT_MAX_BYTES: usize = 2 * 1024 * 1024;
 
 fn git_raw(path: &str, args: &[&str]) -> Option<(i32, Vec<u8>)> {
     let mut cmd = crate::platform::command("git");
@@ -619,57 +619,165 @@ fn line_count(b: &[u8]) -> u64 {
     if b.last().is_some_and(|c| *c != b'\n') { n + 1 } else { n }
 }
 
-/// What the Browser shows for a file.
+pub type FileStamp = (std::time::SystemTime, u64);
+
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Preview {
-    Text(Vec<String>),
+pub struct LoadedText {
+    /// UTF-8 contents normalized to `\n` line endings for editing.
+    pub text: String,
+    /// True when the file on disk uses `\r\n` line endings.
+    pub crlf: bool,
+    pub stamp: Option<FileStamp>,
+}
+
+/// What the Browser loads for a file tab: an editable UTF-8 text buffer, or a
+/// read-only status note (binary, directory, missing, oversized).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LoadedFile {
+    Editable(LoadedText),
     Note(String),
 }
 
-/// A file as it is, for the Files tab: the core's read, else the disk here.
-pub fn preview_file(worktree: &str, rel: &str) -> Preview {
-    let p = Path::new(worktree).join(rel);
-    let read = crate::core_client::call("fs.read", serde_json::json!({"path": p.to_string_lossy(), "max_bytes": 4 << 20}));
+pub fn file_stamp(path: &Path) -> Option<FileStamp> {
+    let m = std::fs::metadata(path).ok()?;
+    if m.is_dir() {
+        return None;
+    }
+    Some((m.modified().ok()?, m.len()))
+}
+
+fn normalize_newlines(raw: &str) -> (String, bool) {
+    let crlf = raw.contains("\r\n");
+    let text = if raw.contains('\r') {
+        raw.replace("\r\n", "\n").replace('\r', "\n")
+    } else {
+        raw.to_string()
+    };
+    (text, crlf)
+}
+
+/// Read a worktree file for the Browser editor: `seahelm-core`'s `fs.read`
+/// when available, else local disk. Preserves exact tabs and trailing newlines
+/// while normalizing CRLF to LF in memory (recording `crlf` for save).
+pub fn load_file(worktree: &str, rel: &str) -> LoadedFile {
+    let p = join_rel(worktree, rel);
+    let stamp = file_stamp(&p);
+    let read = crate::core_client::call(
+        "fs.read",
+        serde_json::json!({"path": p.to_string_lossy(), "max_bytes": EDIT_MAX_BYTES}),
+    );
     if let Ok(v) = read {
         let size = v.get("size").and_then(serde_json::Value::as_u64).unwrap_or(0);
         match v.get("kind").and_then(serde_json::Value::as_str) {
-            Some("text") => return text_preview(v.get("text").and_then(serde_json::Value::as_str).unwrap_or("").as_bytes()),
-            Some("binary") => return Preview::Note(format!("Binary file, {}", human_size(size))),
-            Some("too_large") => return Preview::Note(format!("Too large to preview, {}", human_size(size))),
-            // Missing: a directory, or gone; the disk says which.
+            Some("text") => {
+                let raw = v.get("text").and_then(serde_json::Value::as_str).unwrap_or("");
+                let (text, crlf) = normalize_newlines(raw);
+                return LoadedFile::Editable(LoadedText { text, crlf, stamp });
+            }
+            Some("binary") => return LoadedFile::Note(format!("Binary file, {}", human_size(size))),
+            Some("too_large") => return LoadedFile::Note(format!("Too large to edit, {}", human_size(size))),
             _ => {}
         }
     }
-    let Ok(meta) = std::fs::metadata(&p) else { return Preview::Note("Not on disk".into()) };
+    let Ok(meta) = std::fs::metadata(&p) else { return LoadedFile::Note("Not on disk".into()) };
     if meta.is_dir() {
-        return Preview::Note("A directory".into());
+        return LoadedFile::Note("A directory".into());
     }
-    let mut bytes = match std::fs::read(&p) {
+    if meta.len() > EDIT_MAX_BYTES as u64 {
+        return LoadedFile::Note(format!("Too large to edit, {}", human_size(meta.len())));
+    }
+    let bytes = match std::fs::read(&p) {
         Ok(b) => b,
-        Err(e) => return Preview::Note(format!("Cannot read it: {e}")),
+        Err(e) => return LoadedFile::Note(format!("Cannot read it: {e}")),
     };
     if is_binary(&bytes) {
-        return Preview::Note(format!("Binary file, {}", human_size(meta.len())));
+        return LoadedFile::Note(format!("Binary file, {}", human_size(meta.len())));
     }
-    bytes.truncate(PREVIEW_BYTES + 1);
-    text_preview(&bytes)
+    match String::from_utf8(bytes) {
+        Ok(raw) => {
+            let (text, crlf) = normalize_newlines(&raw);
+            LoadedFile::Editable(LoadedText { text, crlf, stamp })
+        }
+        Err(_) => LoadedFile::Note("Cannot edit non-UTF-8 file".into()),
+    }
 }
 
-/// Text as preview lines, cut at the preview's limits.
-fn text_preview(bytes: &[u8]) -> Preview {
-    let mut bytes = bytes.to_vec();
-    let cut = bytes.len() > PREVIEW_BYTES;
-    bytes.truncate(PREVIEW_BYTES);
-    let text = String::from_utf8_lossy(&bytes);
-    let mut lines: Vec<String> = text.lines().take(PREVIEW_LINES).map(expand_tabs).collect();
-    if cut || text.lines().nth(PREVIEW_LINES).is_some() {
-        lines.push(format!("… (first {} lines shown)", lines.len()));
+/// Read the current on-disk UTF-8 text (normalized to `\n`) for external
+/// modification checks.
+pub fn read_disk_text(worktree: &str, rel: &str) -> Option<LoadedText> {
+    match load_file(worktree, rel) {
+        LoadedFile::Editable(t) => Some(t),
+        LoadedFile::Note(_) => None,
     }
-    Preview::Text(lines)
 }
 
-fn expand_tabs(line: &str) -> String {
-    line.replace('\t', "    ")
+/// Persist `text` (`\n`-normalized) back to `worktree/rel`, restoring `\r\n`
+/// when `crlf` is set, and return the updated `FileStamp`.
+pub fn save_file(worktree: &str, rel: &str, text: &str, crlf: bool) -> Result<Option<FileStamp>, String> {
+    let p = join_rel(worktree, rel);
+    let normalized = if text.contains('\r') {
+        text.replace("\r\n", "\n").replace('\r', "\n")
+    } else {
+        text.to_string()
+    };
+    let encoded = if crlf {
+        normalized.replace('\n', "\r\n")
+    } else {
+        normalized
+    };
+    std::fs::write(&p, encoded.as_bytes()).map_err(|e| e.to_string())?;
+    Ok(file_stamp(&p))
+}
+
+/// Open `path` in the OS default application (matching macOS
+/// `BrowserPaneView.openInDefaultApp`). Returns `false` if no default handler
+/// launched so the caller can reveal the file in Finder / Explorer instead.
+pub fn open_in_default_app(path: &Path) -> bool {
+    if !entry_exists(path) {
+        return false;
+    }
+    #[cfg(windows)]
+    {
+        use std::ffi::c_void;
+        #[link(name = "shell32")]
+        extern "system" {
+            fn ShellExecuteW(
+                hwnd: *mut c_void,
+                lp_operation: *const u16,
+                lp_file: *const u16,
+                lp_parameters: *const u16,
+                lp_directory: *const u16,
+                n_show_cmd: i32,
+            ) -> isize;
+        }
+        const SW_SHOWNORMAL: i32 = 1;
+        let op: Vec<u16> = "open\0".encode_utf16().collect();
+        let raw = path.to_string_lossy();
+        let clean = raw.strip_prefix(r"\\?\").unwrap_or(&raw).replace('/', "\\");
+        let file: Vec<u16> = clean.encode_utf16().chain([0]).collect();
+        let rc = unsafe {
+            ShellExecuteW(
+                std::ptr::null_mut(),
+                op.as_ptr(),
+                file.as_ptr(),
+                std::ptr::null(),
+                std::ptr::null(),
+                SW_SHOWNORMAL,
+            )
+        };
+        return rc > 32;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        return crate::platform::command("open")
+            .arg(path)
+            .status()
+            .is_ok_and(|s| s.success());
+    }
+    #[cfg(all(not(windows), not(target_os = "macos")))]
+    {
+        return crate::platform::command("xdg-open").arg(path).spawn().is_ok();
+    }
 }
 
 fn human_size(n: u64) -> String {
@@ -930,6 +1038,37 @@ mod tests {
             trash_entry(&renamed).unwrap();
             assert!(!renamed.exists());
         }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn load_and_save_file_preserve_line_endings_and_tabs() {
+        let dir = std::env::temp_dir().join(format!("sh-gpui-edit-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let wt = dir.to_str().unwrap();
+
+        std::fs::write(dir.join("win.ps1"), "Write-Host\t\"你好\"\r\nexit 0\r\n").unwrap();
+        let LoadedFile::Editable(loaded) = load_file(wt, "win.ps1") else {
+            panic!("expected editable file");
+        };
+        assert!(loaded.crlf);
+        assert_eq!(loaded.text, "Write-Host\t\"你好\"\nexit 0\n");
+
+        save_file(wt, "win.ps1", "Write-Host\t\"已修改\"\nexit 0\n", loaded.crlf).unwrap();
+        assert_eq!(
+            std::fs::read(dir.join("win.ps1")).unwrap(),
+            "Write-Host\t\"已修改\"\r\nexit 0\r\n".as_bytes()
+        );
+
+        std::fs::write(dir.join("unix.sh"), "echo\tok\n").unwrap();
+        let LoadedFile::Editable(lf) = load_file(wt, "unix.sh") else {
+            panic!("expected editable unix file");
+        };
+        assert!(!lf.crlf);
+        save_file(wt, "unix.sh", "echo\tdone\n", lf.crlf).unwrap();
+        assert_eq!(std::fs::read(dir.join("unix.sh")).unwrap(), b"echo\tdone\n");
 
         let _ = std::fs::remove_dir_all(&dir);
     }

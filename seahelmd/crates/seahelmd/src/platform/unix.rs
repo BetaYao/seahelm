@@ -73,6 +73,9 @@ pub fn spawn_detached(cmd: &mut Command) -> std::io::Result<Child> {
     cmd.spawn()
 }
 
+/// Nothing to reset on Unix: `setsid` does not disable `SIGINT`.
+pub fn enable_ctrl_c() {}
+
 /// Whoever holds the terminal: its foreground process group's leader (the
 /// running command, or the shell waiting at its prompt).
 pub fn foreground_pid(master: &dyn portable_pty::MasterPty, _program: Option<u32>) -> Option<u32> {

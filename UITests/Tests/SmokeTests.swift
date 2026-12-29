@@ -3,7 +3,7 @@ import XCTest
 class SmokeTests: SeahelmUITestCase {
     func testSettingsStaysInMainWindowAndReopensAfterClose() {
         let app = page.app
-        XCTAssertTrue(page.chrome.themeButton.waitForExistence(timeout: 15))
+        XCTAssertTrue(page.chrome.firstMateButton.waitForExistence(timeout: 15))
         let windowCount = app.windows.count
         page.settings.open()
         XCTAssertTrue(page.settings.sheet.waitForExistence(timeout: 5))
@@ -22,7 +22,7 @@ class SmokeTests: SeahelmUITestCase {
 
     func testPairMenuOpensSettingsPairingWithoutAnotherWindow() {
         let app = page.app
-        XCTAssertTrue(page.chrome.themeButton.waitForExistence(timeout: 15))
+        XCTAssertTrue(page.chrome.firstMateButton.waitForExistence(timeout: 15))
         let windowCount = app.windows.count
         app.menuBars.menuBarItems["Seahelm"].click()
         app.menuItems["Pair Remote Clients..."].click()
