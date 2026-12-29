@@ -328,7 +328,6 @@ pub fn guarded_call(method: &str, params: &serde_json::Value) -> bool {
         || matches!(
             method,
             "fs.preview.read"
-                | "memory.note"
                 | "memory.undo"
                 | "memory.confirm"
                 | "schedule.update"
@@ -566,11 +565,6 @@ mod tests {
             println!("{pid} {exe}\n    → {:?}", classify(&f));
         }
     }
-}
-
-/// Only the kernel-observed First Mate session gets the note exception; undo belongs to the user.
-pub fn first_mate_memory(method: &str, pid: Option<u32>) -> bool {
-    method == "memory.note" && pid.is_some_and(|pid| gather(pid).chain.iter().any(|p| session_of(p).as_deref() == Some(crate::first_mate::policy::SESSION)))
 }
 
 #[cfg(test)]

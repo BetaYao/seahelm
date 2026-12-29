@@ -1941,8 +1941,7 @@ impl Core {
         }
         if crate::peer::guarded_call(method, &params) {
             let verdict = verdict();
-            let mate_note = crate::peer::first_mate_memory(method, pid);
-            if let Err(e) = if mate_note { Ok(()) } else { self.admit(&verdict, pid, method, &params) } {
+            if let Err(e) = self.admit(&verdict, pid, method, &params) {
                 return Reply::Value(Err(e));
             }
         }
@@ -3162,42 +3161,69 @@ mod peer_gate_tests {
         std::fs::read_to_string(dir.join("audit.jsonl")).unwrap_or_default()
     }
 
-    #[cfg(unix)]
     #[test]
-    fn real_pid_first_mate_can_note_but_cannot_undo_or_confirm() {
-        use std::io::{Write, BufRead};
-        use std::process::{Command, Stdio};
-        struct ChildGuard(std::process::Child);
-        impl Drop for ChildGuard { fn drop(&mut self) { let _=self.0.kill(); let _=self.0.wait(); } }
-        let tmp=tempfile::tempdir().unwrap();
-        // This is a blocking test stub, not a seahelmd/core process or live session.
-        let exe=tmp.path().join("seahelmd");
-        let mut cc=Command::new("cc").args(["-x","c","-o"]).arg(&exe).arg("-").stdin(Stdio::piped()).spawn().unwrap();
-        cc.stdin.take().unwrap().write_all(b"#include <stdio.h>\nint main(void){puts(\"ready\");fflush(stdout);getchar();return 0;}\n").unwrap();
-        assert!(cc.wait().unwrap().success());
-        let mut child=ChildGuard(Command::new(&exe).args(["__serve",fm_policy::SESSION,"--"]).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap());
-        let mut ready=String::new(); std::io::BufReader::new(child.0.stdout.take().unwrap()).read_line(&mut ready).unwrap(); assert_eq!(ready.trim(),"ready");
-        let pid=child.0.id();
-        assert!(crate::peer::first_mate_memory("memory.note",Some(pid)));
-        assert!(!crate::peer::first_mate_memory("memory.undo",Some(pid)));
-        assert!(!crate::peer::first_mate_memory("memory.confirm",Some(pid)));
-        let core=Core::for_test(tmp.path());
-        let repo=tmp.path().join("repo");
-        for text in ["goal: old","don'ts: never deploy"] {
-            let p=json!({"repo":repo,"text":text,"_meta":{"caller":fm_policy::SESSION}});
-            assert!(value(core.clone().call_checked("memory.note",p,Some(pid),agent)).is_ok());
-        }
-        let err=value(core.clone().call_checked("memory.undo",json!({"repo":repo,"_meta":{"caller":fm_policy::SESSION}}),Some(pid),agent)).unwrap_err();
-        assert_eq!(err.code,rpc::FORBIDDEN);
+    fn agents_and_first_mate_can_note_memory_but_cannot_undo_or_confirm() {
+        let tmp = tempfile::tempdir().unwrap();
+        let core = Core::for_test(tmp.path());
+        let repo = tmp.path().join("repo");
+        core.lock().register(seahelm_core_registry::Registration {
+            pane: "seahelm-task-x".into(),
+            alias: None,
+            worktree_path: repo.to_string_lossy().into_owned(),
+            project: "repo".into(),
+            branch: "main".into(),
+            agent_type: AgentType::Antigravity,
+            started_at: None,
+        });
+        // Regular pane agent (and First Mate) can write project memory notes.
+        assert!(value(core.clone().call_checked(
+            "memory.note",
+            json!({"repo": repo, "text": "goal: old", "_meta": {"caller": "seahelm-task-x"}}),
+            Some(1234),
+            agent
+        ))
+        .is_ok());
+        assert!(value(core.clone().call_checked(
+            "memory.note",
+            json!({"repo": repo, "text": "don'ts: never deploy", "_meta": {"caller": fm_policy::SESSION}}),
+            Some(5678),
+            agent
+        ))
+        .is_ok());
+        let ctx = core.memory_store().context(repo.to_str().unwrap());
+        assert!(ctx.contains("goal: old"));
+        assert!(ctx.contains("sources: agent: Antigravity"), "{ctx}");
+        assert!(ctx.contains("never deploy"));
+        assert!(ctx.contains("sources: first-mate"), "{ctx}");
+        // Undo and confirmation remain user-only.
+        let err = value(core.clone().call_checked(
+            "memory.undo",
+            json!({"repo": repo, "_meta": {"caller": fm_policy::SESSION}}),
+            Some(5678),
+            agent
+        ))
+        .unwrap_err();
+        assert_eq!(err.code, rpc::FORBIDDEN);
         assert!(core.memory_store().context(repo.to_str().unwrap()).contains("never deploy"));
         // An outside terminal's request still restores the previous revision.
-        assert!(value(core.clone().call_checked("memory.undo",json!({"repo":repo}),Some(std::process::id()),|| Verdict::Outside)).is_ok());
+        assert!(value(core.clone().call_checked("memory.undo", json!({"repo": repo}), Some(std::process::id()), || Verdict::Outside)).is_ok());
         assert!(core.memory_store().context(repo.to_str().unwrap()).contains("old"));
         assert!(!core.memory_store().context(repo.to_str().unwrap()).contains("never deploy"));
-        let err=value(core.clone().call_checked("memory.confirm",json!({"repo":repo,"digest":"forged","_meta":{"caller":fm_policy::SESSION}}),Some(pid),agent)).unwrap_err();
-        assert_eq!(err.code,rpc::FORBIDDEN); assert!(err.message.contains("undo and confirmation require the user") || err.message.contains("撤销及确认外部编辑仅限"));
-        let err=value(core.clone().call_checked("memory.note",json!({"repo":repo,"text":"evil","_meta":{"caller":fm_policy::SESSION}}),Some(std::process::id()),agent)).unwrap_err();
-        assert_eq!(err.code,rpc::FORBIDDEN); assert!(!err.message.contains("answers cards"));
+        let err = value(core.clone().call_checked(
+            "memory.confirm",
+            json!({"repo": repo, "digest": "forged", "_meta": {"caller": fm_policy::SESSION}}),
+            Some(5678),
+            agent
+        ))
+        .unwrap_err();
+        assert_eq!(err.code, rpc::FORBIDDEN);
+        assert!(
+            err.message.contains("undoing memory and confirming external edits require the user")
+                || err.message.contains("撤销项目记忆及确认外部编辑仅限"),
+            "{}",
+            err.message
+        );
+        assert!(!err.message.contains("answers cards"));
     }
 
     #[test]
@@ -3210,10 +3236,18 @@ mod peer_gate_tests {
     }
 
     #[test]
-    fn memory_writes_and_confirmations_use_the_kernel_peer() {
+    fn memory_undo_and_confirm_require_the_kernel_peer_while_note_is_open() {
         let tmp = tempfile::tempdir().unwrap();
         let core = Core::for_test(tmp.path());
-        for method in ["memory.note", "memory.undo", "memory.confirm"] {
+        let repo = tmp.path().join("repo");
+        assert!(value(core.clone().call_checked(
+            "memory.note",
+            json!({"repo": repo, "text": "team: Alice = alice-gh"}),
+            None,
+            agent
+        ))
+        .is_ok());
+        for method in ["memory.undo", "memory.confirm"] {
             let e = value(core.clone().call_checked(method, json!({"repo":"/nonexistent", "_meta":{"caller":fm_policy::SESSION}}), None, agent)).unwrap_err();
             assert_eq!(e.code, rpc::FORBIDDEN, "{method}");
         }
