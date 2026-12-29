@@ -50,6 +50,31 @@ enum SettingsPalette {
     }
 }
 
+/// Layer-backed view whose background fill re-resolves automatically whenever
+/// the window switches between light and dark appearance.
+final class SettingsFillView: NSView {
+    private let fillColor: NSColor
+    private let cornerRadius: CGFloat
+
+    init(fillColor: NSColor, cornerRadius: CGFloat = 0, frame: NSRect = .zero) {
+        self.fillColor = fillColor
+        self.cornerRadius = cornerRadius
+        super.init(frame: frame)
+        wantsLayer = true
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
+
+    override var wantsUpdateLayer: Bool { true }
+
+    override func updateLayer() {
+        layer?.backgroundColor = fillColor.cgColor
+        if cornerRadius > 0 {
+            layer?.cornerRadius = cornerRadius
+        }
+    }
+}
+
 /// Top-down container for scroll view content. AppKit's origin is bottom-left,
 /// which parks a short page at the bottom of the clip view instead of the top.
 final class FlippedView: NSView {
@@ -134,10 +159,8 @@ enum SettingsControls {
     /// Wraps a scroll view (list, editor, table) in the same filled, unstroked
     /// surface the single-line controls use.
     static func surface(_ content: NSView, height: CGFloat? = nil) -> NSView {
-        let box = NSView()
-        box.wantsLayer = true
-        box.layer?.backgroundColor = SettingsPalette.controlBg.cgColor
-        box.layer?.cornerRadius = SettingsChrome.controlCornerRadius
+        let box = SettingsFillView(fillColor: SettingsPalette.controlBg,
+                                   cornerRadius: SettingsChrome.controlCornerRadius)
         box.translatesAutoresizingMaskIntoConstraints = false
         content.translatesAutoresizingMaskIntoConstraints = false
         box.addSubview(content)
@@ -346,10 +369,8 @@ final class SettingsGroupView: NSView {
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
 
-        let card = NSView()
-        card.wantsLayer = true
-        card.layer?.backgroundColor = SettingsPalette.cardBg.cgColor
-        card.layer?.cornerRadius = SettingsChrome.cornerRadius
+        let card = SettingsFillView(fillColor: SettingsPalette.cardBg,
+                                    cornerRadius: SettingsChrome.cornerRadius)
         card.translatesAutoresizingMaskIntoConstraints = false
         addSubview(card)
 
@@ -403,9 +424,7 @@ final class SettingsGroupView: NSView {
     required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
 
     private static func separator() -> NSView {
-        let line = NSView()
-        line.wantsLayer = true
-        line.layer?.backgroundColor = SettingsPalette.separator.cgColor
+        let line = SettingsFillView(fillColor: SettingsPalette.separator)
         line.translatesAutoresizingMaskIntoConstraints = false
         line.heightAnchor.constraint(equalToConstant: 1).isActive = true
         return line
@@ -481,6 +500,12 @@ final class SettingsSidebarView: NSView {
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
+
+    override var wantsUpdateLayer: Bool { true }
+
+    override func updateLayer() {
+        layer?.backgroundColor = SettingsPalette.sidebarBg.cgColor
+    }
 
     func select(_ id: String) {
         guard selectedId != id else { return }
@@ -580,9 +605,16 @@ final class SettingsSidebarView: NSView {
             return true
         }
 
+        override func viewDidChangeEffectiveAppearance() {
+            super.viewDidChangeEffectiveAppearance()
+            updateAppearance()
+        }
+
         private func updateAppearance() {
-            layer?.backgroundColor = isSelected ? SettingsPalette.sidebarSelected.cgColor
-                                                : NSColor.clear.cgColor
+            effectiveAppearance.performAsCurrentDrawingAppearance {
+                self.layer?.backgroundColor = self.isSelected ? SettingsPalette.sidebarSelected.cgColor
+                                                              : NSColor.clear.cgColor
+            }
             let color = isSelected ? SettingsPalette.text : SettingsPalette.secondary
             titleLabel.textColor = color
             iconView.contentTintColor = color

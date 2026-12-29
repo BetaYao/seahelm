@@ -1,11 +1,62 @@
 //! The terminal palette: Catppuccin Mocha in the dark and Latte in the
 //! light, as Ghostty ships them (`Resources/ghostty/themes`) — what the
 //! macOS app's panes paint with. Which one is current is process-wide and
-//! can change while running (the contrast button).
+//! can change while running (Settings ▸ General ▸ Appearance, or View ▸ Toggle
+//! Light/Dark).
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use crate::user_config;
+
 static DARK: AtomicBool = AtomicBool::new(true);
+
+/// Stored as `"theme_mode"` in `~/.config/seahelm/config.json`, matching the
+/// macOS app's `ThemeMode`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ThemeMode {
+    System,
+    Light,
+    Dark,
+}
+
+impl ThemeMode {
+    pub fn parse(raw: Option<&str>) -> Self {
+        match raw.map(str::trim).map(str::to_ascii_lowercase).as_deref() {
+            Some("dark") => Self::Dark,
+            Some("light") => Self::Light,
+            _ => Self::System,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::System => "system",
+            Self::Light => "light",
+            Self::Dark => "dark",
+        }
+    }
+
+    pub fn resolve_is_dark(self, system_dark: bool) -> bool {
+        match self {
+            Self::System => system_dark,
+            Self::Light => false,
+            Self::Dark => true,
+        }
+    }
+}
+
+pub fn appearance_is_dark(appearance: gpui::WindowAppearance) -> bool {
+    !matches!(appearance, gpui::WindowAppearance::Light | gpui::WindowAppearance::VibrantLight)
+}
+
+pub fn read_mode() -> ThemeMode {
+    let raw = user_config::read();
+    ThemeMode::parse(raw.get("theme_mode").and_then(|v| v.as_str()))
+}
+
+pub fn apply_mode(mode: ThemeMode, system_dark: bool) {
+    set_dark(mode.resolve_is_dark(system_dark));
+}
 
 pub fn is_dark() -> bool {
     DARK.load(Ordering::Relaxed)
@@ -111,5 +162,20 @@ mod tests {
         assert_eq!(p[16], [0, 0, 0]);
         assert_eq!(p[231], [255, 255, 255]);
         assert_eq!(p[255], [238, 238, 238]);
+    }
+
+    #[test]
+    fn theme_mode_parses_and_resolves() {
+        use super::ThemeMode;
+        assert_eq!(ThemeMode::parse(None), ThemeMode::System);
+        assert_eq!(ThemeMode::parse(Some("")), ThemeMode::System);
+        assert_eq!(ThemeMode::parse(Some("system")), ThemeMode::System);
+        assert_eq!(ThemeMode::parse(Some("DARK")), ThemeMode::Dark);
+        assert_eq!(ThemeMode::parse(Some(" Light ")), ThemeMode::Light);
+
+        assert!(ThemeMode::System.resolve_is_dark(true));
+        assert!(!ThemeMode::System.resolve_is_dark(false));
+        assert!(ThemeMode::Dark.resolve_is_dark(false));
+        assert!(!ThemeMode::Light.resolve_is_dark(true));
     }
 }

@@ -266,9 +266,17 @@ pub struct Card {
     pub branch: String,
     #[serde(default)]
     pub message: String,
+    #[serde(default)]
+    pub options: Vec<String>,
     /// What to show and tap, in order (ticks and Done on a multi-select).
     #[serde(default)]
     pub labels: Vec<String>,
+    #[serde(default)]
+    pub details: Vec<String>,
+    #[serde(default)]
+    pub header: String,
+    #[serde(default)]
+    pub created_at: f64,
     #[serde(default)]
     pub fresh_at: f64,
     /// A suggestion its agent marked `[waiting]`.
@@ -282,6 +290,27 @@ impl Card {
     /// goes in the card strip and is counted.
     pub fn is_offer(&self) -> bool {
         self.kind == "suggestion" && !self.waiting
+    }
+
+    pub fn needs_user(&self) -> bool {
+        self.kind != "suggestion" || self.waiting
+    }
+
+    pub fn is_agent_question(&self) -> bool {
+        self.kind == "question" || self.kind == "choice"
+    }
+
+    pub fn is_first_mates(&self) -> bool {
+        self.kind == "approval" || self.kind == "proposal"
+    }
+
+    pub fn detail_for_label(&self, index: usize) -> &str {
+        let opt_len = if self.options.is_empty() { self.labels.len() } else { self.options.len() };
+        if self.details.len() == opt_len {
+            self.details.get(index).map(String::as_str).unwrap_or("")
+        } else {
+            ""
+        }
     }
 }
 
@@ -310,6 +339,7 @@ pub struct FirstMate {
     pub activity: String,
     pub detail: String,
     pub session_live: bool,
+    pub language: Option<String>,
 }
 
 pub const FIRST_MATE_SESSION: &str = "seahelm-first-mate";
@@ -322,7 +352,217 @@ pub fn first_mate() -> Option<FirstMate> {
         activity: s("activity"),
         detail: s("detail"),
         session_live: seahelmd::client::connect(FIRST_MATE_SESSION).is_ok(),
+        language: v.get("language").and_then(Value::as_str).filter(|l| !l.is_empty()).map(str::to_string),
     })
+}
+
+/// Turn First Mate on in `config.json` and start its session at once (`autopilot.configure`).
+pub fn turn_on_first_mate() -> Result<(), String> {
+    call("autopilot.configure", json!({"enabled": true})).map(|_| ())
+}
+
+/// Hand a natural-language message to First Mate (`autopilot.say`).
+pub fn say_to_first_mate(text: &str) -> Result<(), String> {
+    call("autopilot.say", json!({"text": text})).map(|_| ())
+}
+
+/// Interrupt First Mate's current turn (`pane.send_keys` Escape).
+pub fn interrupt_first_mate() -> Result<(), String> {
+    call("pane.send_keys", json!({"pane_id": FIRST_MATE_SESSION, "keys": ["escape"]})).map(|_| ())
+}
+
+/// One button returned by `command.run`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CommandButton {
+    pub label: String,
+    pub line: String,
+}
+
+/// Outcome of `command.run` (`MainWindowController+CoreCommands.swift`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CommandOutcome {
+    pub text: String,
+    pub is_error: bool,
+    pub select_worktree: Option<String>,
+    pub first_mate_prompt: Option<String>,
+    pub buttons: Vec<CommandButton>,
+}
+
+pub fn parse_command_outcome(outcome: &Value) -> CommandOutcome {
+    let select_worktree = outcome.get("binding").and_then(|b| {
+        if b.get("first_mate").and_then(Value::as_bool) == Some(true) {
+            return None;
+        }
+        b.get("worktree_path").and_then(Value::as_str).filter(|p| !p.is_empty()).map(str::to_string)
+    });
+    let first_mate_prompt = outcome
+        .get("first_mate")
+        .and_then(Value::as_str)
+        .filter(|t| !t.trim().is_empty())
+        .map(str::to_string);
+    let buttons = outcome
+        .get("buttons")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|b| {
+            Some(CommandButton {
+                label: b.get("label")?.as_str()?.to_string(),
+                line: b.get("line")?.as_str()?.to_string(),
+            })
+        })
+        .collect();
+    CommandOutcome {
+        text: outcome.get("text").and_then(Value::as_str).unwrap_or_default().to_string(),
+        is_error: outcome.get("is_error").and_then(Value::as_bool).unwrap_or(false),
+        select_worktree,
+        first_mate_prompt,
+        buttons,
+    }
+}
+
+/// Run a `/command` line in `seahelm-core` (`command.run`).
+pub fn run_command_line(text: &str, first_mate_running: bool, bound_pane: Option<&str>) -> Result<CommandOutcome, String> {
+    let mut context = json!({
+        "desktop": true,
+        "first_mate_here": first_mate_running,
+    });
+    if let Some(key) = bound_pane.filter(|k| !k.is_empty()) {
+        context["binding"] = json!({"pane": key});
+    }
+    let v = call_slow("command.run", json!({"text": text, "context": context}), Duration::from_secs(120))?;
+    Ok(parse_command_outcome(&v))
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TimelineCardSource {
+    pub pane: String,
+    pub label: String,
+}
+
+/// One row from `message.snapshot` / `message.subscribe` (`core-messages::Message`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TimelineMessage {
+    pub seq: u64,
+    pub pane_id: String,
+    pub pane_session_key: String,
+    pub kind: String,
+    pub ts: f64,
+    pub text: Option<String>,
+    pub tool: Option<String>,
+    pub detail: Option<String>,
+    pub options: Vec<String>,
+    pub is_error: bool,
+    pub status: Option<String>,
+    pub count: u32,
+    pub card_id: Option<String>,
+    pub card_kind: Option<String>,
+    pub source: Option<TimelineCardSource>,
+    pub state: Option<String>,
+    pub option: Option<String>,
+    pub via: Option<String>,
+}
+
+pub fn parse_timeline_message(v: &Value) -> Option<TimelineMessage> {
+    let s = |k: &str| v.get(k).and_then(Value::as_str).map(str::to_string);
+    Some(TimelineMessage {
+        seq: v.get("seq")?.as_u64()?,
+        pane_id: s("pane_id")?,
+        pane_session_key: s("pane_session_key").unwrap_or_default(),
+        kind: s("kind")?,
+        ts: v.get("ts")?.as_f64()?,
+        text: s("text"),
+        tool: s("tool"),
+        detail: s("detail"),
+        options: v
+            .get("options")
+            .and_then(Value::as_array)
+            .map(|arr| arr.iter().filter_map(Value::as_str).map(str::to_string).collect())
+            .unwrap_or_default(),
+        is_error: v.get("is_error").and_then(Value::as_bool).unwrap_or(false),
+        status: s("status"),
+        count: v.get("count").and_then(Value::as_u64).unwrap_or(1) as u32,
+        card_id: s("card_id"),
+        card_kind: s("card_kind"),
+        source: v.get("source").and_then(Value::as_object).and_then(|src| {
+            Some(TimelineCardSource {
+                pane: src.get("pane")?.as_str()?.to_string(),
+                label: src.get("label")?.as_str()?.to_string(),
+            })
+        }),
+        state: s("state"),
+        option: s("option"),
+        via: s("via"),
+    })
+}
+
+/// Snapshot of First Mate's conversation timeline (`message.snapshot`).
+pub fn first_mate_messages() -> Vec<TimelineMessage> {
+    let Ok(v) = call("message.snapshot", json!({"pane_id": FIRST_MATE_SESSION})) else {
+        return Vec::new();
+    };
+    v.get("messages")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(parse_timeline_message)
+        .collect()
+}
+
+#[derive(Clone, Debug)]
+pub enum MessageStreamItem {
+    Connected,
+    Message(TimelineMessage),
+}
+
+/// Follow `message.subscribe` on a background thread for First Mate's rows,
+/// reconnecting with backoff if `seahelm-core` restarts.
+pub fn subscribe_first_mate_messages(tx: futures::channel::mpsc::UnboundedSender<MessageStreamItem>) {
+    let _ = std::thread::Builder::new().name("seahelm-core-fm-messages".into()).spawn(move || {
+        let mut after: Option<u64> = None;
+        let mut pause = Duration::from_secs(1);
+        while !tx.is_closed() {
+            if let Ok(mut stream) = crate::platform::connect(&socket()) {
+                let params = match after {
+                    Some(seq) => json!({"after_seq": seq}),
+                    None => json!({}),
+                };
+                let req = json!({"jsonrpc": "2.0", "id": 1, "method": "message.subscribe", "params": params});
+                let mut line = serde_json::to_vec(&req).unwrap_or_default();
+                line.push(b'\n');
+                if stream.write_all(&line).is_ok() {
+                    pause = Duration::from_secs(1);
+                    if tx.unbounded_send(MessageStreamItem::Connected).is_err() {
+                        return;
+                    }
+                    stream.set_read_timeout(Some(Duration::from_secs(60))).ok();
+                    for raw in BufReader::new(stream).lines() {
+                        let Ok(raw) = raw else { break };
+                        let Ok(v) = serde_json::from_str::<Value>(&raw) else { continue };
+                        if after.is_none() {
+                            if let Some(seq) = v.get("result").and_then(|r| r.get("seq")).and_then(Value::as_u64) {
+                                after = Some(seq);
+                            }
+                        }
+                        if v.get("method").and_then(Value::as_str) != Some("message") {
+                            continue;
+                        }
+                        let Some(params) = v.get("params") else { continue };
+                        if let Some(msg) = parse_timeline_message(params) {
+                            after = Some(msg.seq);
+                            if msg.pane_id == FIRST_MATE_SESSION || msg.pane_session_key == FIRST_MATE_SESSION {
+                                if tx.unbounded_send(MessageStreamItem::Message(msg)).is_err() {
+                                    return;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            std::thread::sleep(pause);
+            pause = (pause * 2).min(Duration::from_secs(15));
+        }
+    });
 }
 
 pub fn dismiss_card(id: &str) -> Result<(), String> {

@@ -12,16 +12,20 @@
 //! - First Mate: `autopilot_enabled`. The core re-reads it and starts or
 //!   stops First Mate on its own.
 
-use gpui::{div, prelude::*, px, relative, ClickEvent, Context, Entity, FontWeight, Subscription, Window};
+use gpui::{div, prelude::*, px, relative, ClickEvent, Context, Entity, EventEmitter, FontWeight, Subscription, Window};
 use serde_json::json;
 
 use crate::core_client;
 use crate::gateway_page::{button, card, muted, section_head};
+use crate::notify;
 use crate::platform;
-use crate::theme;
+use crate::theme::{self, ThemeMode};
 use crate::tokens::{self, SYSTEM};
 use crate::updater::{self, UpdateController, UpdateState};
 use crate::user_config;
+
+/// Emitted when the user picks a new appearance in Settings ▸ General.
+pub struct ThemeChanged;
 
 /// The pages of Settings, in the order the macOS app lists them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -62,6 +66,7 @@ impl SettingsSection {
 
 pub struct SettingsPage {
     section: SettingsSection,
+    theme_mode: ThemeMode,
     first_mate: bool,
     yolo: bool,
     updater: Entity<UpdateController>,
@@ -71,11 +76,14 @@ pub struct SettingsPage {
     busy: bool,
 }
 
+impl EventEmitter<ThemeChanged> for SettingsPage {}
+
 impl SettingsPage {
     pub fn new(updater: Entity<UpdateController>, cx: &mut Context<Self>) -> Self {
         let updater_sub = cx.subscribe(&updater, |_, _, _: &updater::StateChanged, cx| cx.notify());
         let mut p = Self {
             section: SettingsSection::General,
+            theme_mode: ThemeMode::System,
             first_mate: false,
             yolo: false,
             updater,
@@ -98,9 +106,56 @@ impl SettingsPage {
 
     /// From the file again: the macOS app may have changed it meanwhile.
     pub fn reload(&mut self, cx: &mut Context<Self>) {
+        self.theme_mode = theme::read_mode();
         self.first_mate = user_config::flag("autopilot_enabled");
         self.yolo = user_config::flag("agent_yolo");
         self.updater.update(cx, |u, cx| u.reload_prefs(cx));
+    }
+
+    pub fn sync_theme_mode(&mut self, mode: ThemeMode, cx: &mut Context<Self>) {
+        if self.theme_mode != mode {
+            self.theme_mode = mode;
+            cx.notify();
+        }
+    }
+
+    fn set_theme_mode(&mut self, mode: ThemeMode, window: &mut Window, cx: &mut Context<Self>) {
+        match user_config::set("theme_mode", json!(mode.as_str())) {
+            Ok(()) => {
+                self.theme_mode = mode;
+                theme::apply_mode(mode, theme::appearance_is_dark(cx.window_appearance()));
+                notify::log("theme", json!({"mode": mode.as_str(), "dark": theme::is_dark()}));
+                self.note = None;
+                cx.emit(ThemeChanged);
+                window.refresh();
+                cx.notify();
+            }
+            Err(e) => {
+                self.note = Some((format!("Not saved: {e}"), false));
+                cx.notify();
+            }
+        }
+    }
+
+    fn appearance_card(&self, cx: &mut Context<Self>) -> gpui::Div {
+        let current = self.theme_mode;
+        let choice = |id: &'static str, mode: ThemeMode, label: &'static str| {
+            button(id, label, current == mode, false).on_click(cx.listener(move |p, _: &ClickEvent, window, cx| {
+                p.set_theme_mode(mode, window, cx);
+            }))
+        };
+        card()
+            .child(div().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).text_color(tokens::ink()).child("Appearance"))
+            .child(muted("Choose light or dark, or follow the system appearance."))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .gap(px(8.))
+                    .child(choice("settings-theme-system", ThemeMode::System, "System"))
+                    .child(choice("settings-theme-light", ThemeMode::Light, "Light"))
+                    .child(choice("settings-theme-dark", ThemeMode::Dark, "Dark")),
+            )
     }
 
     fn set(&mut self, key: &'static str, on: bool, done: &str, cx: &mut Context<Self>) {
@@ -416,6 +471,7 @@ impl Render for SettingsPage {
                 "settings-first-mate",
             ))),
             _ => column
+                .child(self.appearance_card(cx))
                 .child(card().child(section_head(
                     "Skip permission prompts",
                     "For agents seahelm starts itself: a new worktree's agent and a fork. Agents you start by hand are not affected.",

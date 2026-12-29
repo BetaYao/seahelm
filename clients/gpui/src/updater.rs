@@ -109,9 +109,9 @@ pub fn read_prefs() -> AutoUpdatePrefs {
     AutoUpdatePrefs { enabled, check_interval_hours, skipped_version }
 }
 
-/// Shared updater state for `Workspace` (top update banner) and `SettingsPage`
-/// (Settings ▸ General ▸ Updates). On macOS, Sparkle owns the lifecycle so this
-/// controller stays idle.
+/// Shared updater state for `Workspace` (bottom-left sidebar update card) and
+/// `SettingsPage` (Settings ▸ General ▸ Updates). On macOS, Sparkle owns the
+/// lifecycle so this controller stays idle.
 pub struct UpdateController {
     state: UpdateState,
     banner_dismissed: bool,

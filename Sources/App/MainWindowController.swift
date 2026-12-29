@@ -1889,10 +1889,6 @@ extension MainWindowController: NSWindowDelegate {
 // MARK: - ChromeHeaderDelegate
 
 extension MainWindowController: ChromeHeaderDelegate {
-    func chromeDidToggleTheme() {
-        toggleThemeAppearance()
-    }
-
     func chromeDidSelectPane(_ pane: ChromeLeftPane) {
         selectChromePane(pane)
     }
@@ -1914,8 +1910,12 @@ extension MainWindowController {
         terminalCoordinator.config.themeMode = next.rawValue
         updateCoordinator.config.themeMode = next.rawValue
         saveConfig()
-        ThemeMode.applyAppearance(next)
-        switch next {
+        applyThemeMode(next)
+    }
+
+    func applyThemeMode(_ mode: ThemeMode) {
+        ThemeMode.applyAppearance(mode)
+        switch mode {
         case .dark:
             window?.appearance = NSAppearance(named: .darkAqua)
         case .light:
@@ -2534,6 +2534,7 @@ extension MainWindowController: SettingsDelegate {
 
     func settingsDidUpdateConfig(_ settings: SettingsViewController, config: Config) {
         let oldPaths = Set(self.config.workspacePaths)
+        let oldThemeMode = self.config.themeMode
         // Preserve split layouts — SettingsVC doesn't track them
         var merged = config
         merged.splitLayouts = terminalCoordinator.config.splitLayouts
@@ -2542,6 +2543,9 @@ extension MainWindowController: SettingsDelegate {
         terminalCoordinator.config = merged
         tabCoordinator.applyAutopilotConfig()
         updateCoordinator.config = merged
+        if oldThemeMode != merged.themeMode {
+            applyThemeMode(ThemeMode(rawValue: merged.themeMode) ?? .system)
+        }
         configuredIslandLanguage = IslandLanguage.readConfig()
         refreshIsland()
         normalizeBackendAvailabilityIfNeeded()

@@ -154,17 +154,19 @@ pub fn token_at(cells: &[String], col: usize) -> Option<String> {
     (!word.is_empty()).then_some(word)
 }
 
-/// An agent's `::seahelm-suggest:: a | b` line, as its suggestion card
-/// becomes clickable on it (the macOS app's `SuggestLineLocator`).
+/// An agent's `::seahelm-suggest:: a | b` line locator.
+#[cfg_attr(not(test), allow(dead_code))]
 pub const SUGGEST_MARKER: &str = "::seahelm-suggest::";
 
 /// A row as text, and for each char the columns it covers.
+#[cfg_attr(not(test), allow(dead_code))]
 pub struct RowText {
     chars: Vec<char>,
     cols: Vec<usize>,
     ends: Vec<usize>,
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 impl RowText {
     /// From a row's cells: (text, wide) per column; a wide character's
     /// tail is `None`, a blank cell empty text.
@@ -182,6 +184,7 @@ impl RowText {
         row
     }
 
+    #[allow(dead_code)]
     pub fn contains_marker(&self) -> bool {
         let m: Vec<char> = SUGGEST_MARKER.chars().collect();
         find(&self.chars, &m, 0).is_some()
@@ -189,6 +192,7 @@ impl RowText {
 }
 
 /// Columns on screen: `row`, from `col`, `width` columns wide.
+#[cfg_attr(not(test), allow(dead_code))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Span {
     pub row: usize,
@@ -201,6 +205,7 @@ pub struct Span {
 /// them, nothing after the last, following a hard wrap up to 3 rows.
 /// Anything else (an older line, other options, an option cut by a wrap)
 /// gets nothing.
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn locate_suggestion(options: &[String], rows: &[RowText]) -> Option<(Span, Vec<Span>)> {
     if options.is_empty() || options.iter().any(|o| o.is_empty()) {
         return None;
@@ -219,6 +224,7 @@ pub fn locate_suggestion(options: &[String], rows: &[RowText]) -> Option<(Span, 
 
 /// Where the marker ends, past a `[waiting]` tag right after it (a turn
 /// that waits on the user; dimmed with the marker).
+#[cfg_attr(not(test), allow(dead_code))]
 fn past_waiting_tag(line: &[char], after: usize) -> usize {
     let start = (after..line.len()).find(|&i| !line[i].is_whitespace()).unwrap_or(line.len());
     let tag: Vec<char> = "[waiting]".chars().collect();
@@ -226,6 +232,7 @@ fn past_waiting_tag(line: &[char], after: usize) -> usize {
     if candidate.eq_ignore_ascii_case("[waiting]") { start + tag.len() } else { after }
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 fn place(options: &[String], rows: &[RowText], marker_row: usize, after: usize) -> Option<Vec<Span>> {
     let last = (marker_row + 3).min(rows.len() - 1);
     let (mut row, mut cursor) = (marker_row, after);
@@ -255,15 +262,18 @@ fn place(options: &[String], rows: &[RowText], marker_row: usize, after: usize) 
     rows[row].chars[cursor..].iter().all(|c| c.is_whitespace()).then_some(spans)
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 fn span(row: &RowText, r: usize, from: usize, to: usize) -> Span {
     Span { row: r, col: row.cols[from], width: row.ends[to - 1] - row.cols[from] }
 }
 
 /// How many `|` a stretch of separator holds; None if it holds anything else.
+#[cfg_attr(not(test), allow(dead_code))]
 fn bars(s: &[char]) -> Option<usize> {
     s.iter().all(|c| c.is_whitespace() || *c == '|').then(|| s.iter().filter(|c| **c == '|').count())
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 fn find(hay: &[char], needle: &[char], from: usize) -> Option<usize> {
     if needle.is_empty() || hay.len() < needle.len() {
         return None;

@@ -197,6 +197,10 @@ impl TextInput {
         &self.content
     }
 
+    pub fn has_marked_text(&self) -> bool {
+        self.marked_range.is_some()
+    }
+
     /// Replace the text, cursor at its end.
     pub fn set_text(&mut self, text: &str, cx: &mut Context<Self>) {
         if self.content.as_ref() == text {

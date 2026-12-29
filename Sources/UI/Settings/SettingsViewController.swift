@@ -38,7 +38,8 @@ class SettingsViewController: NSViewController {
     // Sidebar / page host
     private let sidebar = SettingsSidebarView(items: [
         .init(id: "general", title: "General", symbol: "gearshape",
-              keywords: ["projects", "paths", "repo", "scrollback", "cache", "terminal",
+              keywords: ["appearance", "theme", "dark", "light", "system",
+                         "projects", "paths", "repo", "scrollback", "cache", "terminal",
                          "copy", "select", "clipboard", "ghostty"]),
         .init(id: "agents", title: "Agents", symbol: "bolt.horizontal",
               keywords: ["detection", "rules", "status", "claude", "codex", "json"]),
@@ -62,6 +63,7 @@ class SettingsViewController: NSViewController {
     private let memoryKillField = SettingsTextField()
 
     // General tab controls
+    private let themeModePopup = NSPopUpButton()
     private let pathListView = NSTableView()
     private let pathScrollView = NSScrollView()
     private var workspacePaths: [String] = []
@@ -93,9 +95,8 @@ class SettingsViewController: NSViewController {
     }
 
     override func loadView() {
-        let container = NSView(frame: NSRect(x: 0, y: 0, width: 820, height: 600))
-        container.wantsLayer = true
-        container.layer?.backgroundColor = SettingsPalette.windowBg.cgColor
+        let container = SettingsFillView(fillColor: SettingsPalette.windowBg,
+                                         frame: NSRect(x: 0, y: 0, width: 820, height: 600))
         container.setAccessibilityIdentifier("settings.sheet")
         container.setAccessibilityElement(true)
         container.setAccessibilityRole(.group)
@@ -198,6 +199,18 @@ class SettingsViewController: NSViewController {
     // MARK: - General
 
     private func buildGeneralGroups() -> [NSView] {
+        themeModePopup.removeAllItems()
+        for (title, raw) in [("System", ThemeMode.system.rawValue),
+                             ("Light", ThemeMode.light.rawValue),
+                             ("Dark", ThemeMode.dark.rawValue)] {
+            themeModePopup.addItem(withTitle: title)
+            themeModePopup.lastItem?.representedObject = raw
+        }
+        themeModePopup.target = self
+        themeModePopup.action = #selector(controlChanged)
+        themeModePopup.setAccessibilityIdentifier("settings.themeMode")
+        syncThemeModePopup()
+
         pathScrollView.hasVerticalScroller = true
         pathScrollView.borderType = .noBorder
         pathScrollView.drawsBackground = false
@@ -231,6 +244,11 @@ class SettingsViewController: NSViewController {
         cacheSizeField.action = #selector(controlChanged)
 
         return [
+            SettingsGroupView(title: "Appearance", rows: [
+                SettingsRow.make("Theme",
+                                 subtitle: "Choose light or dark, or follow macOS.",
+                                 control: themeModePopup),
+            ]),
             SettingsGroupView(title: "Projects", rows: [
                 SettingsRow.stacked(nil,
                                     subtitle: "Repositories seahelm watches. Each becomes a project; its git worktrees are listed under it.",
@@ -378,6 +396,9 @@ class SettingsViewController: NSViewController {
     func applyChanges() {
         applyFirstMateGlobal()
         // Update config from UI
+        if let selectedTheme = themeModePopup.selectedItem?.representedObject as? String {
+            config.themeMode = selectedTheme
+        }
         config.workspacePaths = workspacePaths
         config.terminalRowCacheSize = Int(cacheSizeField.stringValue) ?? 200
         config.agentMemoryGuard = AgentMemoryGuardConfig(
@@ -428,6 +449,7 @@ class SettingsViewController: NSViewController {
         self.config = config
         workspacePaths = config.workspacePaths
         if isViewLoaded {
+            syncThemeModePopup()
             pathListView.reloadData()
         }
         if pages["telegram"] != nil || pages["pairing"] != nil {
@@ -435,6 +457,16 @@ class SettingsViewController: NSViewController {
         }
         if pages["firstMate"] != nil {
             reloadFirstMateFromConfig()
+        }
+    }
+
+    private func syncThemeModePopup() {
+        guard themeModePopup.numberOfItems > 0 else { return }
+        let mode = ThemeMode(rawValue: config.themeMode) ?? .system
+        if let idx = themeModePopup.itemArray.firstIndex(where: { ($0.representedObject as? String) == mode.rawValue }) {
+            themeModePopup.selectItem(at: idx)
+        } else {
+            themeModePopup.selectItem(at: 0)
         }
     }
 }

@@ -19,7 +19,7 @@ use crate::core_client::{self, WorktreeState};
 use crate::notify;
 use crate::fleet::{self, Dot, GitStats, Group, Grouping, Item, Snapshot};
 use crate::gateway_page::GatewayPage;
-use crate::settings_page::{SettingsPage, SettingsSection};
+use crate::settings_page::{self, SettingsPage, SettingsSection};
 use crate::updater::{self, UpdateController, UpdateState};
 use crate::platform;
 use crate::session;
@@ -33,6 +33,8 @@ mod share_popover;
 mod pane_menu;
 #[path = "browser.rs"]
 mod browser;
+#[path = "first_mate_panel.rs"]
+mod first_mate_panel;
 pub use worktree_menu::CancelSheet;
 use worktree_menu::{NewWorktree, RowMenu};
 use crate::schedules_panel::{self, SchedulesPanel};
@@ -87,58 +89,38 @@ actions!(
     ]
 );
 
-/// The split shortcuts: the macOS app's on macOS; elsewhere ctrl+shift
-/// (ctrl alone is the terminal's), Terminator's letters for the splits.
+/// Workspace shortcuts from `platform::Shortcut` (the single source of truth
+/// shared with the pane context menu).
 pub fn bind_keys(cx: &mut App) {
     use gpui::KeyBinding;
-    if platform::MAC {
-        cx.bind_keys([
-            KeyBinding::new("cmd-d", SplitRight, None),
-            KeyBinding::new("cmd-shift-d", SplitDown, None),
-            KeyBinding::new("cmd-w", ClosePane, None),
-            KeyBinding::new("cmd-alt-left", FocusPaneLeft, None),
-            KeyBinding::new("cmd-alt-right", FocusPaneRight, None),
-            KeyBinding::new("cmd-alt-up", FocusPaneUp, None),
-            KeyBinding::new("cmd-alt-down", FocusPaneDown, None),
-            KeyBinding::new("cmd-shift-enter", ZoomPane, None),
-            KeyBinding::new("cmd-ctrl-left", ResizePaneLeft, None),
-            KeyBinding::new("cmd-ctrl-right", ResizePaneRight, None),
-            KeyBinding::new("cmd-ctrl-up", ResizePaneUp, None),
-            KeyBinding::new("cmd-ctrl-down", ResizePaneDown, None),
-            KeyBinding::new("cmd-ctrl-=", EqualizeSplit, None),
-            KeyBinding::new("cmd-b", ToggleSidebar, None),
-            KeyBinding::new("cmd-j", ToggleFirstMate, None),
-            KeyBinding::new("cmd-p", CommandPalette, None),
-            KeyBinding::new("cmd-n", NewWorktreeHere, None),
-            KeyBinding::new("cmd-,", ToggleSettings, None),
-            KeyBinding::new("cmd-shift-b", ToggleBrowser, None),
-        ]);
-    } else {
-        cx.bind_keys([
-            KeyBinding::new("ctrl-shift-e", SplitRight, None),
-            KeyBinding::new("ctrl-shift-o", SplitDown, None),
-            KeyBinding::new("ctrl-shift-w", ClosePane, None),
-            KeyBinding::new("ctrl-alt-left", FocusPaneLeft, None),
-            KeyBinding::new("ctrl-alt-right", FocusPaneRight, None),
-            KeyBinding::new("ctrl-alt-up", FocusPaneUp, None),
-            KeyBinding::new("ctrl-alt-down", FocusPaneDown, None),
-            KeyBinding::new("ctrl-shift-enter", ZoomPane, None),
-            KeyBinding::new("ctrl-alt-shift-left", ResizePaneLeft, None),
-            KeyBinding::new("ctrl-alt-shift-right", ResizePaneRight, None),
-            KeyBinding::new("ctrl-alt-shift-up", ResizePaneUp, None),
-            KeyBinding::new("ctrl-alt-shift-down", ResizePaneDown, None),
-            KeyBinding::new("ctrl-alt-=", EqualizeSplit, None),
-            KeyBinding::new("ctrl-shift-b", ToggleSidebar, None),
-            KeyBinding::new("ctrl-shift-j", ToggleFirstMate, None),
-            KeyBinding::new("ctrl-shift-p", CommandPalette, None),
-            KeyBinding::new("ctrl-shift-n", NewWorktreeHere, None),
-            KeyBinding::new("ctrl-,", ToggleSettings, None),
-            // ctrl+shift+b is the sidebar's (the macOS cmd+b).
-            KeyBinding::new("ctrl-alt-b", ToggleBrowser, None),
-        ]);
+    use platform::Shortcut as S;
+    let mut bindings = vec![
+        KeyBinding::new(S::SplitRight.binding(), SplitRight, None),
+        KeyBinding::new(S::SplitDown.binding(), SplitDown, None),
+        KeyBinding::new(S::ClosePane.binding(), ClosePane, None),
+        KeyBinding::new(S::FocusPaneLeft.binding(), FocusPaneLeft, None),
+        KeyBinding::new(S::FocusPaneRight.binding(), FocusPaneRight, None),
+        KeyBinding::new(S::FocusPaneUp.binding(), FocusPaneUp, None),
+        KeyBinding::new(S::FocusPaneDown.binding(), FocusPaneDown, None),
+        KeyBinding::new(S::ZoomPane.binding(), ZoomPane, None),
+        KeyBinding::new(S::ResizePaneLeft.binding(), ResizePaneLeft, None),
+        KeyBinding::new(S::ResizePaneRight.binding(), ResizePaneRight, None),
+        KeyBinding::new(S::ResizePaneUp.binding(), ResizePaneUp, None),
+        KeyBinding::new(S::ResizePaneDown.binding(), ResizePaneDown, None),
+        KeyBinding::new(S::EqualizeSplit.binding(), EqualizeSplit, None),
+        KeyBinding::new(S::ToggleSidebar.binding(), ToggleSidebar, None),
+        KeyBinding::new(S::ToggleFirstMate.binding(), ToggleFirstMate, None),
+        KeyBinding::new(S::CommandPalette.binding(), CommandPalette, None),
+        KeyBinding::new(S::NewWorktreeHere.binding(), NewWorktreeHere, None),
+        KeyBinding::new(S::ToggleSettings.binding(), ToggleSettings, None),
+        KeyBinding::new(S::ToggleBrowser.binding(), ToggleBrowser, None),
+        KeyBinding::new(S::NextWorktree.binding(), NextWorktree, None),
+        KeyBinding::new(S::PrevWorktree.binding(), PrevWorktree, None),
+    ];
+    for extra in S::EqualizeSplit.extra_bindings() {
+        bindings.push(KeyBinding::new(extra, EqualizeSplit, None));
     }
-    // Both: ctrl+tab walks the fleet as on macOS.
-    cx.bind_keys([KeyBinding::new("ctrl-tab", NextWorktree, None), KeyBinding::new("ctrl-shift-tab", PrevWorktree, None)]);
+    cx.bind_keys(bindings);
     cx.bind_keys([
         KeyBinding::new("escape", CancelSheet, Some("NewWorktreeSheet")),
         KeyBinding::new("escape", CancelSheet, Some("RenamePaneSheet")),
@@ -218,11 +200,10 @@ pub struct Workspace {
     /// Cards being answered or dismissed, and the ones that failed (with
     /// why): a card is not done until the core takes it off the list.
     card_submits: HashMap<String, Submit>,
-    /// The First Mate workbench is in the main area instead of a worktree.
-    first_mate_open: bool,
+    /// The floating First Mate conversation & cards panel (anchored bottom-left).
+    first_mate_panel: first_mate_panel::FirstMatePanel,
     /// What the core says about First Mate; None while it does not answer.
     first_mate: Option<core_client::FirstMate>,
-    first_mate_view: Option<Entity<TerminalView>>,
     /// The running spinner's step (see `SPIN_STEP`).
     spin_phase: u8,
     /// Settings is on its Telegram or Pairing page (seahelm-gateway's): the
@@ -294,18 +275,25 @@ pub struct Workspace {
     browser_divider_hover: bool,
     /// The Browser fills the window in the terminal's place (not kept).
     browser_maximized: bool,
+    /// Pending notification focus target waiting for the fleet to finish loading.
+    pending_focus: Option<notify::FocusTarget>,
 }
 
 
 /// `client.activity` at most this often.
 const ACTIVITY_EVERY: Duration = Duration::from_secs(60);
 impl Workspace {
-    pub fn new(cx: &mut Context<Self>) -> Self {
+    pub fn new(window: &mut Window, initial_focus: Option<notify::FocusTarget>, cx: &mut Context<Self>) -> Self {
         let side_panel = cx.new(SidePanel::new);
         let schedules_panel = cx.new(SchedulesPanel::new);
         let updater = cx.new(UpdateController::new);
         let updater_sub = cx.subscribe(&updater, |_, _, _: &updater::StateChanged, cx| cx.notify());
         let settings_page = cx.new(|cx| SettingsPage::new(updater.clone(), cx));
+        cx.subscribe(&settings_page, |w, _, _: &settings_page::ThemeChanged, cx| {
+            w.refresh_pane_themes(cx);
+            cx.notify();
+        })
+        .detach();
         let side_closed = [
             cx.subscribe(&side_panel, |w, _, _: &side_panel::CloseRequested, cx| w.set_side(None, cx)),
             cx.subscribe(&schedules_panel, |w, _, _: &schedules_panel::CloseRequested, cx| w.set_side(None, cx)),
@@ -316,6 +304,7 @@ impl Workspace {
             w.open_in_browser(e.0.clone(), cx)
         })
         .detach();
+        let first_mate_panel = first_mate_panel::FirstMatePanel::new(cx);
         let this = Self {
             fleet: Snapshot::default(),
             git: HashMap::new(),
@@ -345,9 +334,8 @@ impl Workspace {
             cards_announced: HashMap::new(),
             cards_loaded: false,
             card_submits: HashMap::new(),
-            first_mate_open: false,
+            first_mate_panel,
             first_mate: None,
-            first_mate_view: None,
             gateway_silent: false,
             spin_phase: 0,
             window_active: true,
@@ -387,10 +375,13 @@ impl Workspace {
             dragging_browser: false,
             browser_divider_hover: false,
             browser_maximized: false,
+            pending_focus: initial_focus,
         };
+        Self::listen_focus(window, cx);
         Self::poll_pane_facts(cx);
         Self::poll_core(cx);
         Self::listen_core(cx);
+        Self::listen_first_mate_messages(cx);
         Self::poll_usage(cx);
         notify::log("launch", serde_json::json!({"version": updater::current_version()}));
         Self::poll_fleet(cx);
@@ -410,7 +401,18 @@ impl Workspace {
         cx.spawn(async move |this, cx| loop {
             cx.background_executor().timer(SPIN_STEP).await;
             let alive = this.update(cx, |w, cx| {
-                let running = w.display_groups(fleet::now()).iter().any(|g| g.items.iter().any(|i| i.dot() == Dot::Running));
+                let fm_busy = w.first_mate.as_ref().is_some_and(|f| f.enabled && f.activity == "thinking");
+                let updater_busy = {
+                    let u = w.updater.read(cx);
+                    u.banner_visible()
+                        && matches!(
+                            u.state(),
+                            UpdateState::Downloading { .. } | UpdateState::Verifying(_) | UpdateState::Installing(_)
+                        )
+                };
+                let running = fm_busy
+                    || updater_busy
+                    || w.display_groups(fleet::now()).iter().any(|g| g.items.iter().any(|i| i.dot() == Dot::Running));
                 if running {
                     w.spin_phase = (w.spin_phase + 1) % SPIN_STEPS;
                     cx.notify();
@@ -478,12 +480,8 @@ impl Workspace {
                         if w.core != states || w.prs != prs || w.first_mate != fm {
                             w.core = states;
                             w.prs = prs;
-                            // The session went away under an open view: let it go,
-                            // so a new one is attached when it comes back.
-                            if !fm.as_ref().is_some_and(|f| f.session_live) {
-                                w.first_mate_view = None;
-                            }
                             w.first_mate = fm;
+                            w.sync_first_mate_placeholder(cx);
                             cx.notify();
                         }
                     })
@@ -593,7 +591,8 @@ impl Workspace {
                                 "status": get("new_status"), "shown": shown.is_some()}),
                         );
                         if let Some((title, body)) = shown {
-                            cx.background_executor().spawn(async move { notify::deliver(&title, &body) }).detach();
+                            let target = notify::target(&ev);
+                            cx.background_executor().spawn(async move { notify::deliver(&title, &body, Some(&target)) }).detach();
                         }
                     }
                     _ => {
@@ -666,7 +665,11 @@ impl Workspace {
                 if !on_screen && self.cards_loaded {
                     let title = format!("{} asks", short_name(&c.worktree_path));
                     let body = c.message.split_whitespace().collect::<Vec<_>>().join(" ");
-                    cx.background_executor().spawn(async move { notify::deliver(&title, &body) }).detach();
+                    let target = notify::FocusTarget {
+                        worktree_path: c.worktree_path.clone(),
+                        pane_session_key: c.pane_session_key.clone(),
+                    };
+                    cx.background_executor().spawn(async move { notify::deliver(&title, &body, Some(&target)) }).detach();
                 }
             }
             announced.insert(c.id.clone(), c.fresh_at);
@@ -676,26 +679,7 @@ impl Workspace {
         self.card_submits.retain(|id, _| cards.iter().any(|c| &c.id == id));
         if self.cards != cards {
             self.cards = cards;
-            self.sync_suggestions(cx);
             cx.notify();
-        }
-    }
-
-    /// Each pane's newest suggestion card, for its terminal to draw on the
-    /// `::seahelm-suggest::` line (the strip above the terminals leaves
-    /// suggestions out).
-    fn sync_suggestions(&self, cx: &mut Context<Self>) {
-        for (id, panes) in &self.panes {
-            for (leaf, view) in &panes.views {
-                let key = pane_session(id, *leaf);
-                let card = self
-                    .cards
-                    .iter()
-                    .filter(|c| c.kind == "suggestion" && c.pane_session_key == key)
-                    .max_by(|a, b| a.fresh_at.total_cmp(&b.fresh_at))
-                    .map(|c| (c.id.clone(), c.labels.clone()));
-                view.update(cx, |v, cx| v.set_suggestion(card, cx));
-            }
         }
     }
 
@@ -706,31 +690,6 @@ impl Workspace {
     fn answer_card(&mut self, id: String, index: usize, cx: &mut Context<Self>) {
         notify::log("card.answer", serde_json::json!({"id": id, "index": index}));
         self.submit_card(id.clone(), cx, move || core_client::answer_card(&id, index));
-    }
-
-    /// Hand a card's answer to the core and show it as in flight until the
-    /// core says how it went: done, it leaves the list (`cards.changed`);
-    /// failed, it stays with the reason and can be tried again.
-    /// A page card in the browser: seahelm-web, on the card. Says so on the
-    /// card when the gateway's web server is not there to open.
-    fn open_page(&mut self, id: String, cx: &mut Context<Self>) {
-        notify::log("card.open_page", serde_json::json!({"id": id}));
-        cx.spawn(async move |this, cx| {
-            let base = cx.background_executor().spawn(async { crate::gateway_client::web_url() }).await;
-            let _ = this.update(cx, |w, cx| {
-                match base {
-                    Some(base) => {
-                        w.card_submits.remove(&id);
-                        cx.open_url(&crate::gateway_client::card_url(&base, &id));
-                    }
-                    None => {
-                        w.card_submits.insert(id, Submit::Failed("seahelm-web is not on (Settings ▸ Pairing)".into()));
-                    }
-                }
-                cx.notify();
-            });
-        })
-        .detach();
     }
 
     fn submit_card(&mut self, id: String, cx: &mut Context<Self>, run: impl FnOnce() -> Result<(), String> + Send + 'static) {
@@ -770,185 +729,6 @@ impl Workspace {
         self.submit_card(id.clone(), cx, move || core_client::dismiss_card(&id));
     }
 
-    /// The selected worktree's cards, above its terminals: what is asked,
-    /// and a button per answer.
-    fn card_strip(&self, worktree: &str, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
-        // Suggestions on offer are drawn on their line in the terminal
-        // instead; one waiting on the user is a card like a question.
-        let cards: Vec<&core_client::Card> = self.cards.iter().filter(|c| c.worktree_path == worktree && !c.is_offer()).collect();
-        if cards.is_empty() {
-            return None;
-        }
-        let mut strip = div().flex_none().flex().flex_col().gap(px(6.)).px(px(12.)).py(px(8.)).bg(tokens::sidebar_tint());
-        for card in cards {
-            strip = strip.child(self.card_view(card, false, cx));
-        }
-        Some(strip.child(div().h(px(1.)).w_full().bg(tokens::hairline())).into_any_element())
-    }
-
-    /// One card: what kind, where (when `place`), what is asked, a button
-    /// per answer from the card's own labels, and how its answer is going.
-    /// Without a core, nothing can be answered.
-    fn card_view(&self, card: &core_client::Card, place: bool, cx: &mut Context<Self>) -> gpui::AnyElement {
-        let fg = theme::rgb(theme::fg());
-        let waiting = card.kind == "suggestion" && !card.is_offer();
-        let tint = match card.kind.as_str() {
-            "suggestion" if waiting => tokens::waiting(),
-            "suggestion" | "page" => tokens::accent(),
-            "approval" | "proposal" => tokens::attention(),
-            _ => tokens::waiting(),
-        };
-        let what = match card.kind.as_str() {
-            "question" | "choice" => "Needs an answer",
-            "suggestion" if waiting => "Waiting on you",
-            "suggestion" => "Next",
-            "approval" => "First Mate asks",
-            "proposal" => "First Mate suggests",
-            "page" => "Page",
-            _ => "Report",
-        };
-        let submit = self.card_submits.get(&card.id);
-        let live = self.first_mate.is_some() && !matches!(submit, Some(Submit::Sending));
-        let mut options = div().flex().flex_row().flex_wrap().gap(px(6.));
-        // A page the agent drew: this client draws no web pages, so it opens
-        // in seahelm-web, on the card. Its options stay as the fallback.
-        if card.kind == "page" {
-            let id = card.id.clone();
-            options = options.child(
-                div()
-                    .id(SharedString::from(format!("card-{}-open{}", card.id, if place { "-wb" } else { "" })))
-                    .px(px(9.))
-                    .py(px(3.))
-                    .rounded(px(5.))
-                    .bg(tokens::alpha(tint, 0.22))
-                    .border_1()
-                    .border_color(tokens::alpha(tint, 0.6))
-                    .text_size(px(11.5))
-                    .line_height(px(16.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(fg)
-                    .cursor_pointer()
-                    .hover(|s| s.bg(tokens::alpha(tint, 0.32)))
-                    .on_click(cx.listener(move |w, _: &ClickEvent, _, cx| w.open_page(id.clone(), cx)))
-                    .child("Open page ↗"),
-            );
-        }
-        for (i, label) in card.labels.iter().enumerate() {
-            let id = card.id.clone();
-            let mut button = div()
-                .id(SharedString::from(format!("card-{}-{i}{}", card.id, if place { "-wb" } else { "" })))
-                .px(px(9.))
-                .py(px(3.))
-                .rounded(px(5.))
-                .border_1()
-                .border_color(tokens::alpha(tint, 0.45))
-                .text_size(px(11.5))
-                .line_height(px(16.))
-                .text_color(fg)
-                .child(label.clone());
-            if live {
-                button = button
-                    .cursor_pointer()
-                    .hover(|s| s.bg(tokens::alpha(tint, 0.14)))
-                    .on_click(cx.listener(move |w, _: &ClickEvent, window, cx| {
-                        w.answer_card(id.clone(), i, cx);
-                        w.refocus_after_card(window, cx);
-                    }));
-            } else {
-                button = button.opacity(0.45);
-            }
-            options = options.child(button);
-        }
-        let dismiss = card.id.clone();
-        let mut head = div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(px(8.))
-            .child(div().flex_none().text_size(px(10.5)).line_height(px(14.)).font_weight(FontWeight::SEMIBOLD).text_color(tint).child(what));
-        // Which pane raised it: a worktree can hold several.
-        if let Some(tag) = card_pane_tag(self.pane_facts.get(&card.pane_session_key)) {
-            head = head.child(div().flex_none().text_size(px(10.5)).line_height(px(14.)).font_weight(FontWeight::SEMIBOLD).text_color(tokens::ink_faint()).child(tag));
-        }
-        // First Mate's own asks name no worktree: their kind says whose they are.
-        let own = card.project == "First Mate";
-        if place && !own {
-            let wt = if card.branch.is_empty() { short_name(&card.worktree_path) } else { card.branch.clone() };
-            let where_ = if card.project.is_empty() { wt } else { format!("{} · {wt}", card.project) };
-            head = head.child(div().min_w_0().one_line().text_size(px(10.5)).line_height(px(14.)).text_color(tokens::ink_faint()).child(where_));
-        }
-        head = head.child(div().flex_1()).child(
-            div()
-                .id(SharedString::from(format!("card-x-{}{}", card.id, if place { "-wb" } else { "" })))
-                .when(live, |d| {
-                    d.cursor_pointer().hover(|s| s.text_color(tokens::ink())).on_click(cx.listener(move |w, _: &ClickEvent, window, cx| {
-                        w.dismiss_card(dismiss.clone(), cx);
-                        w.refocus_after_card(window, cx);
-                    }))
-                })
-                .text_size(px(11.))
-                .text_color(tokens::ink_faint())
-                .child("×"),
-        );
-        let status = match submit {
-            Some(Submit::Sending) => Some(("Sending…".to_string(), tokens::ink_faint())),
-            Some(Submit::Failed(why)) => Some((format!("{why} — try again"), tokens::danger())),
-            None => None,
-        };
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(5.))
-            .pl(px(9.))
-            .border_l_2()
-            .border_color(tint)
-            .child(head)
-            .when(!card.message.trim().is_empty(), |d| {
-                d.child(
-                    div()
-                        .max_h(px(if place { 120. } else { 64. }))
-                        .overflow_hidden()
-                        .font_family(SYSTEM)
-                        .text_size(px(12.))
-                        .line_height(px(16.))
-                        .text_color(fg)
-                        .child(card_body(card)),
-                )
-            })
-            .child(options)
-            .when_some(status, |d, (text, colour)| d.child(div().text_size(px(10.5)).line_height(px(14.)).text_color(colour).child(text)))
-            .into_any_element()
-    }
-
-    /// After a card's click, typing goes back to the terminal that was in use.
-    fn refocus_after_card(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.first_mate_open {
-            if let Some(view) = self.first_mate_view.clone() {
-                window.focus(&view.focus_handle(cx));
-            }
-        } else {
-            self.refocus_terminal(window, cx);
-        }
-    }
-
-    // MARK: First Mate
-
-    /// The dock opens the workbench over the main area, or closes it.
-    fn toggle_first_mate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.first_mate_open = !self.first_mate_open;
-        self.set_gateway_open(false, cx);
-        self.settings_open = false;
-        notify::log(if self.first_mate_open { "first_mate.open" } else { "first_mate.close" }, serde_json::json!({}));
-        if self.first_mate_open {
-            if let Some(view) = self.first_mate_terminal(cx) {
-                window.focus(&view.focus_handle(cx));
-            }
-        } else {
-            self.refocus_terminal(window, cx);
-        }
-        cx.notify();
-    }
-
     /// The gear opens Settings over the main area (on the page last shown), or
     /// closes it.
     fn toggle_settings(&mut self, _: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -966,7 +746,9 @@ impl Workspace {
         self.settings_open = open;
         notify::log(if open { "settings.open" } else { "settings.close" }, serde_json::json!({"page": self.settings_section.title()}));
         if open {
-            self.first_mate_open = false;
+            if !self.first_mate_panel.pinned {
+                self.first_mate_panel.open = false;
+            }
             self.settings_page.update(cx, |p, cx| {
                 p.reload(cx);
                 cx.notify();
@@ -1100,7 +882,9 @@ impl Workspace {
     /// `select`, for a caller without the window: focus follows at the
     /// next render (`needs_focus`).
     fn select_from_panel(&mut self, id: String, cx: &mut Context<Self>) {
-        self.first_mate_open = false;
+        if !self.first_mate_panel.pinned {
+            self.first_mate_panel.open = false;
+        }
         self.set_gateway_open(false, cx);
         self.settings_open = false;
         self.selected = Some(id);
@@ -1123,25 +907,8 @@ impl Workspace {
         }
     }
 
-    /// First Mate's terminal, attached only once its session is up:
-    /// attaching never creates it (a session under that name without the
-    /// agent would be a bare shell posing as First Mate).
-    fn first_mate_terminal(&mut self, cx: &mut Context<Self>) -> Option<Entity<TerminalView>> {
-        if !self.first_mate.as_ref().is_some_and(|f| f.session_live) {
-            return None;
-        }
-        if self.first_mate_view.is_none() {
-            self.first_mate_view = Some(cx.new(|cx| {
-                let mut v = TerminalView::new(core_client::FIRST_MATE_SESSION.into(), cx);
-                v.font_size = px(crate::fonts::terminal_size());
-                v
-            }));
-        }
-        self.first_mate_view.clone()
-    }
-
     /// The dock's two words about First Mate, and their colour.
-    fn first_mate_status(&self) -> (String, Rgba) {
+    pub(super) fn first_mate_status(&self) -> (String, Rgba) {
         match &self.first_mate {
             None => ("Core offline".into(), tokens::ink_faint()),
             Some(f) if !f.enabled && f.session_live => ("In the macOS app".into(), tokens::ink_dim()),
@@ -1154,153 +921,6 @@ impl Workspace {
                 _ => ("Watching".into(), tokens::waiting()),
             },
         }
-    }
-
-    /// The workbench: First Mate's real terminal on the left, every card
-    /// waiting on the user on the right, each scrolling on its own.
-    fn workbench(&mut self, cx: &mut Context<Self>) -> gpui::AnyElement {
-        let bg = theme::rgb(theme::bg());
-        let left = match self.first_mate_terminal(cx) {
-            Some(view) => div().relative().flex_1().min_w_0().h_full().child(div().absolute().inset_0().child(view)),
-            None => {
-                let (title, body) = match &self.first_mate {
-                    None => ("seahelm-core is not answering", "Cards and First Mate come back when it does."),
-                    Some(f) if f.enabled => ("First Mate is starting", "Its session is being launched; the terminal appears here when it is up."),
-                    Some(_) => ("First Mate is off", "Turn it on in the macOS app (Settings ▸ First Mate), or set autopilot_enabled in config.json."),
-                };
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .h_full()
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .justify_center()
-                    .gap(px(6.))
-                    .px(px(40.))
-                    .font_family(SYSTEM)
-                    .child(div().text_size(px(22.)).text_color(tokens::accent()).child("⎈"))
-                    .child(div().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).text_color(tokens::ink()).child(title))
-                    .child(div().max_w(px(420.)).text_size(px(12.)).line_height(px(17.)).text_color(tokens::ink_dim()).child(body))
-            }
-        };
-        let n = self.cards.len();
-        let mut list = div().id("workbench-cards").flex_1().min_h_0().overflow_y_scroll().px(px(12.)).py(px(12.)).flex().flex_col().gap(px(14.));
-        if n == 0 {
-            list = list.child(
-                div()
-                    .pt(px(36.))
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .gap(px(6.))
-                    .font_family(SYSTEM)
-                    .child(div().text_size(px(20.)).text_color(tokens::running()).child("✓"))
-                    .child(div().text_size(px(12.)).text_color(tokens::ink_dim()).child("Nothing waiting on you")),
-            );
-        } else {
-            let cards = self.cards.clone();
-            for card in cards.iter().rev() {
-                list = list.child(self.card_view(card, true, cx));
-            }
-        }
-        let header = div()
-            .h(px(36.))
-            .flex_none()
-            .px(px(14.))
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(px(8.))
-            .border_b_1()
-            .border_color(tokens::hairline())
-            .child(div().text_size(px(11.5)).font_weight(FontWeight::SEMIBOLD).text_color(tokens::ink()).child("Cards"))
-            .child(div().text_size(px(11.)).text_color(tokens::ink_faint()).child(if n == 0 { String::new() } else { n.to_string() }))
-            .child(div().flex_1())
-            .when(self.first_mate.is_none(), |d| d.child(div().text_size(px(10.5)).text_color(tokens::danger()).child("not connected")));
-        let right = div()
-            .w(px(WORKBENCH_CARDS_W))
-            .flex_none()
-            .h_full()
-            .flex()
-            .flex_col()
-            .bg(tokens::sidebar_tint())
-            .border_l_1()
-            .border_color(tokens::hairline())
-            .child(header)
-            .child(list);
-        div().flex_1().min_h_0().flex().flex_row().bg(bg).child(left).child(right).into_any_element()
-    }
-
-    /// At the foot of the fleet: First Mate, its state, the usage it was
-    /// given, and how many cards wait. Opens the workbench.
-    fn first_mate_dock(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let (status, colour) = self.first_mate_status();
-        let suggestions = self.cards.iter().filter(|c| c.is_offer()).count();
-        let n = self.cards.len() - suggestions;
-        let mut usage = div().flex().flex_row().items_center().gap(px(4.)).text_size(px(10.5)).line_height(px(14.));
-        for (i, r) in self.usage.iter().enumerate() {
-            if let Some(seg) = r.segments.first() {
-                let tint = match seg.severity.as_str() {
-                    "warn" => tokens::attention(),
-                    "critical" => tokens::danger(),
-                    _ => tokens::ink_dim(),
-                };
-                usage = usage
-                    .when(i > 0, |d| d.child(div().ml(px(4.)).text_color(tokens::ink_faint()).child("·")))
-                    .child(div().text_color(tokens::ink_faint()).child(format!("{} {}", r.name, seg.label)))
-                    .child(div().font_weight(FontWeight::MEDIUM).text_color(tint).child(seg.percent.clone()));
-            }
-        }
-        let open = self.first_mate_open;
-        div()
-            .id("first-mate-dock")
-            .flex_none()
-            .mt(px(10.))
-            .mb(px(12.))
-            .mx(px(12.))
-            .px(px(11.))
-            .py(px(10.))
-            .rounded(px(10.))
-            .border_1()
-            .border_color(tokens::alpha(tokens::accent(), if open { 0.55 } else { 0.22 }))
-            .bg(tokens::alpha(tokens::accent(), if open { 0.12 } else { 0.04 }))
-            .hover(|s| s.bg(tokens::alpha(tokens::accent(), 0.09)))
-            .cursor_pointer()
-            .on_click(cx.listener(|w, _: &ClickEvent, window, cx| w.toggle_first_mate(window, cx)))
-            .flex()
-            .flex_col()
-            .gap(px(7.))
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(8.))
-                    .child(div().text_size(px(14.)).text_color(tokens::accent()).child("⎈"))
-                    .child(div().text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).text_color(tokens::ink()).child("First Mate"))
-                    .child(div().flex_1())
-                    .when(self.gateway_silent, |d| {
-                        d.child(div().text_size(px(10.5)).text_color(tokens::attention()).child("Gateway offline"))
-                            .child(div().text_size(px(10.5)).text_color(tokens::ink_faint()).child("·"))
-                    })
-                    .child(div().size(px(6.)).rounded_full().bg(colour))
-                    .child(div().text_size(px(10.5)).text_color(colour).child(status)),
-            )
-            .when(!self.usage.is_empty(), |d| d.child(usage))
-            .child(
-                div()
-                    .text_size(px(10.5))
-                    .line_height(px(14.))
-                    .text_color(if n > 0 { tokens::attention() } else if suggestions > 0 { tokens::accent() } else { tokens::ink_faint() })
-                    .child(match (n, suggestions) {
-                        (0, 0) => "Nothing waiting · standing by".to_string(),
-                        (0, s) => format!("{s} suggestion{} on screen", if s == 1 { "" } else { "s" }),
-                        (1, 0) => "1 card waiting for you".to_string(),
-                        (n, 0) => format!("{n} cards waiting for you"),
-                        (n, s) => format!("{n} card{} waiting · {s} suggestion{}", if n == 1 { "" } else { "s" }, if s == 1 { "" } else { "s" }),
-                    }),
-            )
     }
 
     /// Keys or the mouse in this window: the user is here. Times First
@@ -1376,10 +996,68 @@ impl Workspace {
         .detach();
     }
 
+    /// Listen for external focus requests (e.g. clicking a Windows toast
+    /// notification registered under `seahelm://focus?...`) and immediately
+    /// raise the window and jump to the requested worktree/pane.
+    fn listen_focus(window: &mut Window, cx: &mut Context<Self>) {
+        let (tx, mut rx) = futures::channel::mpsc::unbounded();
+        notify::listen_focus(tx);
+        cx.spawn_in(window, async move |this, cx| {
+            use futures::StreamExt;
+            while let Some(target) = rx.next().await {
+                if this.update_in(cx, |w, window, cx| w.focus_notification(target, window, cx)).is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn focus_notification(&mut self, target: notify::FocusTarget, window: &mut Window, cx: &mut Context<Self>) {
+        window.activate_window();
+        cx.activate(true);
+        if target.is_empty() {
+            return;
+        }
+        if !self.apply_focus_target(&target, window, cx) && self.fleet.worktree_count() == 0 {
+            self.pending_focus = Some(target);
+        }
+    }
+
+    fn apply_focus_target(&mut self, target: &notify::FocusTarget, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some((worktree_id, leaf)) = resolve_focus_target(&self.fleet, &self.panes, target) else {
+            return false;
+        };
+        // Reveal the terminal area if a fullscreen Browser or another zoomed
+        // pane was covering the target.
+        self.browser_maximized = false;
+        if let Some(target_leaf) = leaf {
+            if self.zoomed_leaf(&worktree_id).is_some_and(|z| z != target_leaf) {
+                self.zoomed = None;
+            }
+            let panes = self.panes.entry(worktree_id.clone()).or_default();
+            panes.asleep.remove(&target_leaf);
+            if panes.tree.leaves().contains(&target_leaf) && panes.tree.focused != target_leaf {
+                panes.tree.focused = target_leaf;
+                self.save_layouts();
+            }
+        }
+        self.select(worktree_id.clone(), window, cx);
+        if let Some(target_leaf) = leaf {
+            self.focus_leaf(&worktree_id, target_leaf, window, cx);
+        }
+        notify::log(
+            "notice.focus",
+            serde_json::json!({"worktree": worktree_id, "pane": target.pane_session_key, "leaf": leaf}),
+        );
+        self.pending_focus = None;
+        true
+    }
+
     fn select(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
-        // Picking a worktree is leaving First Mate (its session lives on)
-        // and Settings.
-        self.first_mate_open = false;
+        if !self.first_mate_panel.pinned {
+            self.first_mate_panel.open = false;
+        }
         self.set_gateway_open(false, cx);
         self.settings_open = false;
         self.selected = Some(id.clone());
@@ -1477,13 +1155,10 @@ impl Workspace {
         let menu = cx.subscribe(&view, move |w, _, e: &crate::terminal_view::ContextMenuRequested, cx| {
             w.open_pane_menu(worktree.clone(), leaf, e, cx)
         });
-        let picked = cx.subscribe(&view, |w, _, e: &crate::terminal_view::SuggestionPicked, cx| w.answer_card(e.card_id.clone(), e.index, cx));
         let panes = self.panes.entry(id.to_string()).or_default();
         panes.views.insert(leaf, view.clone());
         panes._subscriptions.push(sub);
         panes._subscriptions.push(menu);
-        panes._subscriptions.push(picked);
-        self.sync_suggestions(cx);
         Some(view)
     }
 
@@ -1732,20 +1407,22 @@ impl Workspace {
         body.into_any_element()
     }
 
-    /// The contrast button: dark ↔ light, the chrome and every pane.
-    fn toggle_theme(&mut self, _: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
-        self.flip_theme(window, cx);
-    }
-
-    /// Dark ↔ light: the contrast button and View ▸ Toggle Light/Dark.
-    fn flip_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        theme::set_dark(!theme::is_dark());
-        notify::log("theme", serde_json::json!({"dark": theme::is_dark()}));
+    fn refresh_pane_themes(&self, cx: &mut Context<Self>) {
         for panes in self.panes.values() {
             for view in panes.views.values() {
                 view.update(cx, |v, cx| v.refresh_theme(cx));
             }
         }
+    }
+
+    /// Dark ↔ light: View ▸ Toggle Light/Dark.
+    fn flip_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mode = if theme::is_dark() { theme::ThemeMode::Light } else { theme::ThemeMode::Dark };
+        theme::apply_mode(mode, theme::appearance_is_dark(cx.window_appearance()));
+        crate::user_config::set_later("theme_mode", serde_json::json!(mode.as_str()));
+        notify::log("theme", serde_json::json!({"mode": mode.as_str(), "dark": theme::is_dark()}));
+        self.settings_page.update(cx, |p, cx| p.sync_theme_mode(mode, cx));
+        self.refresh_pane_themes(cx);
         window.refresh();
         cx.notify();
     }
@@ -2025,9 +1702,15 @@ impl Workspace {
         let panes = self.panes.get(id)?;
         let leaves = panes.tree.leaves();
         let focused = panes.tree.focused;
+        // `.occlude()` lives on the scroll strip (not each tab child) so it
+        // blocks `drag_area()` behind the header without blocking this strip's
+        // own `should_handle_scroll()` hit test.
         let mut strip = div()
-            .id("compact-pane-strip")
+            .id(SharedString::from(format!("compact-pane-strip-{id}")))
+            .occlude()
+            .w_full()
             .h_full()
+            .flex_1()
             .min_w_0()
             .flex()
             .flex_row()
@@ -2043,7 +1726,6 @@ impl Workspace {
             strip = strip.child(
                 div()
                     .id(SharedString::from(format!("pane-tab-{id}-{leaf}")))
-                    .occlude()
                     .h(px(24.))
                     .px(px(10.))
                     .rounded(px(6.))
@@ -2136,12 +1818,10 @@ impl Render for Workspace {
         let selected = self.selected.clone().filter(|id| self.fleet.find(id).is_some());
         let body = if self.settings_open {
             Some(self.settings_body(cx))
-        } else if self.first_mate_open {
-            Some(self.workbench(cx))
         } else {
             selected.as_deref().map(|id| self.panes_body(id, window, cx))
         };
-        let pane_tabs = if self.settings_open || self.first_mate_open {
+        let pane_tabs = if self.settings_open {
             None
         } else {
             selected.as_deref().and_then(|id| self.compact_pane_strip(id, cx))
@@ -2160,7 +1840,12 @@ impl Render for Workspace {
             })
             .detach();
         }
-        if self.needs_focus && !self.settings_open {
+        if self.fleet.worktree_count() > 0 {
+            if let Some(target) = self.pending_focus.take() {
+                self.apply_focus_target(&target, window, cx);
+            }
+        }
+        if self.needs_focus && !self.settings_open && !self.first_mate_panel.open {
             if let Some(id) = selected.as_deref() {
                 if self.focus_focused(id, window, cx) {
                     self.needs_focus = false;
@@ -2171,12 +1856,10 @@ impl Render for Workspace {
         self.focus_browser_if_asked(window, cx);
         let title: SharedString = match selected.as_deref().and_then(|id| self.fleet.find(id)) {
             _ if self.settings_open => "Settings".into(),
-            _ if self.first_mate_open => "First Mate".into(),
             Some(item) => item.title.clone().into(),
             None => "Seahelm".into(),
         };
         let width = self.sidebar_width;
-        let cards = if self.first_mate_open || self.settings_open { None } else { self.selected_worktree().and_then(|wt| self.card_strip(&wt, cx)) };
 
         let mut root = div()
             .id("workspace")
@@ -2185,7 +1868,7 @@ impl Render for Workspace {
             .size_full()
             .flex()
             .flex_row()
-            .font_family(MONO)
+            .font(crate::fonts::font(MONO))
             .on_action(cx.listener(|w, _: &SplitRight, window, cx| w.split(Axis::Horizontal, window, cx)))
             .on_action(cx.listener(|w, _: &SplitDown, window, cx| w.split(Axis::Vertical, window, cx)))
             .on_action(cx.listener(|w, _: &ClosePane, window, cx| w.close_pane(window, cx)))
@@ -2209,16 +1892,11 @@ impl Render for Workspace {
                 w.flip_sidebar();
                 cx.notify();
             }))
-            .on_action(cx.listener(|w, _: &ToggleFirstMate, window, cx| w.toggle_first_mate(window, cx)))
-            // The macOS app's cmd+p opens the island's command line, which is
-            // First Mate's: here that is First Mate's own column, opened (never
-            // closed) and focused.
+            .on_action(cx.listener(|w, _: &ToggleFirstMate, window, cx| w.toggle_first_mate_panel(window, cx)))
+            // The macOS app's cmd+p opens First Mate's floating panel and
+            // focuses its composer (never closes it).
             .on_action(cx.listener(|w, _: &CommandPalette, window, cx| {
-                if !w.first_mate_open {
-                    w.toggle_first_mate(window, cx);
-                } else if let Some(view) = w.first_mate_terminal(cx) {
-                    window.focus(&view.focus_handle(cx));
-                }
+                w.open_first_mate_panel(None, window, cx);
             }))
             .on_action(cx.listener(|w, _: &NewWorktreeHere, window, cx| w.new_worktree_here(window, cx)))
             .on_action(cx.listener(|w, _: &ToggleBrowser, window, cx| w.toggle_browser(window, cx)))
@@ -2284,7 +1962,7 @@ impl Render for Workspace {
             let fleet = if self.sidebar_docked() { width } else { 0.0 };
             root = root.child(self.browser_column((viewport - fleet).max(browser::MIN_BROWSER), window.is_maximized(), cx));
         } else {
-            root = root.child(self.terminal_column(title, pane_tabs, cards, body, window.is_maximized(), cx));
+            root = root.child(self.terminal_column(title, pane_tabs, body, window.is_maximized(), cx));
         }
         if self.browser_docked() && !self.browser_fills() {
             let browser_w = self.browser_column_width(viewport);
@@ -2353,6 +2031,9 @@ impl Render for Workspace {
                         .child(self.sidebar(drawer_w, window, cx)),
                 );
         }
+        if let Some(fm_overlay) = self.first_mate_floating_overlay(window, cx) {
+            root = root.child(fm_overlay);
+        }
         if let Some(overlay) = self.overlays(cx) {
             root = root.child(overlay);
         }
@@ -2377,12 +2058,14 @@ impl Workspace {
                 d.child(self.fleet_header(cx))
                     .child(div().mt(px(11.)).h(px(1.)).w_full().bg(tokens::hairline()))
                     .child(self.fleet_list(cx))
-                    .child(self.first_mate_dock(cx))
+                    .when(platform::MAC, |d| d.child(self.first_mate_dock(cx)))
             })
+            .children(self.update_banner(cx))
     }
 
-    /// 40pt: the traffic lights' 70×14 slot on the left, the icon cluster on
-    /// the right.
+    /// 40pt: on macOS the traffic lights take the left slot and icons align
+    /// right; on Windows/Linux window buttons live on the top-right, so First
+    /// Mate sits in the top-left slot.
     fn sidebar_header(&self, cx: &mut Context<Self>) -> impl IntoElement {
         div()
             .h(px(HEADER_H))
@@ -2392,11 +2075,12 @@ impl Workspace {
             .flex()
             .flex_row()
             .items_center()
-            .justify_end()
-            .pr(px(8.))
-            .gap(px(2.))
-            // Theme → Fleet → Files → Schedules → Settings → collapse.
-            .child(chrome_icon("contrast", !theme::is_dark()).id("toggle-theme").on_click(cx.listener(Self::toggle_theme)))
+            .when(platform::MAC, |d| d.justify_end().pr(px(8.)).gap(px(2.)))
+            .when(!platform::MAC, |d| {
+                d.child(self.first_mate_header_pill(cx))
+                    .child(div().flex_1().min_w(px(0.)))
+            })
+            // Fleet → Files → Schedules → Settings → collapse.
             .child(
                 chrome_icon("ship-wheel", self.side_tab.is_none())
                     .id("toggle-fleet")
@@ -2582,7 +2266,6 @@ impl Workspace {
         &self,
         title: SharedString,
         pane_tabs: Option<gpui::AnyElement>,
-        cards: Option<gpui::AnyElement>,
         body: Option<gpui::AnyElement>,
         maximized: bool,
         cx: &mut Context<Self>,
@@ -2599,59 +2282,59 @@ impl Workspace {
             .bg(theme::rgb(theme::bg()))
             .child(drag_area())
             .when(platform::MAC && !self.sidebar_docked(), |d| d.pl(px(82.)))
+            // Expand fleet when collapsed (compact or ⌘B), placed left of share.
+            .when(!self.sidebar_visible, |d| {
+                d.child(
+                    chrome_icon("panel-left", false)
+                        .when(platform::MAC, |d| d.ml(px(12.)))
+                        .id("expand-sidebar")
+                        .on_click(cx.listener(Self::toggle_sidebar)),
+                )
+            })
             // A link to the focused pane, as the macOS header's share button
             // makes one; the popover leads on to Settings ▸ Pairing.
             .child(
-                div().ml(px(12.)).child(
-                    chrome_icon("share", self.share.is_some())
-                        .id("share-pane")
-                        .on_click(cx.listener(|w, e: &ClickEvent, _, cx| w.share_focused_pane(e, cx))),
-                ),
+                chrome_icon("share", self.share.is_some())
+                    .when(platform::MAC, |d| d.ml(px(if self.sidebar_visible { 12. } else { 2. })))
+                    .id("share-pane")
+                    .on_click(cx.listener(|w, e: &ClickEvent, _, cx| w.share_focused_pane(e, cx))),
             )
-            .child(div().ml(px(6.)).font_family(SYSTEM).text_size(px(11.)).line_height(px(15.)).text_color(tokens::ink_dim()).child(memory))
-            .when(pane_tabs.is_none(), |d| d.child(
-                // Truly centred, over the whole header.
-                div()
-                    .absolute()
-                    .inset_0()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(
-                        div()
-                            .max_w(px(520.))
-                            .one_line()
-                            .font_family(SYSTEM)
-                            .text_size(px(12.)).line_height(px(16.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(fg)
-                            .child(title),
-                    ),
-            ))
-            .when_some(pane_tabs, |d, tabs| d.child(div().ml(px(10.)).mr(px(8.)).h_full().flex_1().min_w_0().child(tabs)))
-            .child(div().flex_1())
+            .when(!memory.is_empty(), |d| {
+                d.child(div().ml(px(6.)).font_family(SYSTEM).text_size(px(11.)).line_height(px(15.)).text_color(tokens::ink_dim()).child(memory))
+            })
+            .when(pane_tabs.is_none(), |d| {
+                d.child(
+                    // Truly centred, over the whole header.
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(
+                            div()
+                                .max_w(px(520.))
+                                .one_line()
+                                .font_family(SYSTEM)
+                                .text_size(px(12.)).line_height(px(16.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(fg)
+                                .child(title),
+                        ),
+                )
+                .child(div().flex_1())
+            })
+            .when_some(pane_tabs, |d, tabs| {
+                d.child(div().ml(px(6.)).mr(px(6.)).h_full().flex_1().min_w_0().flex().child(tabs))
+            })
             .when(self.settings_open, |d| {
                 // A glyph in a toolbar button, as the icons beside it: a
                 // "×" character drew a size smaller than they are.
-                d.child(div().mr(px(8.)).child(chrome_icon("x", false).id("close-settings").on_click(cx.listener(Self::toggle_settings))))
-            })
-            .when(self.first_mate_open && !self.settings_open, |d| {
                 d.child(
-                    div().mr(px(8.)).child(
-                        chrome_icon("x", false)
-                            .id("close-first-mate")
-                            .on_click(cx.listener(|w, _: &ClickEvent, window, cx| w.toggle_first_mate(window, cx))),
-                    ),
-                )
-            })
-            // Expand fleet when collapsed (compact or ⌘B), as the macOS terminal header does.
-            .when(!self.sidebar_visible, |d| {
-                d.child(
-                    div().mr(px(8.)).child(
-                        chrome_icon("panel-left", false)
-                            .id("expand-sidebar")
-                            .on_click(cx.listener(Self::toggle_sidebar)),
-                    ),
+                    chrome_icon("x", false)
+                        .when(platform::MAC, |d| d.mr(px(8.)))
+                        .id("close-settings")
+                        .on_click(cx.listener(Self::toggle_settings)),
                 )
             })
             // Settings is a page of its own: no Browser to show beside it.
@@ -2661,7 +2344,6 @@ impl Workspace {
             Some(b) => b,
             None => self.empty_agents_body(cx).into_any_element(),
         };
-        let update_banner = self.update_banner(cx);
         div()
             .flex_1()
             .min_w_0()
@@ -2670,20 +2352,30 @@ impl Workspace {
             .flex_col()
             .bg(theme::rgb(theme::bg()))
             .child(header)
-            .children(update_banner)
-            .children(cards)
             .child(body)
     }
 
-    /// Inline 32px update bar under the header on Windows/Linux (matching the
-    /// macOS app's `UpdateBanner`).
+    /// Extra vertical space reserved below `first_mate_dock` when the sidebar
+    /// update card is visible (card height + 6px gap above it).
+    pub(super) fn update_banner_extra_bottom(&self, cx: &Context<Self>) -> f32 {
+        let u = self.updater.read(cx);
+        if !u.banner_visible() {
+            return 0.0;
+        }
+        let h = update_banner_height(u.state());
+        if h > 0.0 { h + 6.0 } else { 0.0 }
+    }
+
+    /// Compact bottom-left sidebar update card placed below the First Mate dock
+    /// on Windows/Linux.
     fn update_banner(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
         if !self.updater.read(cx).banner_visible() {
             return None;
         }
         let state = self.updater.read(cx).state().clone();
-        let pill = |id: &'static str, label: &'static str, primary: bool| {
-            let tint = if primary { tokens::accent() } else { tokens::ink_dim() };
+        let pill = |id: &'static str, label: &'static str, primary: Option<Rgba>| {
+            let tint = primary.unwrap_or_else(tokens::ink_dim);
+            let is_primary = primary.is_some();
             div()
                 .id(id)
                 .flex_none()
@@ -2693,183 +2385,292 @@ impl Workspace {
                 .flex()
                 .items_center()
                 .text_size(px(11.))
-                .font_weight(if primary { FontWeight::MEDIUM } else { FontWeight::NORMAL })
+                .font_weight(if is_primary { FontWeight::MEDIUM } else { FontWeight::NORMAL })
                 .border_1()
-                .border_color(tokens::alpha(tint, if primary { 0.65 } else { 0.35 }))
+                .border_color(tokens::alpha(tint, if is_primary { 0.50 } else { 0.28 }))
                 .text_color(tint)
-                .when(primary, |d| d.bg(tokens::alpha(tint, 0.14)))
+                .when(is_primary, |d| d.bg(tokens::alpha(tint, 0.14)))
                 .cursor_pointer()
                 .hover(|s| s.bg(tokens::alpha(tint, 0.22)))
                 .child(label)
         };
+        let dismiss_icon = |id: &'static str| {
+            div()
+                .id(id)
+                .size(px(18.))
+                .flex_none()
+                .rounded(px(4.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .hover(|s| s.bg(tokens::row_hover()))
+                .child(glyph("x", 10., tokens::ink_faint()))
+        };
+        let spinner = |tint: Rgba| {
+            svg()
+                .path(icon("spinner-arc"))
+                .size(px(9.))
+                .flex_none()
+                .text_color(tint)
+                .with_transformation(Transformation::rotate(percentage(
+                    self.spin_phase as f32 / SPIN_STEPS as f32,
+                )))
+        };
 
-        let mut bar = div()
+        let (border, bg) = match &state {
+            UpdateState::ReadyToInstall { .. } => {
+                (tokens::alpha(tokens::running(), 0.35), tokens::alpha(tokens::running(), 0.07))
+            }
+            UpdateState::Failed { .. } => {
+                (tokens::alpha(tokens::danger(), 0.35), tokens::alpha(tokens::danger(), 0.07))
+            }
+            _ => (tokens::alpha(tokens::accent(), 0.25), tokens::alpha(tokens::accent(), 0.05)),
+        };
+
+        let mut card = div()
             .id("update-banner")
-            .h(px(32.))
             .flex_none()
-            .px(px(14.))
+            .when(!platform::MAC || self.side_tab.is_some(), |d| d.mt(px(6.)))
+            .mb(px(10.))
+            .mx(px(12.))
+            .px(px(10.))
+            .py(px(7.))
+            .rounded(px(8.))
+            .border_1()
+            .border_color(border)
+            .bg(bg)
             .flex()
-            .flex_row()
-            .items_center()
-            .gap(px(8.))
-            .font_family(SYSTEM)
-            .bg(tokens::alpha(tokens::accent(), 0.12))
-            .border_b_1()
-            .border_color(tokens::hairline());
+            .flex_col()
+            .gap(px(6.))
+            .font_family(SYSTEM);
 
         match state {
             UpdateState::Available(r) => {
-                bar = bar.child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .one_line()
-                        .text_size(px(12.))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(tokens::accent())
-                        .child(format!("New version v{} available", r.version)),
-                );
-                if r.download_url.is_some() {
-                    bar = bar.child(pill("update-banner-install", "Update", true).on_click(
-                        cx.listener(|w, _: &ClickEvent, _, cx| {
-                            w.updater.update(cx, |u, cx| u.download_update(cx));
-                        }),
-                    ));
-                } else {
-                    let url = r.html_url.clone();
-                    bar = bar.child(pill("update-banner-releases", "Releases", true).on_click(
-                        cx.listener(move |_, _: &ClickEvent, _, cx| cx.open_url(&url)),
-                    ));
-                }
-                bar = bar
-                    .child(pill("update-banner-skip", "Skip", false).on_click(cx.listener(
-                        |w, _: &ClickEvent, _, cx| {
-                            w.updater.update(cx, |u, cx| u.skip_version(cx));
-                        },
-                    )))
-                    .child(pill("update-banner-dismiss", "×", false).on_click(cx.listener(
-                        |w, _: &ClickEvent, _, cx| {
-                            w.updater.update(cx, |u, cx| u.dismiss_banner(cx));
-                        },
-                    )));
-            }
-            UpdateState::Downloading { release, downloaded, total } => {
-                let (text, frac) = match total.filter(|&t| t > 0) {
-                    Some(t) => {
-                        let f = (downloaded as f32 / t as f32).clamp(0.0, 1.0);
-                        let pct = (f * 100.0).round() as u32;
-                        (format!("Downloading v{}… {pct}%", release.version), Some(f))
-                    }
-                    None => (
-                        format!("Downloading v{}… {}", release.version, updater::format_bytes(downloaded)),
-                        None,
-                    ),
-                };
-                bar = bar.child(
-                    div()
-                        .text_size(px(12.))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(tokens::accent())
-                        .child(text),
-                );
-                if let Some(f) = frac {
-                    bar = bar.child(
-                        div()
-                            .w(px(120.))
-                            .h(px(5.))
-                            .rounded(px(3.))
-                            .bg(tokens::hairline())
-                            .child(div().h_full().w(relative(f)).rounded(px(3.)).bg(tokens::accent())),
-                    );
-                }
-                bar = bar.child(div().flex_1());
-            }
-            UpdateState::Verifying(r) => {
-                bar = bar.child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .one_line()
-                        .text_size(px(12.))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(tokens::accent())
-                        .child(format!("Verifying v{}…", r.version)),
-                );
-            }
-            UpdateState::ReadyToInstall { release, .. } => {
-                bar = bar
+                let header = div()
+                    .h(px(18.))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(6.))
+                    .child(div().size(px(6.)).rounded_full().flex_none().bg(tokens::accent()))
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
                             .one_line()
-                            .text_size(px(12.))
+                            .text_size(px(11.5))
                             .font_weight(FontWeight::MEDIUM)
-                            .text_color(tokens::running())
-                            .child(format!("Version v{} ready to install", release.version)),
+                            .text_color(tokens::ink())
+                            .child(format!("v{} available", r.version)),
                     )
-                    .child(pill("update-banner-restart", "Restart & Update", true).on_click(
-                        cx.listener(|w, _: &ClickEvent, _, cx| {
-                            w.updater.update(cx, |u, cx| u.install_and_restart(cx));
-                        }),
-                    ))
-                    .child(pill("update-banner-later", "Later", false).on_click(cx.listener(
+                    .child(dismiss_icon("update-banner-dismiss").on_click(cx.listener(
                         |w, _: &ClickEvent, _, cx| {
                             w.updater.update(cx, |u, cx| u.dismiss_banner(cx));
                         },
                     )));
+                let mut actions = div().h(px(22.)).flex().flex_row().items_center().gap(px(6.));
+                if r.download_url.is_some() {
+                    actions = actions.child(
+                        pill("update-banner-install", "Update", Some(tokens::accent())).on_click(
+                            cx.listener(|w, _: &ClickEvent, _, cx| {
+                                w.updater.update(cx, |u, cx| u.download_update(cx));
+                            }),
+                        ),
+                    );
+                } else {
+                    let url = r.html_url.clone();
+                    actions = actions.child(
+                        pill("update-banner-releases", "Releases", Some(tokens::accent())).on_click(
+                            cx.listener(move |_, _: &ClickEvent, _, cx| cx.open_url(&url)),
+                        ),
+                    );
+                }
+                actions = actions.child(pill("update-banner-skip", "Skip", None).on_click(
+                    cx.listener(|w, _: &ClickEvent, _, cx| {
+                        w.updater.update(cx, |u, cx| u.skip_version(cx));
+                    }),
+                ));
+                card = card.child(header).child(actions);
+            }
+            UpdateState::Downloading { release, downloaded, total } => {
+                let (metric, frac) = match total.filter(|&t| t > 0) {
+                    Some(t) => {
+                        let f = (downloaded as f32 / t as f32).clamp(0.0, 1.0);
+                        let pct = (f * 100.0).round() as u32;
+                        (format!("{pct}%"), Some(f))
+                    }
+                    None => (updater::format_bytes(downloaded), None),
+                };
+                let header = div()
+                    .h(px(18.))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(6.))
+                    .child(spinner(tokens::accent()))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .one_line()
+                            .text_size(px(11.5))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(tokens::ink())
+                            .child(format!("Downloading v{}…", release.version)),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .font_family(MONO)
+                            .text_size(px(10.5))
+                            .text_color(if frac.is_some() { tokens::accent() } else { tokens::ink_dim() })
+                            .child(metric),
+                    );
+                card = card.child(header);
+                if let Some(f) = frac {
+                    card = card.child(
+                        div()
+                            .w_full()
+                            .h(px(4.))
+                            .rounded(px(2.))
+                            .bg(tokens::hairline())
+                            .child(div().h_full().w(relative(f)).rounded(px(2.)).bg(tokens::accent())),
+                    );
+                }
+            }
+            UpdateState::Verifying(r) => {
+                card = card.child(
+                    div()
+                        .h(px(18.))
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(6.))
+                        .child(spinner(tokens::accent()))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .one_line()
+                                .text_size(px(11.5))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(tokens::ink())
+                                .child(format!("Verifying v{}…", r.version)),
+                        ),
+                );
+            }
+            UpdateState::ReadyToInstall { release, .. } => {
+                let header = div()
+                    .h(px(18.))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(6.))
+                    .child(div().size(px(6.)).rounded_full().flex_none().bg(tokens::running()))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .one_line()
+                            .text_size(px(11.5))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(tokens::ink())
+                            .child(format!("v{} ready to install", release.version)),
+                    );
+                let actions = div()
+                    .h(px(22.))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(6.))
+                    .child(
+                        pill("update-banner-restart", "Restart & Update", Some(tokens::running()))
+                            .on_click(cx.listener(|w, _: &ClickEvent, _, cx| {
+                                w.updater.update(cx, |u, cx| u.install_and_restart(cx));
+                            })),
+                    )
+                    .child(pill("update-banner-later", "Later", None).on_click(cx.listener(
+                        |w, _: &ClickEvent, _, cx| {
+                            w.updater.update(cx, |u, cx| u.dismiss_banner(cx));
+                        },
+                    )));
+                card = card.child(header).child(actions);
             }
             UpdateState::Installing(r) => {
-                bar = bar.child(
+                card = card.child(
                     div()
-                        .flex_1()
-                        .min_w_0()
-                        .one_line()
-                        .text_size(px(12.))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(tokens::accent())
-                        .child(format!("Installing v{}…", r.version)),
+                        .h(px(18.))
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(6.))
+                        .child(spinner(tokens::accent()))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .one_line()
+                                .text_size(px(11.5))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(tokens::ink())
+                                .child(format!("Installing v{}…", r.version)),
+                        ),
                 );
             }
             UpdateState::Failed { message, retry, html_url } => {
-                bar = bar.child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .one_line()
-                        .text_size(px(12.))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(tokens::danger())
-                        .child(format!("Update failed: {message}")),
-                );
+                let header = div()
+                    .h(px(18.))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(6.))
+                    .child(div().size(px(6.)).rounded_full().flex_none().bg(tokens::danger()))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .one_line()
+                            .text_size(px(11.5))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(tokens::danger())
+                            .child(format!("Update failed: {message}")),
+                    )
+                    .child(dismiss_icon("update-banner-close").on_click(cx.listener(
+                        |w, _: &ClickEvent, _, cx| {
+                            w.updater.update(cx, |u, cx| u.dismiss_banner(cx));
+                        },
+                    )));
+                let mut actions = div().h(px(22.)).flex().flex_row().items_center().gap(px(6.));
                 if retry.is_some() {
-                    bar = bar.child(pill("update-banner-retry", "Retry", true).on_click(
-                        cx.listener(|w, _: &ClickEvent, _, cx| {
-                            w.updater.update(cx, |u, cx| u.download_update(cx));
-                        }),
-                    ));
+                    actions = actions.child(
+                        pill("update-banner-retry", "Retry", Some(tokens::danger())).on_click(
+                            cx.listener(|w, _: &ClickEvent, _, cx| {
+                                w.updater.update(cx, |u, cx| u.download_update(cx));
+                            }),
+                        ),
+                    );
                 } else {
-                    bar = bar.child(pill("update-banner-retry", "Retry", true).on_click(
-                        cx.listener(|w, _: &ClickEvent, _, cx| {
-                            w.updater.update(cx, |u, cx| u.check_now(cx));
-                        }),
-                    ));
+                    actions = actions.child(
+                        pill("update-banner-retry", "Retry", Some(tokens::danger())).on_click(
+                            cx.listener(|w, _: &ClickEvent, _, cx| {
+                                w.updater.update(cx, |u, cx| u.check_now(cx));
+                            }),
+                        ),
+                    );
                 }
                 if let Some(url) = html_url {
-                    bar = bar.child(pill("update-banner-open", "Releases", false).on_click(
-                        cx.listener(move |_, _: &ClickEvent, _, cx| cx.open_url(&url)),
-                    ));
+                    actions = actions.child(
+                        pill("update-banner-open", "Releases", None)
+                            .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| cx.open_url(&url))),
+                    );
                 }
-                bar = bar.child(pill("update-banner-close", "×", false).on_click(cx.listener(
-                    |w, _: &ClickEvent, _, cx| {
-                        w.updater.update(cx, |u, cx| u.dismiss_banner(cx));
-                    },
-                )));
+                card = card.child(header).child(actions);
             }
             _ => return None,
         }
 
-        Some(bar.into_any_element())
+        Some(card.into_any_element())
     }
 
     /// Empty right panel: every supported AI agent, lit when on PATH.
@@ -2982,9 +2783,6 @@ impl Workspace {
             .child(div().h_full().w(px(if active { 2. } else { 1. })).bg(if active { tokens::accent() } else { tokens::separator() }))
     }
 }
-
-/// The workbench's card column.
-const WORKBENCH_CARDS_W: f32 = 340.0;
 
 /// A card's answer, on its way to the core or failed there.
 #[derive(Clone, Debug, PartialEq)]
@@ -3109,8 +2907,9 @@ fn caption_buttons(maximized: bool) -> impl IntoElement {
 fn icon_button(name: &str, tint: Rgba) -> gpui::Div {
     div()
         .occlude()
-        .size(px(26.))
-        .rounded(px(7.))
+        .flex_none()
+        .when(platform::MAC, |d| d.size(px(26.)).rounded(px(7.)))
+        .when(!platform::MAC, |d| d.w(px(36.)).h_full())
         .flex()
         .items_center()
         .justify_center()
@@ -3118,7 +2917,8 @@ fn icon_button(name: &str, tint: Rgba) -> gpui::Div {
         .child(glyph(name, 12., tint))
 }
 
-/// A 26×26 toolbar button with a 12pt glyph in the chrome grey.
+/// A toolbar button in the header: 26×26 rounded on macOS, or full-height
+/// rectangular on Windows/Linux to match the window caption buttons.
 fn chrome_icon(name: &str, active: bool) -> gpui::Div {
     icon_button(name, if active { tokens::accent() } else { tokens::chrome_icon() })
 }
@@ -3273,9 +3073,97 @@ mod pr_badge_tests {
     }
 }
 
+/// Resolve a notification `FocusTarget` into a fleet worktree id and (when
+/// known) the specific split-tree leaf matching `pane_session_key`.
+fn resolve_focus_target(
+    fleet: &Snapshot,
+    panes: &HashMap<String, Panes>,
+    target: &notify::FocusTarget,
+) -> Option<(String, Option<LeafId>)> {
+    let want_pane = target.pane_session_key.trim();
+    if !want_pane.is_empty() {
+        // First match by exact pane session key across open split trees: this
+        // identifies both the worktree and the exact leaf even if path styles
+        // differed between the core and git worktree list.
+        for (id, p) in panes {
+            if fleet.find(id).is_none() {
+                continue;
+            }
+            for leaf in p.tree.leaves() {
+                if pane_session(id, leaf) == want_pane {
+                    return Some((id.clone(), Some(leaf)));
+                }
+            }
+        }
+        // Also check single-pane worktrees that have not been opened yet in
+        // `self.panes` (their first pane is leaf 0).
+        for item in fleet.groups.iter().flat_map(|g| g.items.iter()) {
+            if pane_session(&item.id, 0) == want_pane {
+                return Some((item.id.clone(), Some(0)));
+            }
+        }
+    }
+    let worktree_id = worktree_menu::resolve_fleet_id(fleet, &target.worktree_path)?;
+    let leaf = if want_pane.is_empty() {
+        None
+    } else {
+        panes
+            .get(&worktree_id)
+            .and_then(|p| p.tree.leaves().into_iter().find(|&l| pane_session(&worktree_id, l) == want_pane))
+            .or_else(|| (pane_session(&worktree_id, 0) == want_pane).then_some(0))
+    };
+    Some((worktree_id, leaf))
+}
+
+/// Height (in logical pixels) of the bottom-left sidebar update card for a
+/// given `UpdateState`, matching `Workspace::update_banner`'s vertical layout:
+/// `py(7)*2 + border(2) + row1(18) = 34`, plus `gap(6) + row2` when present.
+fn update_banner_height(state: &UpdateState) -> f32 {
+    match state {
+        UpdateState::Available(_) | UpdateState::ReadyToInstall { .. } | UpdateState::Failed { .. } => 62.0,
+        UpdateState::Downloading { total: Some(t), .. } if *t > 0 => 44.0,
+        UpdateState::Downloading { .. } | UpdateState::Verifying(_) | UpdateState::Installing(_) => 34.0,
+        UpdateState::Idle | UpdateState::Checking | UpdateState::UpToDate { .. } => 0.0,
+    }
+}
+
 #[cfg(test)]
 mod card_pane_tag_tests {
     use super::*;
+
+    #[test]
+    fn update_banner_height_matches_card_layout() {
+        let rel = updater::ReleaseInfo {
+            version: "2.0.120".into(),
+            html_url: "https://example.com".into(),
+            asset_name: None,
+            download_url: None,
+            asset_size: None,
+            sha256: None,
+        };
+        assert_eq!(update_banner_height(&UpdateState::Idle), 0.0);
+        assert_eq!(update_banner_height(&UpdateState::Checking), 0.0);
+        assert_eq!(update_banner_height(&UpdateState::UpToDate { latest: "2.0.120".into() }), 0.0);
+        assert_eq!(update_banner_height(&UpdateState::Available(rel.clone())), 62.0);
+        assert_eq!(
+            update_banner_height(&UpdateState::Downloading { release: rel.clone(), downloaded: 10, total: Some(100) }),
+            44.0
+        );
+        assert_eq!(
+            update_banner_height(&UpdateState::Downloading { release: rel.clone(), downloaded: 10, total: None }),
+            34.0
+        );
+        assert_eq!(update_banner_height(&UpdateState::Verifying(rel.clone())), 34.0);
+        assert_eq!(
+            update_banner_height(&UpdateState::ReadyToInstall { release: rel.clone(), staged_path: "x".into() }),
+            62.0
+        );
+        assert_eq!(update_banner_height(&UpdateState::Installing(rel)), 34.0);
+        assert_eq!(
+            update_banner_height(&UpdateState::Failed { message: "err".into(), retry: None, html_url: None }),
+            62.0
+        );
+    }
 
     #[test]
     fn names_the_pane_by_handle_and_title() {
@@ -3289,5 +3177,48 @@ mod card_pane_tag_tests {
         f.handle = None;
         assert_eq!(card_pane_tag(Some(&f)), None);
         assert_eq!(card_pane_tag(None), None);
+    }
+
+    #[test]
+    fn resolve_focus_target_matches_split_pane_and_windows_paths() {
+        let wt1 = "C:/Users/Test/Documents/workspace/seahelm";
+        let wt2 = "C:/Users/Test/Documents/workspace/hq";
+        let snap = Snapshot {
+            groups: vec![Group {
+                title: "ws".into(),
+                path: wt1.into(),
+                items: vec![
+                    Item { id: wt1.into(), worktree_path: wt1.into(), ..Item::default() },
+                    Item { id: wt2.into(), worktree_path: wt2.into(), ..Item::default() },
+                ],
+                folder: false,
+            }],
+            error: None,
+        };
+        let mut tree = SplitTree::default();
+        let leaf1 = tree.split(Axis::Horizontal);
+        let mut panes = HashMap::new();
+        panes.insert(wt1.to_string(), Panes { tree, ..Panes::default() });
+
+        // Exact split pane session match finds worktree + non-zero leaf.
+        let t_split = notify::FocusTarget {
+            worktree_path: r"C:\Users\Test\Documents\workspace\seahelm".into(),
+            pane_session_key: pane_session(wt1, leaf1),
+        };
+        assert_eq!(resolve_focus_target(&snap, &panes, &t_split), Some((wt1.into(), Some(leaf1))));
+
+        // Unopened worktree leaf 0 matches by pane session key even without worktree path.
+        let t_unopened = notify::FocusTarget {
+            worktree_path: String::new(),
+            pane_session_key: pane_session(wt2, 0),
+        };
+        assert_eq!(resolve_focus_target(&snap, &panes, &t_unopened), Some((wt2.into(), Some(0))));
+
+        // Worktree-only target matches across Windows slash/case/extended-prefix differences.
+        let t_wt = notify::FocusTarget {
+            worktree_path: r"\\?\C:\users\test\Documents\workspace\hq\".into(),
+            pane_session_key: String::new(),
+        };
+        assert_eq!(resolve_focus_target(&snap, &panes, &t_wt), Some((wt2.into(), None)));
     }
 }

@@ -986,14 +986,16 @@ class GhosttyNSView: NSView, NSTextInputClient {
 
     // MARK: - Pane context menu
 
-    private func makePaneContextMenu() -> NSMenu {
+    func makePaneContextMenu() -> NSMenu {
         let menu = NSMenu()
 
-        let splitH = NSMenuItem(title: "Split Horizontally", action: #selector(contextSplitHorizontal), keyEquivalent: "")
+        let splitH = NSMenuItem(title: "Split Horizontally", action: #selector(contextSplitHorizontal), keyEquivalent: "d")
+        splitH.keyEquivalentModifierMask = [.command]
         splitH.target = self
         menu.addItem(splitH)
 
-        let splitV = NSMenuItem(title: "Split Vertically", action: #selector(contextSplitVertical), keyEquivalent: "")
+        let splitV = NSMenuItem(title: "Split Vertically", action: #selector(contextSplitVertical), keyEquivalent: "d")
+        splitV.keyEquivalentModifierMask = [.command, .shift]
         splitV.target = self
         menu.addItem(splitV)
 
@@ -1037,12 +1039,14 @@ class GhosttyNSView: NSView, NSTextInputClient {
             menu.addItem(.separator())
         }
 
-        let copyItem = NSMenuItem(title: "Copy", action: #selector(contextCopy), keyEquivalent: "")
+        let copyItem = NSMenuItem(title: "Copy", action: #selector(contextCopy), keyEquivalent: "c")
+        copyItem.keyEquivalentModifierMask = [.command]
         copyItem.target = self
         copyItem.isEnabled = surface.map { ghostty_surface_has_selection($0) } ?? false
         menu.addItem(copyItem)
 
-        let pasteItem = NSMenuItem(title: "Paste", action: #selector(contextPaste), keyEquivalent: "")
+        let pasteItem = NSMenuItem(title: "Paste", action: #selector(contextPaste), keyEquivalent: "v")
+        pasteItem.keyEquivalentModifierMask = [.command]
         pasteItem.target = self
         pasteItem.isEnabled = NSPasteboard.general.string(forType: .string)?.isEmpty == false
         menu.addItem(pasteItem)
@@ -1059,7 +1063,8 @@ class GhosttyNSView: NSView, NSTextInputClient {
         sleepItem.isEnabled = station?.canSleep == true
         menu.addItem(sleepItem)
 
-        let closeItem = NSMenuItem(title: "Close Pane", action: #selector(contextClose), keyEquivalent: "")
+        let closeItem = NSMenuItem(title: "Close Pane", action: #selector(contextClose), keyEquivalent: "w")
+        closeItem.keyEquivalentModifierMask = [.command]
         closeItem.target = self
         menu.addItem(closeItem)
 

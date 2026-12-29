@@ -15,6 +15,7 @@ mod agents;
 mod app_menu;
 mod assets;
 mod browser_store;
+mod code_editor;
 mod compact;
 mod core_client;
 mod fleet;
@@ -57,15 +58,26 @@ fn main() {
     seahelmd::inherited::scrub();
     let mut args = std::env::args().skip(1);
     let mut name: Option<String> = None;
+    let mut open_url: Option<String> = None;
     let mut cmd = Vec::new();
     while let Some(a) = args.next() {
         match a.as_str() {
             "--session" => name = args.next(),
+            "--open-url" => open_url = args.next(),
             "--" => cmd = args.by_ref().collect(),
+            other if other.get(..10).is_some_and(|p| p.eq_ignore_ascii_case("seahelm://")) => {
+                open_url = Some(other.to_string());
+            }
             other => {
                 eprintln!("seahelm-gpui: unknown argument {other}");
                 std::process::exit(2);
             }
+        }
+    }
+    let initial_focus = open_url.as_deref().and_then(notify::parse_focus_url);
+    if let Some(target) = &initial_focus {
+        if notify::send_focus(target) {
+            return;
         }
     }
     // `--session NAME`: one bare terminal, for measuring; otherwise the
@@ -79,12 +91,14 @@ fn main() {
 
     Application::new().with_assets(assets::Assets).run(move |cx: &mut App| {
         load_fonts(cx);
-        // Start as the system is, as the app's `terminal_theme_mode = app`
-        // does; the contrast button flips it.
-        theme::set_dark(!matches!(cx.window_appearance(), gpui::WindowAppearance::Light | gpui::WindowAppearance::VibrantLight));
+        fonts::init(cx);
+        // Apply saved `theme_mode` (`system` / `light` / `dark`), defaulting to
+        // following the OS appearance.
+        theme::apply_mode(theme::read_mode(), theme::appearance_is_dark(cx.window_appearance()));
         workspace::bind_keys(cx);
         app_menu::install(cx);
         text_input::bind_keys(cx);
+        code_editor::bind_keys(cx);
         let bounds = Bounds::centered(None, size(px(1200.), px(800.)), cx);
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -115,7 +129,9 @@ fn main() {
                 window.update(cx, |v, window, cx| window.focus(&v.focus_handle(cx))).ok();
             }
             None => {
-                cx.open_window(options, |_, cx| cx.new(Workspace::new)).expect("open window");
+                notify::register_protocol();
+                let initial_focus = initial_focus.clone();
+                cx.open_window(options, move |window, cx| cx.new(|cx| Workspace::new(window, initial_focus, cx))).expect("open window");
                 updater::start();
             }
         }
