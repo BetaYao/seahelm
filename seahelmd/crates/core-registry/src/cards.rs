@@ -891,34 +891,62 @@ fn selected_row(screen: &str) -> Option<usize> {
     }
     let tail = &lines[lines.len().saturating_sub(25)..];
     let mut rows: Vec<bool> = Vec::new();
-    // Cursor Agent's question: unnumbered checkbox rows in a box.
+    // Grok CLI's QuestionCard: dotless numbered rows (`❯ 1 Option`, `  2 Option`).
+    let mut dotless: Vec<bool> = Vec::new();
+    // Checkbox rows (Cursor, Antigravity multi-select, Grok multi-select), with or
+    // without a leading number (`› [ ] a`, `> 1. [ ] a`, `❯ 1 [x] a`).
     let mut boxes: Vec<bool> = Vec::new();
     for l in tail {
         let t = l.trim_start();
-        let t = t.strip_prefix('│').map_or(t, str::trim_start);
+        let t = t.strip_prefix(['│', '┃', '▏']).map_or(t, str::trim_start);
         let (marked, rest) = match t.chars().next() {
-            Some(c @ ('❯' | '›' | '>')) => (true, t[c.len_utf8()..].trim_start()),
+            Some(c @ ('❯' | '›' | '>' | '▸')) => (true, t[c.len_utf8()..].trim_start()),
             _ => (false, t),
         };
-        if ["[ ] ", "[x] ", "[X] ", "[✓] "].iter().any(|b| rest.starts_with(b)) {
+        let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+        let after_num = if !digits.is_empty() {
+            let tail_num = &rest[digits.len()..];
+            tail_num.strip_prefix(". ").or_else(|| tail_num.strip_prefix(' ')).map(str::trim_start)
+        } else {
+            None
+        };
+        let box_rest = after_num.unwrap_or(rest);
+        if ["[ ] ", "[x] ", "[X] ", "[✓] ", "[✔] "].iter().any(|b| box_rest.starts_with(b)) {
             boxes.push(marked);
             continue;
         }
-        let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
-        if digits.is_empty() || !rest[digits.len()..].starts_with(". ") {
+        if digits.is_empty() {
             continue;
         }
-        if digits == "1" {
-            rows.clear();
-        }
-        if digits.parse::<usize>().ok() == Some(rows.len() + 1) {
-            rows.push(marked);
+        let after_digits = &rest[digits.len()..];
+        if after_digits.starts_with(". ") {
+            if digits == "1" {
+                rows.clear();
+            }
+            if digits.parse::<usize>().ok() == Some(rows.len() + 1) {
+                rows.push(marked);
+            }
+        } else if after_digits.starts_with(' ') && !after_digits.trim().is_empty() {
+            if digits == "1" {
+                dotless.clear();
+            }
+            if digits.parse::<usize>().ok() == Some(dotless.len() + 1) {
+                dotless.push(marked);
+            }
         }
     }
     if boxes.len() >= 2 {
         return boxes.iter().position(|&m| m);
     }
-    rows.iter().position(|&m| m)
+    if rows.len() >= 2 {
+        if let Some(pos) = rows.iter().position(|&m| m) {
+            return Some(pos);
+        }
+    }
+    if dotless.len() >= 2 {
+        return dotless.iter().position(|&m| m);
+    }
+    None
 }
 
 /// The text shown above a suggestion's options: the agent's prose, never
@@ -1526,5 +1554,13 @@ mod tests {
         let id = cards.show_page(show("p1", "plans", "<p>a</p>", None, &[]), 1.0).unwrap();
         assert!(cards.drop_pane("p1", 2.0));
         assert!(cards.get(&id).is_none());
+    }
+
+    #[test]
+    fn selected_row_finds_grok_dotless_and_numbered_checkbox_cursors() {
+        let grok = "│   1 创建 Issue │\n│ ❯ 2 先修改草案 │\n│   z Type your answer here │";
+        assert_eq!(selected_row(grok), Some(1));
+        let agy_multi = "  1. [ ] Alpha\n  2. [✓] Beta\n> 3. [ ] Gamma\n  4. Write-in...";
+        assert_eq!(selected_row(agy_multi), Some(2));
     }
 }
