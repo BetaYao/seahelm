@@ -33,6 +33,8 @@ mod share_popover;
 mod pane_menu;
 #[path = "browser.rs"]
 mod browser;
+#[path = "first_mate_panel.rs"]
+mod first_mate_panel;
 pub use worktree_menu::CancelSheet;
 use worktree_menu::{NewWorktree, RowMenu};
 use crate::schedules_panel::{self, SchedulesPanel};
@@ -218,11 +220,10 @@ pub struct Workspace {
     /// Cards being answered or dismissed, and the ones that failed (with
     /// why): a card is not done until the core takes it off the list.
     card_submits: HashMap<String, Submit>,
-    /// The First Mate workbench is in the main area instead of a worktree.
-    first_mate_open: bool,
+    /// The floating First Mate conversation & cards panel (anchored bottom-left).
+    first_mate_panel: first_mate_panel::FirstMatePanel,
     /// What the core says about First Mate; None while it does not answer.
     first_mate: Option<core_client::FirstMate>,
-    first_mate_view: Option<Entity<TerminalView>>,
     /// The running spinner's step (see `SPIN_STEP`).
     spin_phase: u8,
     /// Settings is on its Telegram or Pairing page (seahelm-gateway's): the
@@ -316,6 +317,7 @@ impl Workspace {
             w.open_in_browser(e.0.clone(), cx)
         })
         .detach();
+        let first_mate_panel = first_mate_panel::FirstMatePanel::new(cx);
         let this = Self {
             fleet: Snapshot::default(),
             git: HashMap::new(),
@@ -345,9 +347,8 @@ impl Workspace {
             cards_announced: HashMap::new(),
             cards_loaded: false,
             card_submits: HashMap::new(),
-            first_mate_open: false,
+            first_mate_panel,
             first_mate: None,
-            first_mate_view: None,
             gateway_silent: false,
             spin_phase: 0,
             window_active: true,
@@ -391,6 +392,7 @@ impl Workspace {
         Self::poll_pane_facts(cx);
         Self::poll_core(cx);
         Self::listen_core(cx);
+        Self::listen_first_mate_messages(cx);
         Self::poll_usage(cx);
         notify::log("launch", serde_json::json!({"version": updater::current_version()}));
         Self::poll_fleet(cx);
@@ -410,7 +412,8 @@ impl Workspace {
         cx.spawn(async move |this, cx| loop {
             cx.background_executor().timer(SPIN_STEP).await;
             let alive = this.update(cx, |w, cx| {
-                let running = w.display_groups(fleet::now()).iter().any(|g| g.items.iter().any(|i| i.dot() == Dot::Running));
+                let fm_busy = w.first_mate.as_ref().is_some_and(|f| f.enabled && f.activity == "thinking");
+                let running = fm_busy || w.display_groups(fleet::now()).iter().any(|g| g.items.iter().any(|i| i.dot() == Dot::Running));
                 if running {
                     w.spin_phase = (w.spin_phase + 1) % SPIN_STEPS;
                     cx.notify();
@@ -478,12 +481,8 @@ impl Workspace {
                         if w.core != states || w.prs != prs || w.first_mate != fm {
                             w.core = states;
                             w.prs = prs;
-                            // The session went away under an open view: let it go,
-                            // so a new one is attached when it comes back.
-                            if !fm.as_ref().is_some_and(|f| f.session_live) {
-                                w.first_mate_view = None;
-                            }
                             w.first_mate = fm;
+                            w.sync_first_mate_placeholder(cx);
                             cx.notify();
                         }
                     })
@@ -676,26 +675,7 @@ impl Workspace {
         self.card_submits.retain(|id, _| cards.iter().any(|c| &c.id == id));
         if self.cards != cards {
             self.cards = cards;
-            self.sync_suggestions(cx);
             cx.notify();
-        }
-    }
-
-    /// Each pane's newest suggestion card, for its terminal to draw on the
-    /// `::seahelm-suggest::` line (the strip above the terminals leaves
-    /// suggestions out).
-    fn sync_suggestions(&self, cx: &mut Context<Self>) {
-        for (id, panes) in &self.panes {
-            for (leaf, view) in &panes.views {
-                let key = pane_session(id, *leaf);
-                let card = self
-                    .cards
-                    .iter()
-                    .filter(|c| c.kind == "suggestion" && c.pane_session_key == key)
-                    .max_by(|a, b| a.fresh_at.total_cmp(&b.fresh_at))
-                    .map(|c| (c.id.clone(), c.labels.clone()));
-                view.update(cx, |v, cx| v.set_suggestion(card, cx));
-            }
         }
     }
 
@@ -706,31 +686,6 @@ impl Workspace {
     fn answer_card(&mut self, id: String, index: usize, cx: &mut Context<Self>) {
         notify::log("card.answer", serde_json::json!({"id": id, "index": index}));
         self.submit_card(id.clone(), cx, move || core_client::answer_card(&id, index));
-    }
-
-    /// Hand a card's answer to the core and show it as in flight until the
-    /// core says how it went: done, it leaves the list (`cards.changed`);
-    /// failed, it stays with the reason and can be tried again.
-    /// A page card in the browser: seahelm-web, on the card. Says so on the
-    /// card when the gateway's web server is not there to open.
-    fn open_page(&mut self, id: String, cx: &mut Context<Self>) {
-        notify::log("card.open_page", serde_json::json!({"id": id}));
-        cx.spawn(async move |this, cx| {
-            let base = cx.background_executor().spawn(async { crate::gateway_client::web_url() }).await;
-            let _ = this.update(cx, |w, cx| {
-                match base {
-                    Some(base) => {
-                        w.card_submits.remove(&id);
-                        cx.open_url(&crate::gateway_client::card_url(&base, &id));
-                    }
-                    None => {
-                        w.card_submits.insert(id, Submit::Failed("seahelm-web is not on (Settings ▸ Pairing)".into()));
-                    }
-                }
-                cx.notify();
-            });
-        })
-        .detach();
     }
 
     fn submit_card(&mut self, id: String, cx: &mut Context<Self>, run: impl FnOnce() -> Result<(), String> + Send + 'static) {
@@ -770,185 +725,6 @@ impl Workspace {
         self.submit_card(id.clone(), cx, move || core_client::dismiss_card(&id));
     }
 
-    /// The selected worktree's cards, above its terminals: what is asked,
-    /// and a button per answer.
-    fn card_strip(&self, worktree: &str, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
-        // Suggestions on offer are drawn on their line in the terminal
-        // instead; one waiting on the user is a card like a question.
-        let cards: Vec<&core_client::Card> = self.cards.iter().filter(|c| c.worktree_path == worktree && !c.is_offer()).collect();
-        if cards.is_empty() {
-            return None;
-        }
-        let mut strip = div().flex_none().flex().flex_col().gap(px(6.)).px(px(12.)).py(px(8.)).bg(tokens::sidebar_tint());
-        for card in cards {
-            strip = strip.child(self.card_view(card, false, cx));
-        }
-        Some(strip.child(div().h(px(1.)).w_full().bg(tokens::hairline())).into_any_element())
-    }
-
-    /// One card: what kind, where (when `place`), what is asked, a button
-    /// per answer from the card's own labels, and how its answer is going.
-    /// Without a core, nothing can be answered.
-    fn card_view(&self, card: &core_client::Card, place: bool, cx: &mut Context<Self>) -> gpui::AnyElement {
-        let fg = theme::rgb(theme::fg());
-        let waiting = card.kind == "suggestion" && !card.is_offer();
-        let tint = match card.kind.as_str() {
-            "suggestion" if waiting => tokens::waiting(),
-            "suggestion" | "page" => tokens::accent(),
-            "approval" | "proposal" => tokens::attention(),
-            _ => tokens::waiting(),
-        };
-        let what = match card.kind.as_str() {
-            "question" | "choice" => "Needs an answer",
-            "suggestion" if waiting => "Waiting on you",
-            "suggestion" => "Next",
-            "approval" => "First Mate asks",
-            "proposal" => "First Mate suggests",
-            "page" => "Page",
-            _ => "Report",
-        };
-        let submit = self.card_submits.get(&card.id);
-        let live = self.first_mate.is_some() && !matches!(submit, Some(Submit::Sending));
-        let mut options = div().flex().flex_row().flex_wrap().gap(px(6.));
-        // A page the agent drew: this client draws no web pages, so it opens
-        // in seahelm-web, on the card. Its options stay as the fallback.
-        if card.kind == "page" {
-            let id = card.id.clone();
-            options = options.child(
-                div()
-                    .id(SharedString::from(format!("card-{}-open{}", card.id, if place { "-wb" } else { "" })))
-                    .px(px(9.))
-                    .py(px(3.))
-                    .rounded(px(5.))
-                    .bg(tokens::alpha(tint, 0.22))
-                    .border_1()
-                    .border_color(tokens::alpha(tint, 0.6))
-                    .text_size(px(11.5))
-                    .line_height(px(16.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(fg)
-                    .cursor_pointer()
-                    .hover(|s| s.bg(tokens::alpha(tint, 0.32)))
-                    .on_click(cx.listener(move |w, _: &ClickEvent, _, cx| w.open_page(id.clone(), cx)))
-                    .child("Open page ↗"),
-            );
-        }
-        for (i, label) in card.labels.iter().enumerate() {
-            let id = card.id.clone();
-            let mut button = div()
-                .id(SharedString::from(format!("card-{}-{i}{}", card.id, if place { "-wb" } else { "" })))
-                .px(px(9.))
-                .py(px(3.))
-                .rounded(px(5.))
-                .border_1()
-                .border_color(tokens::alpha(tint, 0.45))
-                .text_size(px(11.5))
-                .line_height(px(16.))
-                .text_color(fg)
-                .child(label.clone());
-            if live {
-                button = button
-                    .cursor_pointer()
-                    .hover(|s| s.bg(tokens::alpha(tint, 0.14)))
-                    .on_click(cx.listener(move |w, _: &ClickEvent, window, cx| {
-                        w.answer_card(id.clone(), i, cx);
-                        w.refocus_after_card(window, cx);
-                    }));
-            } else {
-                button = button.opacity(0.45);
-            }
-            options = options.child(button);
-        }
-        let dismiss = card.id.clone();
-        let mut head = div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(px(8.))
-            .child(div().flex_none().text_size(px(10.5)).line_height(px(14.)).font_weight(FontWeight::SEMIBOLD).text_color(tint).child(what));
-        // Which pane raised it: a worktree can hold several.
-        if let Some(tag) = card_pane_tag(self.pane_facts.get(&card.pane_session_key)) {
-            head = head.child(div().flex_none().text_size(px(10.5)).line_height(px(14.)).font_weight(FontWeight::SEMIBOLD).text_color(tokens::ink_faint()).child(tag));
-        }
-        // First Mate's own asks name no worktree: their kind says whose they are.
-        let own = card.project == "First Mate";
-        if place && !own {
-            let wt = if card.branch.is_empty() { short_name(&card.worktree_path) } else { card.branch.clone() };
-            let where_ = if card.project.is_empty() { wt } else { format!("{} · {wt}", card.project) };
-            head = head.child(div().min_w_0().one_line().text_size(px(10.5)).line_height(px(14.)).text_color(tokens::ink_faint()).child(where_));
-        }
-        head = head.child(div().flex_1()).child(
-            div()
-                .id(SharedString::from(format!("card-x-{}{}", card.id, if place { "-wb" } else { "" })))
-                .when(live, |d| {
-                    d.cursor_pointer().hover(|s| s.text_color(tokens::ink())).on_click(cx.listener(move |w, _: &ClickEvent, window, cx| {
-                        w.dismiss_card(dismiss.clone(), cx);
-                        w.refocus_after_card(window, cx);
-                    }))
-                })
-                .text_size(px(11.))
-                .text_color(tokens::ink_faint())
-                .child("×"),
-        );
-        let status = match submit {
-            Some(Submit::Sending) => Some(("Sending…".to_string(), tokens::ink_faint())),
-            Some(Submit::Failed(why)) => Some((format!("{why} — try again"), tokens::danger())),
-            None => None,
-        };
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(5.))
-            .pl(px(9.))
-            .border_l_2()
-            .border_color(tint)
-            .child(head)
-            .when(!card.message.trim().is_empty(), |d| {
-                d.child(
-                    div()
-                        .max_h(px(if place { 120. } else { 64. }))
-                        .overflow_hidden()
-                        .font_family(SYSTEM)
-                        .text_size(px(12.))
-                        .line_height(px(16.))
-                        .text_color(fg)
-                        .child(card_body(card)),
-                )
-            })
-            .child(options)
-            .when_some(status, |d, (text, colour)| d.child(div().text_size(px(10.5)).line_height(px(14.)).text_color(colour).child(text)))
-            .into_any_element()
-    }
-
-    /// After a card's click, typing goes back to the terminal that was in use.
-    fn refocus_after_card(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.first_mate_open {
-            if let Some(view) = self.first_mate_view.clone() {
-                window.focus(&view.focus_handle(cx));
-            }
-        } else {
-            self.refocus_terminal(window, cx);
-        }
-    }
-
-    // MARK: First Mate
-
-    /// The dock opens the workbench over the main area, or closes it.
-    fn toggle_first_mate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.first_mate_open = !self.first_mate_open;
-        self.set_gateway_open(false, cx);
-        self.settings_open = false;
-        notify::log(if self.first_mate_open { "first_mate.open" } else { "first_mate.close" }, serde_json::json!({}));
-        if self.first_mate_open {
-            if let Some(view) = self.first_mate_terminal(cx) {
-                window.focus(&view.focus_handle(cx));
-            }
-        } else {
-            self.refocus_terminal(window, cx);
-        }
-        cx.notify();
-    }
-
     /// The gear opens Settings over the main area (on the page last shown), or
     /// closes it.
     fn toggle_settings(&mut self, _: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -966,7 +742,9 @@ impl Workspace {
         self.settings_open = open;
         notify::log(if open { "settings.open" } else { "settings.close" }, serde_json::json!({"page": self.settings_section.title()}));
         if open {
-            self.first_mate_open = false;
+            if !self.first_mate_panel.pinned {
+                self.first_mate_panel.open = false;
+            }
             self.settings_page.update(cx, |p, cx| {
                 p.reload(cx);
                 cx.notify();
@@ -1100,7 +878,9 @@ impl Workspace {
     /// `select`, for a caller without the window: focus follows at the
     /// next render (`needs_focus`).
     fn select_from_panel(&mut self, id: String, cx: &mut Context<Self>) {
-        self.first_mate_open = false;
+        if !self.first_mate_panel.pinned {
+            self.first_mate_panel.open = false;
+        }
         self.set_gateway_open(false, cx);
         self.settings_open = false;
         self.selected = Some(id);
@@ -1123,25 +903,8 @@ impl Workspace {
         }
     }
 
-    /// First Mate's terminal, attached only once its session is up:
-    /// attaching never creates it (a session under that name without the
-    /// agent would be a bare shell posing as First Mate).
-    fn first_mate_terminal(&mut self, cx: &mut Context<Self>) -> Option<Entity<TerminalView>> {
-        if !self.first_mate.as_ref().is_some_and(|f| f.session_live) {
-            return None;
-        }
-        if self.first_mate_view.is_none() {
-            self.first_mate_view = Some(cx.new(|cx| {
-                let mut v = TerminalView::new(core_client::FIRST_MATE_SESSION.into(), cx);
-                v.font_size = px(crate::fonts::terminal_size());
-                v
-            }));
-        }
-        self.first_mate_view.clone()
-    }
-
     /// The dock's two words about First Mate, and their colour.
-    fn first_mate_status(&self) -> (String, Rgba) {
+    pub(super) fn first_mate_status(&self) -> (String, Rgba) {
         match &self.first_mate {
             None => ("Core offline".into(), tokens::ink_faint()),
             Some(f) if !f.enabled && f.session_live => ("In the macOS app".into(), tokens::ink_dim()),
@@ -1154,153 +917,6 @@ impl Workspace {
                 _ => ("Watching".into(), tokens::waiting()),
             },
         }
-    }
-
-    /// The workbench: First Mate's real terminal on the left, every card
-    /// waiting on the user on the right, each scrolling on its own.
-    fn workbench(&mut self, cx: &mut Context<Self>) -> gpui::AnyElement {
-        let bg = theme::rgb(theme::bg());
-        let left = match self.first_mate_terminal(cx) {
-            Some(view) => div().relative().flex_1().min_w_0().h_full().child(div().absolute().inset_0().child(view)),
-            None => {
-                let (title, body) = match &self.first_mate {
-                    None => ("seahelm-core is not answering", "Cards and First Mate come back when it does."),
-                    Some(f) if f.enabled => ("First Mate is starting", "Its session is being launched; the terminal appears here when it is up."),
-                    Some(_) => ("First Mate is off", "Turn it on in the macOS app (Settings ▸ First Mate), or set autopilot_enabled in config.json."),
-                };
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .h_full()
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .justify_center()
-                    .gap(px(6.))
-                    .px(px(40.))
-                    .font_family(SYSTEM)
-                    .child(div().text_size(px(22.)).text_color(tokens::accent()).child("⎈"))
-                    .child(div().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).text_color(tokens::ink()).child(title))
-                    .child(div().max_w(px(420.)).text_size(px(12.)).line_height(px(17.)).text_color(tokens::ink_dim()).child(body))
-            }
-        };
-        let n = self.cards.len();
-        let mut list = div().id("workbench-cards").flex_1().min_h_0().overflow_y_scroll().px(px(12.)).py(px(12.)).flex().flex_col().gap(px(14.));
-        if n == 0 {
-            list = list.child(
-                div()
-                    .pt(px(36.))
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .gap(px(6.))
-                    .font_family(SYSTEM)
-                    .child(div().text_size(px(20.)).text_color(tokens::running()).child("✓"))
-                    .child(div().text_size(px(12.)).text_color(tokens::ink_dim()).child("Nothing waiting on you")),
-            );
-        } else {
-            let cards = self.cards.clone();
-            for card in cards.iter().rev() {
-                list = list.child(self.card_view(card, true, cx));
-            }
-        }
-        let header = div()
-            .h(px(36.))
-            .flex_none()
-            .px(px(14.))
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(px(8.))
-            .border_b_1()
-            .border_color(tokens::hairline())
-            .child(div().text_size(px(11.5)).font_weight(FontWeight::SEMIBOLD).text_color(tokens::ink()).child("Cards"))
-            .child(div().text_size(px(11.)).text_color(tokens::ink_faint()).child(if n == 0 { String::new() } else { n.to_string() }))
-            .child(div().flex_1())
-            .when(self.first_mate.is_none(), |d| d.child(div().text_size(px(10.5)).text_color(tokens::danger()).child("not connected")));
-        let right = div()
-            .w(px(WORKBENCH_CARDS_W))
-            .flex_none()
-            .h_full()
-            .flex()
-            .flex_col()
-            .bg(tokens::sidebar_tint())
-            .border_l_1()
-            .border_color(tokens::hairline())
-            .child(header)
-            .child(list);
-        div().flex_1().min_h_0().flex().flex_row().bg(bg).child(left).child(right).into_any_element()
-    }
-
-    /// At the foot of the fleet: First Mate, its state, the usage it was
-    /// given, and how many cards wait. Opens the workbench.
-    fn first_mate_dock(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let (status, colour) = self.first_mate_status();
-        let suggestions = self.cards.iter().filter(|c| c.is_offer()).count();
-        let n = self.cards.len() - suggestions;
-        let mut usage = div().flex().flex_row().items_center().gap(px(4.)).text_size(px(10.5)).line_height(px(14.));
-        for (i, r) in self.usage.iter().enumerate() {
-            if let Some(seg) = r.segments.first() {
-                let tint = match seg.severity.as_str() {
-                    "warn" => tokens::attention(),
-                    "critical" => tokens::danger(),
-                    _ => tokens::ink_dim(),
-                };
-                usage = usage
-                    .when(i > 0, |d| d.child(div().ml(px(4.)).text_color(tokens::ink_faint()).child("·")))
-                    .child(div().text_color(tokens::ink_faint()).child(format!("{} {}", r.name, seg.label)))
-                    .child(div().font_weight(FontWeight::MEDIUM).text_color(tint).child(seg.percent.clone()));
-            }
-        }
-        let open = self.first_mate_open;
-        div()
-            .id("first-mate-dock")
-            .flex_none()
-            .mt(px(10.))
-            .mb(px(12.))
-            .mx(px(12.))
-            .px(px(11.))
-            .py(px(10.))
-            .rounded(px(10.))
-            .border_1()
-            .border_color(tokens::alpha(tokens::accent(), if open { 0.55 } else { 0.22 }))
-            .bg(tokens::alpha(tokens::accent(), if open { 0.12 } else { 0.04 }))
-            .hover(|s| s.bg(tokens::alpha(tokens::accent(), 0.09)))
-            .cursor_pointer()
-            .on_click(cx.listener(|w, _: &ClickEvent, window, cx| w.toggle_first_mate(window, cx)))
-            .flex()
-            .flex_col()
-            .gap(px(7.))
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(8.))
-                    .child(div().text_size(px(14.)).text_color(tokens::accent()).child("⎈"))
-                    .child(div().text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).text_color(tokens::ink()).child("First Mate"))
-                    .child(div().flex_1())
-                    .when(self.gateway_silent, |d| {
-                        d.child(div().text_size(px(10.5)).text_color(tokens::attention()).child("Gateway offline"))
-                            .child(div().text_size(px(10.5)).text_color(tokens::ink_faint()).child("·"))
-                    })
-                    .child(div().size(px(6.)).rounded_full().bg(colour))
-                    .child(div().text_size(px(10.5)).text_color(colour).child(status)),
-            )
-            .when(!self.usage.is_empty(), |d| d.child(usage))
-            .child(
-                div()
-                    .text_size(px(10.5))
-                    .line_height(px(14.))
-                    .text_color(if n > 0 { tokens::attention() } else if suggestions > 0 { tokens::accent() } else { tokens::ink_faint() })
-                    .child(match (n, suggestions) {
-                        (0, 0) => "Nothing waiting · standing by".to_string(),
-                        (0, s) => format!("{s} suggestion{} on screen", if s == 1 { "" } else { "s" }),
-                        (1, 0) => "1 card waiting for you".to_string(),
-                        (n, 0) => format!("{n} cards waiting for you"),
-                        (n, s) => format!("{n} card{} waiting · {s} suggestion{}", if n == 1 { "" } else { "s" }, if s == 1 { "" } else { "s" }),
-                    }),
-            )
     }
 
     /// Keys or the mouse in this window: the user is here. Times First
@@ -1377,9 +993,9 @@ impl Workspace {
     }
 
     fn select(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
-        // Picking a worktree is leaving First Mate (its session lives on)
-        // and Settings.
-        self.first_mate_open = false;
+        if !self.first_mate_panel.pinned {
+            self.first_mate_panel.open = false;
+        }
         self.set_gateway_open(false, cx);
         self.settings_open = false;
         self.selected = Some(id.clone());
@@ -1477,13 +1093,10 @@ impl Workspace {
         let menu = cx.subscribe(&view, move |w, _, e: &crate::terminal_view::ContextMenuRequested, cx| {
             w.open_pane_menu(worktree.clone(), leaf, e, cx)
         });
-        let picked = cx.subscribe(&view, |w, _, e: &crate::terminal_view::SuggestionPicked, cx| w.answer_card(e.card_id.clone(), e.index, cx));
         let panes = self.panes.entry(id.to_string()).or_default();
         panes.views.insert(leaf, view.clone());
         panes._subscriptions.push(sub);
         panes._subscriptions.push(menu);
-        panes._subscriptions.push(picked);
-        self.sync_suggestions(cx);
         Some(view)
     }
 
@@ -2136,12 +1749,10 @@ impl Render for Workspace {
         let selected = self.selected.clone().filter(|id| self.fleet.find(id).is_some());
         let body = if self.settings_open {
             Some(self.settings_body(cx))
-        } else if self.first_mate_open {
-            Some(self.workbench(cx))
         } else {
             selected.as_deref().map(|id| self.panes_body(id, window, cx))
         };
-        let pane_tabs = if self.settings_open || self.first_mate_open {
+        let pane_tabs = if self.settings_open {
             None
         } else {
             selected.as_deref().and_then(|id| self.compact_pane_strip(id, cx))
@@ -2160,7 +1771,7 @@ impl Render for Workspace {
             })
             .detach();
         }
-        if self.needs_focus && !self.settings_open {
+        if self.needs_focus && !self.settings_open && !self.first_mate_panel.open {
             if let Some(id) = selected.as_deref() {
                 if self.focus_focused(id, window, cx) {
                     self.needs_focus = false;
@@ -2171,12 +1782,10 @@ impl Render for Workspace {
         self.focus_browser_if_asked(window, cx);
         let title: SharedString = match selected.as_deref().and_then(|id| self.fleet.find(id)) {
             _ if self.settings_open => "Settings".into(),
-            _ if self.first_mate_open => "First Mate".into(),
             Some(item) => item.title.clone().into(),
             None => "Seahelm".into(),
         };
         let width = self.sidebar_width;
-        let cards = if self.first_mate_open || self.settings_open { None } else { self.selected_worktree().and_then(|wt| self.card_strip(&wt, cx)) };
 
         let mut root = div()
             .id("workspace")
@@ -2209,16 +1818,11 @@ impl Render for Workspace {
                 w.flip_sidebar();
                 cx.notify();
             }))
-            .on_action(cx.listener(|w, _: &ToggleFirstMate, window, cx| w.toggle_first_mate(window, cx)))
-            // The macOS app's cmd+p opens the island's command line, which is
-            // First Mate's: here that is First Mate's own column, opened (never
-            // closed) and focused.
+            .on_action(cx.listener(|w, _: &ToggleFirstMate, window, cx| w.toggle_first_mate_panel(window, cx)))
+            // The macOS app's cmd+p opens First Mate's floating panel and
+            // focuses its composer (never closes it).
             .on_action(cx.listener(|w, _: &CommandPalette, window, cx| {
-                if !w.first_mate_open {
-                    w.toggle_first_mate(window, cx);
-                } else if let Some(view) = w.first_mate_terminal(cx) {
-                    window.focus(&view.focus_handle(cx));
-                }
+                w.open_first_mate_panel(None, window, cx);
             }))
             .on_action(cx.listener(|w, _: &NewWorktreeHere, window, cx| w.new_worktree_here(window, cx)))
             .on_action(cx.listener(|w, _: &ToggleBrowser, window, cx| w.toggle_browser(window, cx)))
@@ -2284,7 +1888,7 @@ impl Render for Workspace {
             let fleet = if self.sidebar_docked() { width } else { 0.0 };
             root = root.child(self.browser_column((viewport - fleet).max(browser::MIN_BROWSER), window.is_maximized(), cx));
         } else {
-            root = root.child(self.terminal_column(title, pane_tabs, cards, body, window.is_maximized(), cx));
+            root = root.child(self.terminal_column(title, pane_tabs, body, window.is_maximized(), cx));
         }
         if self.browser_docked() && !self.browser_fills() {
             let browser_w = self.browser_column_width(viewport);
@@ -2352,6 +1956,9 @@ impl Render for Workspace {
                         .shadow_lg()
                         .child(self.sidebar(drawer_w, window, cx)),
                 );
+        }
+        if let Some(fm_overlay) = self.first_mate_floating_overlay(window, cx) {
+            root = root.child(fm_overlay);
         }
         if let Some(overlay) = self.overlays(cx) {
             root = root.child(overlay);
@@ -2582,7 +2189,6 @@ impl Workspace {
         &self,
         title: SharedString,
         pane_tabs: Option<gpui::AnyElement>,
-        cards: Option<gpui::AnyElement>,
         body: Option<gpui::AnyElement>,
         maximized: bool,
         cx: &mut Context<Self>,
@@ -2635,15 +2241,6 @@ impl Workspace {
                 // "×" character drew a size smaller than they are.
                 d.child(div().mr(px(8.)).child(chrome_icon("x", false).id("close-settings").on_click(cx.listener(Self::toggle_settings))))
             })
-            .when(self.first_mate_open && !self.settings_open, |d| {
-                d.child(
-                    div().mr(px(8.)).child(
-                        chrome_icon("x", false)
-                            .id("close-first-mate")
-                            .on_click(cx.listener(|w, _: &ClickEvent, window, cx| w.toggle_first_mate(window, cx))),
-                    ),
-                )
-            })
             // Expand fleet when collapsed (compact or ⌘B), as the macOS terminal header does.
             .when(!self.sidebar_visible, |d| {
                 d.child(
@@ -2671,7 +2268,6 @@ impl Workspace {
             .bg(theme::rgb(theme::bg()))
             .child(header)
             .children(update_banner)
-            .children(cards)
             .child(body)
     }
 
@@ -2982,9 +2578,6 @@ impl Workspace {
             .child(div().h_full().w(px(if active { 2. } else { 1. })).bg(if active { tokens::accent() } else { tokens::separator() }))
     }
 }
-
-/// The workbench's card column.
-const WORKBENCH_CARDS_W: f32 = 340.0;
 
 /// A card's answer, on its way to the core or failed there.
 #[derive(Clone, Debug, PartialEq)]

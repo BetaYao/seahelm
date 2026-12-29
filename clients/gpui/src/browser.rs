@@ -159,7 +159,7 @@ impl Workspace {
 
     /// The column fills the window in the terminal's place.
     pub(super) fn browser_fills(&self) -> bool {
-        self.browser_docked() && self.browser_maximized && !self.settings_open && !self.first_mate_open
+        self.browser_docked() && self.browser_maximized && !self.settings_open
     }
 
     /// Fill the window with the Browser, or give the terminal its room back.
