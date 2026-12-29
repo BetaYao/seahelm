@@ -540,3 +540,124 @@ fn a_rule_under_the_permission_footer_keeps_the_list() {
     assert!(opts[0].selected);
     assert_eq!(choices::dialog(&screen).expect("dialog").title, "Bash command");
 }
+
+#[test]
+fn reads_antigravity_ask_question_with_column_zero_wrapped_options() {
+    let screen = lines(&[
+        "? 当前工作区有 4 个未跟踪文件（PDF / 2 份 HTML / 4K PNG）。仓库规则中 docs/** 仅 .md 与",
+        ".png 豁免 Issue/clarified 门禁，希望按哪种范围提 PR?",
+        "",
+        "Question",
+        "─────────────────────────────────────────────────────────────────────────────",
+        "",
+        "Question 1/1: 当前工作区有 4 个未跟踪文件（PDF / 2 份 HTML / 4K PNG）。仓库规则中 docs/**",
+        "仅 .md 与 .png 豁免 Issue/clarified 门禁，希望按哪种范围提 PR?",
+        "",
+        "> 1. (Recommended) 只提交 Markdown 终稿 + 4K 产品结构图 PNG（命中 docs 白名单，免 clarified",
+        "门禁、不塞 4.4MB PDF，直接绿灯建 PR）",
+        "  2. 把 4 个文件（PDF + 两份 HTML + 4K PNG）全部提交入库（按规则走事后补单，先展示补单",
+        "Issue 草案供确认并打 clarified 后再建 PR）",
+        "  3. 把 Markdown + 4K PNG + 两份 HTML 一起提交，不提交 PDF（同样走事后补单确认后建 PR）",
+        "  4. Write-in...",
+        "",
+        "● ↑/↓ Navigate · enter Select · esc Skip",
+        "esc to cancel                 auto · Gemini Neon · high · ⚑ 1 needs you · alt+[ agents",
+    ]);
+    let opts = parse(&screen);
+    assert_eq!(indices(&opts), [1, 2, 3, 4]);
+    assert!(opts[0].selected);
+    assert_eq!(
+        opts[0].label,
+        "(Recommended) 只提交 Markdown 终稿 + 4K 产品结构图 PNG（命中 docs 白名单，免 clarified 门禁、不塞 4.4MB PDF，直接绿灯建 PR）"
+    );
+    assert_eq!(
+        opts[1].label,
+        "把 4 个文件（PDF + 两份 HTML + 4K PNG）全部提交入库（按规则走事后补单，先展示补单 Issue 草案供确认并打 clarified 后再建 PR）"
+    );
+    assert!(choices::is_free_text_option(&opts[3].label));
+    let d = choices::dialog(&screen).expect("dialog");
+    assert_eq!(d.title, "Question 1/1");
+    assert_eq!(
+        d.question,
+        "当前工作区有 4 个未跟踪文件（PDF / 2 份 HTML / 4K PNG）。仓库规则中 docs/** 仅 .md 与 .png 豁免 Issue/clarified 门禁，希望按哪种范围提 PR?"
+    );
+    assert_eq!(d.body, "");
+}
+
+#[test]
+fn reads_antigravity_multi_select_question() {
+    let screen = lines(&[
+        "Question",
+        "──────────────────────────────────────────────────────────",
+        "",
+        "Question 1/2: Which files should be included in the PR?",
+        "",
+        "> 1. [ ] docs/plan.md",
+        "  2. [✓] docs/diagram.png",
+        "  3. [ ] docs/report.pdf",
+        "  4. Write-in...",
+        "",
+        "● ↑/↓ Navigate · space Toggle · enter Submit · esc Skip",
+        "esc to cancel                 auto · Gemini Neon · high",
+    ]);
+    let c = choices::checklist(&screen).expect("checklist");
+    assert!(c.multi);
+    assert_eq!(c.title, "Question 1/2");
+    assert_eq!(c.prompt, "Which files should be included in the PR?");
+    assert_eq!(
+        c.options.iter().map(|o| o.label.as_str()).collect::<Vec<_>>(),
+        ["docs/plan.md", "docs/diagram.png", "docs/report.pdf"]
+    );
+    assert_eq!((c.checked, c.cursor), (vec![1], 0));
+    assert_eq!(parse(&screen).len(), 3);
+}
+
+#[test]
+fn reads_grok_dotless_question_card_single_and_multi_select() {
+    let single = lines(&[
+        "╭────────────────────────────────────────────────────────╮",
+        "│ 按上面的草案创建这个 Bug Issue 吗？                     │",
+        "│                                                        │",
+        "│ ❯ 1 创建 Issue                                         │",
+        "│   2 先修改草案                                         │",
+        "│   3 取消                                               │",
+        "│   z Type your answer here                              │",
+        "│                                                        │",
+        "│ ↑/↓ navigate · Enter select · Shift+X dismiss          │",
+        "╰────────────────────────────────────────────────────────╯",
+    ]);
+    let opts = parse(&single);
+    assert_eq!(indices(&opts), [1, 2, 3]);
+    assert!(opts[0].selected);
+    assert_eq!(opts.iter().map(|o| o.label.as_str()).collect::<Vec<_>>(), ["创建 Issue", "先修改草案", "取消"]);
+    let d = choices::dialog(&single).expect("dialog");
+    assert_eq!(d.question, "按上面的草案创建这个 Bug Issue 吗？");
+
+    let multi = lines(&[
+        "╭────────────────────────────────────────────────────────╮",
+        "│ 新菜单「线路标定」先开给哪些租户？                      │",
+        "│                                                        │",
+        "│ ❯ 1 [ ] 香蕉攀岩                                       │",
+        "│   2 [x] 嘉乐道                                         │",
+        "│   3 [ ] 全部灰度租户                                   │",
+        "│   z Type your answer here                              │",
+        "│                                                        │",
+        "│ ↑/↓ navigate · Space toggle · Enter submit · Shift+X   │",
+        "╰────────────────────────────────────────────────────────╯",
+    ]);
+    let c = choices::checklist(&multi).expect("checklist");
+    assert!(c.multi);
+    assert_eq!(c.prompt, "新菜单「线路标定」先开给哪些租户？");
+    assert_eq!(c.options.iter().map(|o| o.label.as_str()).collect::<Vec<_>>(), ["香蕉攀岩", "嘉乐道", "全部灰度租户"]);
+    assert_eq!((c.checked, c.cursor), (vec![1], 0));
+}
+
+#[test]
+fn dotless_prose_is_not_mistaken_for_a_grok_question() {
+    let git_stat = lines(&["> 1 file changed", "  2 insertions(+)"]);
+    assert!(parse(&git_stat).is_empty());
+    let grok_no_glyph = lines(&["按上面的草案创建这个 Bug Issue 吗？", "  1 创建 Issue", "  2 先修改草案"]);
+    let opts = choices::parse_with_hint(&grok_no_glyph, DEFAULT_BOTTOM_LINES, true);
+    assert_eq!(indices(&opts), [1, 2]);
+    assert!(opts[0].selected);
+}

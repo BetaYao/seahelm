@@ -9,7 +9,7 @@
 //! so an unchanged frame is spotted by its `generation` instead of a hash of
 //! the text, and there is no surface-less fallback to throttle.
 
-use seahelm_core_types::{AgentStatus, AgentType, EventKind, QuestionFlags, Timestamp};
+use seahelm_core_types::{AgentStatus, AgentType, EventKind, ProgramState, QuestionFlags, Timestamp};
 
 use crate::choices;
 use crate::debounce::DebouncedStatusTracker;
@@ -222,8 +222,16 @@ impl PaneScanner {
             }
         }
 
-        // Permission dialogs are drawn by the TUI, not sent through hooks.
-        let options = choices::parse(content, choices::DEFAULT_BOTTOM_LINES);
+        // Permission and question dialogs are drawn by the TUI, not sent through hooks.
+        // OSC 7501 `blocked/question` also tells us when a Grok/Antigravity card is live
+        // and carries the full prompt text as a fallback.
+        let blocked_program = snap.program.as_ref().filter(|p| p.state == ProgramState::Blocked);
+        let osc_blocked_question = blocked_program.is_some_and(|p| matches!(p.kind.as_deref(), Some("question" | "permission")));
+        let osc_question_msg = blocked_program
+            .filter(|p| p.kind.as_deref() == Some("question"))
+            .map(|p| p.msg.trim())
+            .filter(|m| !m.is_empty());
+        let mut options = choices::parse_with_hint(content, choices::DEFAULT_BOTTOM_LINES, osc_blocked_question);
         let has_approval = agent_type.is_ai_agent() && !options.is_empty();
         let status = observed_status(committed, has_approval);
         self.published = Some(status);
@@ -242,21 +250,31 @@ impl PaneScanner {
         };
         let checklist = if has_approval { choices::checklist(content) } else { None };
         let question = (has_approval && !choices::is_agent_question_dialog(content, choices::DEFAULT_BOTTOM_LINES)).then(|| {
-            // Cursor Agent's question box: its heading, its question, and
-            // for a multi-select the rows already ticked, so a card ticks
-            // with Space and finishes with Return (`CardKind::Choice`).
+            // Cursor Agent / Antigravity / Grok checkbox question: its heading,
+            // its question, and for a multi-select the rows already ticked, so
+            // a card ticks with Space and finishes with Return (`CardKind::Choice`).
             if let Some(c) = checklist {
-                let generic = format!("{} is asking", agent_type.display_name());
+                let prompt = if !c.prompt.is_empty() {
+                    c.prompt
+                } else if let Some(msg) = osc_question_msg {
+                    msg.to_string()
+                } else {
+                    format!("{} is asking", agent_type.display_name())
+                };
                 return EventKind::Question {
-                    prompt: if c.prompt.is_empty() { generic } else { c.prompt },
+                    prompt,
                     options: c.options.into_iter().map(|o| o.label).collect(),
                     followups: Vec::new(),
                     flags: QuestionFlags { multi_select: c.multi, checked: c.checked, cursor: c.cursor, header: c.title, ..QuestionFlags::default() },
                 };
             }
-            // Where the cursor was when the dialog was read: an unnumbered
-            // menu shows no number to find it by when the card is answered.
+            // Where the cursor was when the dialog was read: record before
+            // dropping trailing free-text rows (`Write-in...`, `Other:`), so
+            // arrow-key math stays aligned with the TUI.
             let cursor = options.iter().position(|o| o.selected).unwrap_or(0);
+            if options.len() >= 2 && options.last().is_some_and(|o| choices::is_free_text_option(&o.label)) {
+                options.pop();
+            }
             // A picker a slash command opened (`/model`) says what it is; a
             // permission prompt is what the agent is waiting for.
             let menu = choices::menu_title(content, choices::DEFAULT_BOTTOM_LINES);
@@ -269,11 +287,13 @@ impl PaneScanner {
             // Otherwise the dialog itself: its title, its question, and what it
             // shows between them, so the card says what is being approved.
             let dialog = if menu.is_none() { choices::dialog(content) } else { None };
-            let generic = format!("{} requires approval", agent_type.display_name());
+            let fallback_prompt = osc_question_msg
+                .map(str::to_string)
+                .unwrap_or_else(|| format!("{} requires approval", agent_type.display_name()));
             let (header, prompt, context) = match (menu, dialog) {
                 (Some(title), _) => (String::new(), title, String::new()),
-                (None, Some(d)) => (d.title, if d.question.is_empty() { generic } else { d.question }, d.body),
-                (None, None) => (String::new(), generic, String::new()),
+                (None, Some(d)) => (d.title, if d.question.is_empty() { fallback_prompt } else { d.question }, d.body),
+                (None, None) => (String::new(), fallback_prompt, String::new()),
             };
             EventKind::Question {
                 prompt,
@@ -391,6 +411,110 @@ pub fn observed_status(committed: AgentStatus, shows_approval: bool) -> AgentSta
         AgentStatus::Waiting
     } else {
         committed
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use seahelm_core_types::ProgramStatus;
+
+    #[test]
+    fn antigravity_question_strips_write_in_and_raises_question_card() {
+        let store = ManifestStore::bundled();
+        let mut scanner = PaneScanner::new();
+        let viewport = [
+            "Question",
+            "────────────────────────────────────────",
+            "",
+            "Question 1/1: 希望按哪种范围提 PR?",
+            "",
+            "> 1. 只提交 Markdown + PNG",
+            "  2. 全部提交",
+            "  3. Write-in...",
+            "",
+            "● ↑/↓ Navigate · enter Select · esc Skip",
+            "esc to cancel                 auto · Gemini Neon",
+        ]
+        .join("\n");
+        let snap = Snapshot {
+            generation: 1,
+            cols: 80,
+            rows: 24,
+            viewport,
+            program: Some(ProgramStatus {
+                state: ProgramState::Blocked,
+                kind: Some("question".into()),
+                progress: None,
+                app: "antigravity".into(),
+                title: String::new(),
+                msg: "希望按哪种范围提 PR?".into(),
+            }),
+            ..Default::default()
+        };
+        let out = scanner.observe(
+            &ScanInput {
+                snapshot: &snap,
+                hook_status: AgentStatus::Running,
+                hook_turn_started: None,
+                probe: None,
+                current_agent: AgentType::Antigravity,
+                now: 1.0,
+            },
+            &store,
+        );
+        let Some(EventKind::Question { prompt, options, flags, .. }) = out.question else {
+            panic!("expected question card, got {:?}", out.question);
+        };
+        assert_eq!(flags.header, "Question 1/1");
+        assert_eq!(prompt, "希望按哪种范围提 PR?");
+        assert_eq!(options, vec!["只提交 Markdown + PNG", "全部提交"]);
+        assert_eq!(flags.cursor, 0);
+    }
+
+    #[test]
+    fn grok_question_uses_osc_7501_hint_and_prompt_fallback() {
+        let store = ManifestStore::bundled();
+        let mut scanner = PaneScanner::new();
+        let viewport = [
+            "新菜单「线路标定」先开给哪些租户？确认前会先隐藏菜单。",
+            "  1 香蕉攀岩",
+            "  2 嘉乐道",
+            "  z Type your answer here",
+        ]
+        .join("\n");
+        let snap = Snapshot {
+            generation: 1,
+            cols: 80,
+            rows: 24,
+            viewport,
+            program: Some(ProgramStatus {
+                state: ProgramState::Blocked,
+                kind: Some("question".into()),
+                progress: None,
+                app: "grok".into(),
+                title: String::new(),
+                msg: "新菜单「线路标定」先开给哪些租户？确认前会先隐藏菜单。".into(),
+            }),
+            ..Default::default()
+        };
+        let out = scanner.observe(
+            &ScanInput {
+                snapshot: &snap,
+                hook_status: AgentStatus::Running,
+                hook_turn_started: None,
+                probe: None,
+                current_agent: AgentType::Grok,
+                now: 1.0,
+            },
+            &store,
+        );
+        let Some(EventKind::Question { prompt, options, flags, .. }) = out.question else {
+            panic!("expected question card, got {:?}", out.question);
+        };
+        assert_eq!(prompt, "新菜单「线路标定」先开给哪些租户？确认前会先隐藏菜单。");
+        assert_eq!(options, vec!["香蕉攀岩", "嘉乐道"]);
+        assert_eq!(flags.cursor, 0);
     }
 }
 
