@@ -207,8 +207,54 @@ if ($Session) {
 
 Write-Host "==> Launching Seahelm GPUI ($Exe)"
 Write-Host "    Logs: $OutLog | $ErrLog"
-if ($LaunchArgs.Count -gt 0) {
-    Start-Process -FilePath $Exe -ArgumentList $LaunchArgs -WorkingDirectory $Root -RedirectStandardOutput $OutLog -RedirectStandardError $ErrLog
-} else {
-    Start-Process -FilePath $Exe -WorkingDirectory $Root -RedirectStandardOutput $OutLog -RedirectStandardError $ErrLog
+# Launch via WMI (Win32_Process.Create) so the new GUI process breaks completely
+# free of the caller's ConPTY console group and any Windows Job Object
+# (JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE) when run.ps1 is invoked inside a
+# Seahelm terminal pane or an AI agent session, while hiding the debug
+# build's auxiliary console window.
+$LauncherCmd = Join-Path $LogDir "launch-gpui.cmd"
+$QuotedArgs = ($LaunchArgs | ForEach-Object { "`"$($_ -replace '"', '\"')`"" }) -join " "
+$ExtraPathPrefix = ($ExtraPaths | Where-Object { Test-Path $_ }) -join ";"
+$CmdLines = @(
+    "@echo off",
+    "cd /d `"$Root`""
+)
+if ($ExtraPathPrefix) { $CmdLines += "set `"PATH=$ExtraPathPrefix;%PATH%`"" }
+if ($DebugKeys)       { $CmdLines += "set `"SEAHELM_GPUI_KEYS=1`"" }
+if ($Stats)           { $CmdLines += "set `"SEAHELM_GPUI_STATS=1`"" }
+$ExecLine = "`"$Exe`""
+if ($QuotedArgs) { $ExecLine += " $QuotedArgs" }
+$ExecLine += " > `"$OutLog`" 2> `"$ErrLog`""
+$CmdLines += $ExecLine
+[System.IO.File]::WriteAllLines($LauncherCmd, $CmdLines, [System.Text.Encoding]::Default)
+
+$LaunchedDetached = $false
+try {
+    $Startup = New-CimInstance -ClassName Win32_ProcessStartup -ClientOnly -Property @{
+        ShowWindow = [uint16]0
+    }
+    $Res = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{
+        CommandLine               = "cmd.exe /d /c `"$LauncherCmd`""
+        CurrentDirectory          = $Root
+        ProcessStartupInformation = $Startup
+    }
+    if ($Res.ReturnValue -eq 0) {
+        $LaunchedDetached = $true
+    }
+} catch {
+    $LaunchedDetached = $false
+}
+
+if (-not $LaunchedDetached) {
+    $StartParams = @{
+        FilePath               = $Exe
+        WorkingDirectory       = $Root
+        WindowStyle            = "Hidden"
+        RedirectStandardOutput = $OutLog
+        RedirectStandardError  = $ErrLog
+    }
+    if ($LaunchArgs.Count -gt 0) {
+        $StartParams["ArgumentList"] = $LaunchArgs
+    }
+    Start-Process @StartParams
 }
