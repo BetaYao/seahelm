@@ -399,6 +399,10 @@ fn parse_antigravity(json: &Map, name: &str) -> Result<WebhookEvent, ParseError>
         "PreToolUse" => WebhookEventType::ToolUseStart,
         "PostToolUse" if str_field(json, "error").is_some_and(|e| !e.is_empty()) => WebhookEventType::ToolUseFailed,
         "PostToolUse" => WebhookEventType::ToolUseEnd,
+        // When `fullyIdle` is explicitly `false`, background tasks or
+        // subagents are still running and will wake the parent turn up, so
+        // keep the pane Running while still tailing its intermediate reply.
+        "Stop" if json.get("fullyIdle").and_then(Value::as_bool) == Some(false) => WebhookEventType::Activity,
         "Stop" => WebhookEventType::AgentStop,
         other => return Err(ParseError::UnknownEventType(other.into())),
     };
@@ -439,19 +443,81 @@ fn parse_antigravity(json: &Map, name: &str) -> Result<WebhookEvent, ParseError>
     })
 }
 
+/// Whether an Antigravity transcript belongs to a subagent rather than a
+/// user-facing conversation. Subagent conversations start at step 0 with a
+/// `SYSTEM_MESSAGE` (`source: "SYSTEM_SDK"`) and never have a `USER_INPUT` at
+/// step 0; main conversations always start with `USER_INPUT`.
+pub fn antigravity_transcript_is_subagent(path: &str) -> bool {
+    use std::io::BufRead;
+    let Ok(file) = std::fs::File::open(path) else { return false };
+    let mut reader = std::io::BufReader::new(file);
+    let mut line = String::new();
+    while line.trim().is_empty() {
+        line.clear();
+        if reader.read_line(&mut line).ok().unwrap_or(0) == 0 {
+            return false;
+        }
+    }
+    let Ok(v) = serde_json::from_str::<Value>(line.trim()) else { return false };
+    v.get("type").and_then(Value::as_str) == Some("SYSTEM_MESSAGE")
+        && v.get("step_index").and_then(Value::as_u64).unwrap_or(0) == 0
+}
+
+/// Whether `conversation_id` is recorded as a spawned subagent under the
+/// parent conversation whose transcript lives at `parent_transcript`.
+/// Antigravity writes `<parent>/.system_generated/subagents/<id>.json` when
+/// `invoke_subagent` spawns the child, before the child's first hook fires.
+pub fn antigravity_is_child_of(parent_transcript: &str, conversation_id: &str) -> bool {
+    if conversation_id.is_empty()
+        || conversation_id.contains(['/', '\\'])
+        || conversation_id == "."
+        || conversation_id == ".."
+    {
+        return false;
+    }
+    let file = format!("{conversation_id}.json");
+    let mut dir = std::path::Path::new(parent_transcript).parent();
+    for _ in 0..3 {
+        let Some(d) = dir else { break };
+        if d.join("subagents").join(&file).is_file()
+            || d.join(".system_generated").join("subagents").join(&file).is_file()
+        {
+            return true;
+        }
+        dir = d.parent();
+    }
+    false
+}
+
+/// Unwrap Antigravity's `<USER_REQUEST>\n...\n</USER_REQUEST>` envelope from
+/// a transcript `USER_INPUT` step's `content` so it compares cleanly against
+/// `PreInvocation`'s `lastUserInput`.
+fn unwrap_antigravity_user_request(content: &str) -> &str {
+    if let Some((_, after)) = content.split_once("<USER_REQUEST>") {
+        if let Some((inner, _)) = after.split_once("</USER_REQUEST>") {
+            return inner.trim();
+        }
+    }
+    content.trim()
+}
+
 /// Whether an Antigravity turn's newest trigger in `transcriptPath` is a
-/// system wakeup (`SYSTEM_MESSAGE`, e.g. a `schedule` timer or background
-/// task completion) rather than a new `USER_INPUT`.
+/// system wakeup (`SYSTEM_MESSAGE`, e.g. a `schedule` timer, background task
+/// completion, or subagent `send_message`) rather than a new `USER_INPUT`.
 ///
 /// Antigravity fires `PreInvocation` (`invocationNum: 0`) for both and keeps
-/// the previous `lastUserInput` on system wakeups. Scanning backwards to the
-/// previous turn's `PLANNER_RESPONSE`: a `USER_INPUT` in the current turn
-/// (even when followed by a `SessionStart` `SYSTEM_MESSAGE` on turn 0) means
-/// a real user turn (`false`); only `SYSTEM_MESSAGE` since the last
-/// `PLANNER_RESPONSE` means a system wakeup (`true`).
-pub fn antigravity_is_system_turn(path: &str) -> bool {
+/// the previous `lastUserInput` on system wakeups — often before flushing the
+/// new `SYSTEM_MESSAGE` step to `transcript.jsonl`. Scanning backwards:
+/// - A `USER_INPUT` with no `PLANNER_RESPONSE` after it is a real user turn.
+/// - A `SYSTEM_MESSAGE` after the latest `PLANNER_RESPONSE` is a system wakeup.
+/// - If the file still ends at a `PLANNER_RESPONSE` (the wakeup step has not
+///   flushed yet) and `prompt` matches the already-answered `USER_INPUT`
+///   before it, this is also a system wakeup rather than a new user prompt.
+pub fn antigravity_is_system_turn(path: &str, prompt: Option<&str>) -> bool {
     let Ok(text) = std::fs::read_to_string(path) else { return false };
     let mut saw_system = false;
+    let mut saw_planner = false;
+    let prompt = prompt.map(str::trim).filter(|p| !p.is_empty());
     for line in text.lines().rev() {
         let line = line.trim();
         if line.is_empty() {
@@ -459,9 +525,35 @@ pub fn antigravity_is_system_turn(path: &str) -> bool {
         }
         let Ok(v) = serde_json::from_str::<Value>(line) else { return false };
         match v.get("type").and_then(Value::as_str) {
-            Some("USER_INPUT") => return false,
-            Some("SYSTEM_MESSAGE") => saw_system = true,
-            Some("PLANNER_RESPONSE") => return saw_system,
+            Some("USER_INPUT") => {
+                if !saw_planner {
+                    return false;
+                }
+                let Some(prompt) = prompt else { return false };
+                let Some(content) = v.get("content").and_then(Value::as_str) else { return false };
+                let recorded = unwrap_antigravity_user_request(content);
+                if recorded == prompt {
+                    return true;
+                }
+                let truncated = v
+                    .get("truncated_fields")
+                    .and_then(Value::as_array)
+                    .is_some_and(|a| !a.is_empty());
+                if truncated {
+                    let prefix = recorded.strip_suffix("...").unwrap_or(recorded).trim_end();
+                    if !prefix.is_empty() && prompt.starts_with(prefix) {
+                        return true;
+                    }
+                }
+                return false;
+            }
+            Some("SYSTEM_MESSAGE") if !saw_planner => saw_system = true,
+            Some("PLANNER_RESPONSE") => {
+                if saw_system {
+                    return true;
+                }
+                saw_planner = true;
+            }
             _ => {}
         }
     }
@@ -744,10 +836,34 @@ mod tests {
         let stop = ev(r#""hookEventName":"Stop","terminationReason":"NO_TOOL_CALL","fullyIdle":true,"continuationActive":false"#).unwrap();
         assert_eq!(stop.event, WebhookEventType::AgentStop);
         assert_eq!(stop.data.get("stop_hook_active"), Some(&Value::Bool(false)));
+        let waiting_on_subagents = ev(r#""hookEventName":"Stop","terminationReason":"NO_TOOL_CALL","fullyIdle":false,"continuationActive":false"#).unwrap();
+        assert_eq!(waiting_on_subagents.event, WebhookEventType::Activity);
         assert_eq!(AgentType::from_hook_source("antigravity"), AgentType::Antigravity);
 
         // No conversation, nothing to file it under.
         assert!(p(r#"{"hookEventName":"Stop","cwd":"/w"}"#).is_err());
+    }
+
+    #[test]
+    fn antigravity_subagent_detection_uses_step_zero_and_parent_subagents_dir() {
+        let tmp = tempfile::tempdir().unwrap();
+        let parent_logs = tmp.path().join("parent/.system_generated/logs");
+        let parent_subs = tmp.path().join("parent/.system_generated/subagents");
+        let sub_logs = tmp.path().join("sub-1/.system_generated/logs");
+        std::fs::create_dir_all(&parent_logs).unwrap();
+        std::fs::create_dir_all(&parent_subs).unwrap();
+        std::fs::create_dir_all(&sub_logs).unwrap();
+        let parent_t = parent_logs.join("transcript_full.jsonl");
+        let sub_t = sub_logs.join("transcript_full.jsonl");
+        std::fs::write(&parent_t, "{\"step_index\":0,\"source\":\"USER_EXPLICIT\",\"type\":\"USER_INPUT\",\"content\":\"hi\"}\n").unwrap();
+        std::fs::write(&sub_t, "{\"step_index\":0,\"source\":\"SYSTEM_SDK\",\"type\":\"SYSTEM_MESSAGE\",\"content\":\"task\"}\n").unwrap();
+        std::fs::write(parent_subs.join("sub-1.json"), "{}").unwrap();
+
+        assert!(!antigravity_transcript_is_subagent(parent_t.to_str().unwrap()));
+        assert!(antigravity_transcript_is_subagent(sub_t.to_str().unwrap()));
+        assert!(antigravity_is_child_of(parent_t.to_str().unwrap(), "sub-1"));
+        assert!(!antigravity_is_child_of(parent_t.to_str().unwrap(), "other-conv"));
+        assert!(!antigravity_is_child_of(parent_t.to_str().unwrap(), "../escape"));
     }
 
     #[test]
@@ -767,7 +883,7 @@ mod tests {
             ),
         )
         .unwrap();
-        assert!(!antigravity_is_system_turn(p));
+        assert!(!antigravity_is_system_turn(p, Some("hi")));
 
         // Timer / background task wakeup after a reply: SYSTEM_MESSAGE with no USER_INPUT since PLANNER_RESPONSE.
         std::fs::write(
@@ -782,9 +898,27 @@ mod tests {
             ),
         )
         .unwrap();
-        assert!(antigravity_is_system_turn(p));
+        assert!(antigravity_is_system_turn(p, Some("ci过了就合并")));
 
-        // A real follow-up user turn after a timer wakeup is a user turn again.
+        // Subagent / background wakeup where PreInvocation fires BEFORE SYSTEM_MESSAGE is flushed:
+        // transcript ends at PLANNER_RESPONSE, and lastUserInput repeats the already-answered USER_INPUT.
+        std::fs::write(
+            &path,
+            concat!(
+                r#"{"step_index":0,"type":"USER_INPUT","content":"<USER_REQUEST>\n我打算布局专利\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nnow\n</ADDITIONAL_METADATA>"}"#,
+                "\n",
+                r#"{"step_index":1,"type":"SYSTEM_MESSAGE","content":"SessionStart hook"}"#,
+                "\n",
+                r#"{"step_index":2,"type":"PLANNER_RESPONSE","content":"spawned subagents","tool_calls":[]}"#,
+                "\n",
+            ),
+        )
+        .unwrap();
+        assert!(antigravity_is_system_turn(p, Some("我打算布局专利")));
+        // A brand-new user prompt whose USER_INPUT has not flushed yet has different text.
+        assert!(!antigravity_is_system_turn(p, Some("换个方向看看")));
+
+        // A real follow-up user turn after a timer wakeup is a user turn again (even with identical text).
         std::fs::write(
             &path,
             concat!(
@@ -799,10 +933,10 @@ mod tests {
             ),
         )
         .unwrap();
-        assert!(!antigravity_is_system_turn(p));
+        assert!(!antigravity_is_system_turn(p, Some("ci过了就合并")));
 
         // Missing file safely returns false.
-        assert!(!antigravity_is_system_turn(tmp.path().join("missing.jsonl").to_str().unwrap()));
+        assert!(!antigravity_is_system_turn(tmp.path().join("missing.jsonl").to_str().unwrap(), Some("hi")));
     }
 
     #[test]

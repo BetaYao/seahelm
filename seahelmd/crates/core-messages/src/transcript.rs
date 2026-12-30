@@ -258,8 +258,14 @@ impl Tail {
         // A line with no timestamp (Grok's transcripts) is kept: the first
         // read is already bounded to the file's recent end, a later read is
         // only what was appended, and a rewrite that shrank the file is
-        // not read again.
-        let fresh = |t: Option<Timestamp>| known.is_some() || t.map_or(true, |t| t > since);
+        // not read again. Antigravity writes integer-second `created_at`
+        // timestamps (`T.00`), while `since` from a same-second hook carries
+        // sub-second precision (`T.79`), so accept whole-second entries in the
+        // same second as `since`.
+        let fresh = |t: Option<Timestamp>| {
+            known.is_some()
+                || t.map_or(true, |t| t > since || (t.fract() == 0.0 && since > t && since - t < 1.0))
+        };
         let mut last_was_output = false;
         for line in body.split(|&b| b == b'\n') {
             let Ok(v) = serde_json::from_slice::<Value>(line) else { continue };

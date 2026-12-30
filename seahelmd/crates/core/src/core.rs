@@ -542,6 +542,13 @@ impl Core {
             "core.ping" => Ok(json!({"ok": true, "version": env!("CARGO_PKG_VERSION"), "started_at": STARTED_AT.get().copied(),
                                      "cli": CLI_DIALECT, "build": seahelmd::build_id::current(), "pid": std::process::id()})),
             "hook" | "suggest" => {
+                // Antigravity subagents fire the same global hooks carrying the
+                // parent pane's `SEAHELM_PANE_ID` without an `agent_id`. Ignore
+                // them so subagent tools, transcripts, and Stops never scramble
+                // or flood the parent pane's timeline or overwrite its session.
+                if method == "hook" && self.is_antigravity_subagent(&p) {
+                    return Reply::Value(Ok(json!({})));
+                }
                 let stdout = hook_stdout(method, &p).map(|output| {
                     let memory = str_param(&p, "seahelm_pane_id").and_then(|pane| self.resolve_pane(&pane)).and_then(|pane| self.pane_row(&pane))
                         .and_then(|row| row["worktree_path"].as_str().map(first_mate::routing::main_repo))
@@ -588,7 +595,8 @@ impl Core {
                 let before_messages = st.messages.seq();
                 if let Some((pane, alias, entries)) = prose {
                     if st.registry.pane(&pane).is_some() {
-                        let rows = entries.into_iter().map(|e| transcript_row(&alias, &pane, e, now)).collect();
+                        let last_ts = st.messages.last_ts(&pane);
+                        let rows = entries.into_iter().map(|e| transcript_row(&alias, &pane, e, last_ts, now)).collect();
                         st.messages.append(rows);
                     }
                 }
@@ -1442,10 +1450,78 @@ impl Core {
         let at = now();
         let mut st = self.lock();
         let Some(alias) = st.registry.pane(pane).map(|p| p.alias.clone().unwrap_or_else(|| pane.to_string())) else { return };
-        let rows = entries.into_iter().map(|e| transcript_row(&alias, pane, e, at)).collect();
+        let last_ts = st.messages.last_ts(pane);
+        let rows = entries.into_iter().map(|e| transcript_row(&alias, pane, e, last_ts, at)).collect();
         st.messages.append(rows);
         drop(st);
         self.changed.notify_all();
+    }
+
+    /// Whether an inbound hook payload came from an Antigravity subagent
+    /// (`invoke_subagent`). Checked by:
+    /// 1. Step 0 of `transcriptPath` (`SYSTEM_MESSAGE` instead of `USER_INPUT`),
+    ///    which works even after a core restart; and
+    /// 2. `<parent>/.system_generated/subagents/<conversationId>.json` under
+    ///    the pane's known main Antigravity transcript or session ref, which
+    ///    catches subagents immediately at `SessionStart` before their own
+    ///    transcript has any lines.
+    fn is_antigravity_subagent(&self, p: &Value) -> bool {
+        let is_agy = p.get("seahelm_source").and_then(Value::as_str) == Some("antigravity")
+            || (p.get("hookEventName").is_some() && p.get("hook_event_name").is_none());
+        if !is_agy {
+            return false;
+        }
+        let tpath = p.get("transcriptPath").and_then(Value::as_str).filter(|s| !s.is_empty());
+        if tpath.is_some_and(hooks::event::antigravity_transcript_is_subagent) {
+            return true;
+        }
+        let Some(cid) = p.get("conversationId").and_then(Value::as_str).filter(|s| !s.is_empty()) else {
+            return false;
+        };
+        let pane_hint = p.get("seahelm_pane_id").and_then(Value::as_str).filter(|s| !s.is_empty());
+        let cwd = p
+            .get("cwd")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .or_else(|| p.get("workspacePaths").and_then(Value::as_array)?.first()?.as_str())
+            .unwrap_or("");
+        let (pane, parent_session_id) = {
+            let st = self.lock();
+            let Some(pane) = st.registry.resolve(pane_hint, cwd) else { return false };
+            let sid = st
+                .session_refs
+                .get(&pane)
+                .filter(|v| v.get("agent").and_then(Value::as_str) == Some("antigravity"))
+                .and_then(|v| v.get("session_id").and_then(Value::as_str))
+                .map(str::to_string);
+            (pane, sid)
+        };
+        if let Some(parent_tpath) = self.transcript_paths.lock().unwrap_or_else(|e| e.into_inner()).get(&pane).cloned() {
+            if Some(parent_tpath.as_str()) != tpath && hooks::event::antigravity_is_child_of(&parent_tpath, cid) {
+                return true;
+            }
+        }
+        if let (Some(parent_sid), Some(child_tpath)) = (parent_session_id, tpath) {
+            if parent_sid != cid {
+                // `<brain>/<cid>/.system_generated/logs/transcript*.jsonl` -> `<brain>/<parent_sid>/.system_generated/subagents/<cid>.json`
+                if let Some(brain_dir) = std::path::Path::new(child_tpath)
+                    .ancestors()
+                    .find(|a| a.file_name().and_then(|n| n.to_str()) == Some(cid))
+                    .and_then(|a| a.parent())
+                {
+                    if brain_dir
+                        .join(&parent_sid)
+                        .join(".system_generated")
+                        .join("subagents")
+                        .join(format!("{cid}.json"))
+                        .is_file()
+                    {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
     }
 
     pub fn resolve_pane(&self, hint: &str) -> Option<String> {
@@ -2109,9 +2185,28 @@ fn presence_of(method: &str, p: &Value) -> Option<first_mate::presence::Channel>
 /// seahelm's own `[seahelm …]` lines), as (pane, text).
 /// One transcript entry as a timeline row: prose, thinking, or a command the
 /// agent ran itself with what it printed.
-fn transcript_row(alias: &str, pane: &str, e: seahelm_core_messages::transcript::Entry, now: Timestamp) -> seahelm_core_messages::Message {
+///
+/// Antigravity writes integer-second `created_at` timestamps (`T.00`), while
+/// hook rows (`user`, `tool`) carry sub-second timestamps (`T.79`). When a
+/// whole-second transcript entry falls in the same integer second as the
+/// pane's previous timeline row (`last_ts`), clamp it just past `last_ts`
+/// (never past `now`) so time-ordered timelines do not sort the agent's reply
+/// above the prompt that triggered it.
+fn transcript_row(
+    alias: &str,
+    pane: &str,
+    e: seahelm_core_messages::transcript::Entry,
+    last_ts: Option<Timestamp>,
+    now: Timestamp,
+) -> seahelm_core_messages::Message {
     use seahelm_core_messages::{Kind, Message};
-    let at = e.timestamp.unwrap_or(now);
+    let at = match e.timestamp {
+        Some(t) => match last_ts {
+            Some(prev) if t.fract() == 0.0 && prev > t && prev - t < 1.0 => (prev + 0.001).min(now),
+            _ => t,
+        },
+        None => now,
+    };
     let Some(run) = e.command else {
         let kind = if e.thinking { Kind::Thinking } else { Kind::Assistant };
         return Message::new(alias, pane, kind, at).with_text(e.text);
@@ -2592,7 +2687,10 @@ impl State {
         // emitting a duplicate user bubble or overwriting `last_user_prompt`.
         if event.source == "antigravity"
             && event.event == hooks::event::WebhookEventType::UserPrompt
-            && event.session_path.as_deref().is_some_and(hooks::event::antigravity_is_system_turn)
+            && event
+                .session_path
+                .as_deref()
+                .is_some_and(|p| hooks::event::antigravity_is_system_turn(p, event.data_str("prompt")))
         {
             event.data.insert("prompt".into(), Value::String(String::new()));
         }
@@ -4180,6 +4278,228 @@ mod pane_rename_tests {
         let panes = call(&core, "pane.list", json!({})).unwrap();
         let row = panes["panes"].as_array().unwrap().iter().find(|p| p["pane_session_key"] == "seahelm-repo-a").unwrap();
         assert_eq!(row["status"], "Running");
+    }
+
+    #[test]
+    fn antigravity_subagents_and_unflushed_wakeups_do_not_scramble_parent_timeline() {
+        let tmp = tempfile::tempdir().unwrap();
+        let core = Core::for_test(tmp.path());
+        call(&core, "worktrees.set", json!({"paths": ["/w/repo"]})).unwrap();
+        call(&core, "pane.register", json!({"pane": "seahelm-repo-a", "worktree_path": "/w/repo"})).unwrap();
+
+        let parent_id = "4d253d35-7038-45ae-af04-d2f3ab2b4ede";
+        let sub_id = "31ff5971-372e-496a-b5ec-80f51e4002a0";
+        let brain = tmp.path().join("brain");
+        let parent_logs = brain.join(parent_id).join(".system_generated/logs");
+        let parent_subs = brain.join(parent_id).join(".system_generated/subagents");
+        let sub_logs = brain.join(sub_id).join(".system_generated/logs");
+        std::fs::create_dir_all(&parent_logs).unwrap();
+        std::fs::create_dir_all(&parent_subs).unwrap();
+        std::fs::create_dir_all(&sub_logs).unwrap();
+        let parent_t = parent_logs.join("transcript_full.jsonl");
+        let sub_t = sub_logs.join("transcript_full.jsonl");
+
+        let fire = |payload: Value, at: Timestamp| -> Value {
+            let Reply::Value(r) = core.clone().dispatch("hook", payload, at) else {
+                panic!("a stream")
+            };
+            r.unwrap()
+        };
+
+        // 1. Parent starts turn 0 at T + 0.79 (2026-12-30T07:46:59.79Z).
+        let t0 = seahelm_core_messages::transcript::parse_iso8601("2026-12-30T07:46:59Z").unwrap();
+        std::fs::write(
+            &parent_t,
+            concat!(
+                r#"{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","created_at":"2026-12-30T07:46:59Z","content":"<USER_REQUEST>\n布局专利建议\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nnow\n</ADDITIONAL_METADATA>"}"#,
+                "\n",
+            ),
+        )
+        .unwrap();
+        fire(
+            json!({
+                "hookEventName": "PreInvocation",
+                "invocationNum": 0,
+                "conversationId": parent_id,
+                "cwd": "/w/repo",
+                "workspacePaths": ["/w/repo"],
+                "transcriptPath": parent_t.to_str().unwrap(),
+                "lastUserInput": "布局专利建议",
+                "seahelm_pane_id": "seahelm-repo-a",
+                "seahelm_source": "antigravity",
+            }),
+            t0 + 0.79,
+        );
+
+        // Parent spawns subagent and writes same-second thinking + intermediate reply, then Stop(fullyIdle: false).
+        std::fs::write(parent_subs.join(format!("{sub_id}.json")), json!({"conversationId": sub_id}).to_string()).unwrap();
+        std::fs::write(
+            &parent_t,
+            concat!(
+                r#"{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","created_at":"2026-12-30T07:46:59Z","content":"<USER_REQUEST>\n布局专利建议\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nnow\n</ADDITIONAL_METADATA>"}"#,
+                "\n",
+                r#"{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","created_at":"2026-12-30T07:46:59Z","thinking":"Parent thinking","tool_calls":[{"name":"invoke_subagent"}]}"#,
+                "\n",
+                r#"{"step_index":2,"source":"MODEL","type":"PLANNER_RESPONSE","created_at":"2026-12-30T07:47:29Z","content":"正在并行盘点 4 个方向。","tool_calls":[]}"#,
+                "\n",
+            ),
+        )
+        .unwrap();
+        fire(
+            json!({
+                "hookEventName": "Stop",
+                "conversationId": parent_id,
+                "cwd": "/w/repo",
+                "workspacePaths": ["/w/repo"],
+                "transcriptPath": parent_t.to_str().unwrap(),
+                "terminationReason": "NO_TOOL_CALL",
+                "fullyIdle": false,
+                "continuationActive": false,
+                "seahelm_pane_id": "seahelm-repo-a",
+                "seahelm_source": "antigravity",
+            }),
+            t0 + 30.1,
+        );
+        // Parent stays Running while waiting on subagents.
+        let status = |c: &Arc<Core>| {
+            call(c, "pane.list", json!({})).unwrap()["panes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|p| p["pane_session_key"] == "seahelm-repo-a")
+                .unwrap()["status"]
+                .as_str()
+                .unwrap()
+                .to_string()
+        };
+        assert_eq!(status(&core), "Running");
+
+        // 2. Subagent fires SessionStart (before transcript exists), then PostToolUse + Stop with its own transcript.
+        let sub_start = fire(
+            json!({
+                "hookEventName": "SessionStart",
+                "conversationId": sub_id,
+                "cwd": "/w/repo",
+                "workspacePaths": ["/w/repo"],
+                "transcriptPath": sub_t.to_str().unwrap(),
+                "seahelm_pane_id": "seahelm-repo-a",
+                "seahelm_source": "antigravity",
+            }),
+            t0 + 31.0,
+        );
+        assert!(sub_start.get("stdout").is_none(), "subagent SessionStart must not receive main-pane guidance");
+
+        std::fs::write(
+            &sub_t,
+            concat!(
+                r#"{"step_index":0,"source":"SYSTEM_SDK","type":"SYSTEM_MESSAGE","created_at":"2026-12-30T07:47:30Z","content":"research task"}"#,
+                "\n",
+                r#"{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","created_at":"2026-12-30T07:51:49Z","content":"调研报告已通过 send_message 发送给主代理。","tool_calls":[]}"#,
+                "\n",
+            ),
+        )
+        .unwrap();
+        fire(
+            json!({
+                "hookEventName": "PostToolUse",
+                "conversationId": sub_id,
+                "cwd": "/w/repo",
+                "workspacePaths": ["/w/repo"],
+                "transcriptPath": sub_t.to_str().unwrap(),
+                "toolCall": {"id": "t1", "name": "send_message", "args": {}},
+                "seahelm_pane_id": "seahelm-repo-a",
+                "seahelm_source": "antigravity",
+            }),
+            t0 + 290.5,
+        );
+        fire(
+            json!({
+                "hookEventName": "Stop",
+                "conversationId": sub_id,
+                "cwd": "/w/repo",
+                "workspacePaths": ["/w/repo"],
+                "transcriptPath": sub_t.to_str().unwrap(),
+                "terminationReason": "NO_TOOL_CALL",
+                "fullyIdle": true,
+                "continuationActive": false,
+                "seahelm_pane_id": "seahelm-repo-a",
+                "seahelm_source": "antigravity",
+            }),
+            t0 + 290.6,
+        );
+        // Subagent Stop must NOT mark parent Idle or overwrite its session ref.
+        assert_eq!(status(&core), "Running");
+        assert_eq!(
+            core.lock().session_refs.get("seahelm-repo-a").and_then(|v| v["session_id"].as_str()),
+            Some(parent_id)
+        );
+
+        // 3. Parent wakes up from subagent message: PreInvocation(0) fires BEFORE SYSTEM_MESSAGE is flushed!
+        fire(
+            json!({
+                "hookEventName": "PreInvocation",
+                "invocationNum": 0,
+                "conversationId": parent_id,
+                "cwd": "/w/repo",
+                "workspacePaths": ["/w/repo"],
+                "transcriptPath": parent_t.to_str().unwrap(),
+                "lastUserInput": "布局专利建议",
+                "seahelm_pane_id": "seahelm-repo-a",
+                "seahelm_source": "antigravity",
+            }),
+            t0 + 290.7,
+        );
+        // Parent writes final report and finishes with fullyIdle: true.
+        std::fs::write(
+            &parent_t,
+            concat!(
+                r#"{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","created_at":"2026-12-30T07:46:59Z","content":"<USER_REQUEST>\n布局专利建议\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nnow\n</ADDITIONAL_METADATA>"}"#,
+                "\n",
+                r#"{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","created_at":"2026-12-30T07:46:59Z","thinking":"Parent thinking","tool_calls":[{"name":"invoke_subagent"}]}"#,
+                "\n",
+                r#"{"step_index":2,"source":"MODEL","type":"PLANNER_RESPONSE","created_at":"2026-12-30T07:47:29Z","content":"正在并行盘点 4 个方向。","tool_calls":[]}"#,
+                "\n",
+                r#"{"step_index":3,"source":"SYSTEM","type":"SYSTEM_MESSAGE","created_at":"2026-12-30T07:51:49Z","content":"subagent report"}"#,
+                "\n",
+                r#"{"step_index":4,"source":"MODEL","type":"PLANNER_RESPONSE","created_at":"2026-12-30T07:51:49Z","content":"最终专利布局建议如下。","tool_calls":[]}"#,
+                "\n",
+            ),
+        )
+        .unwrap();
+        fire(
+            json!({
+                "hookEventName": "Stop",
+                "conversationId": parent_id,
+                "cwd": "/w/repo",
+                "workspacePaths": ["/w/repo"],
+                "transcriptPath": parent_t.to_str().unwrap(),
+                "terminationReason": "NO_TOOL_CALL",
+                "fullyIdle": true,
+                "continuationActive": false,
+                "seahelm_pane_id": "seahelm-repo-a",
+                "seahelm_source": "antigravity",
+            }),
+            t0 + 340.0,
+        );
+
+        let snap = call(&core, "message.snapshot", json!({"pane_id": "seahelm-repo-a"})).unwrap();
+        let msgs = snap["messages"].as_array().unwrap();
+        let user_msgs: Vec<&str> = msgs.iter().filter(|m| m["kind"] == "user").filter_map(|m| m["text"].as_str()).collect();
+        let assistant_msgs: Vec<&str> = msgs.iter().filter(|m| m["kind"] == "assistant").filter_map(|m| m["text"].as_str()).collect();
+        let tool_names: Vec<&str> = msgs.iter().filter(|m| m["kind"] == "tool").filter_map(|m| m["tool"].as_str()).collect();
+
+        assert_eq!(user_msgs, vec!["布局专利建议"], "unflushed wakeup must not duplicate user prompt");
+        assert_eq!(
+            assistant_msgs,
+            vec!["正在并行盘点 4 个方向。", "最终专利布局建议如下。"],
+            "only parent replies belong on the timeline, never subagent chatter"
+        );
+        assert!(!tool_names.contains(&"send_message"), "subagent tool calls must not pollute parent timeline");
+
+        // Same-second integer transcript row must never sort before the user prompt that triggered it.
+        let user_ts = msgs.iter().find(|m| m["kind"] == "user").unwrap()["ts"].as_f64().unwrap();
+        let thinking_ts = msgs.iter().find(|m| m["kind"] == "thinking").unwrap()["ts"].as_f64().unwrap();
+        assert!(thinking_ts >= user_ts, "same-second thinking ({thinking_ts}) must not sort before user prompt ({user_ts})");
     }
 
     #[test]
