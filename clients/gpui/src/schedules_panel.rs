@@ -611,7 +611,7 @@ impl SchedulesPanel {
             .into_iter()
             .map(|e| cx.subscribe(e, |p, _, _: &Submitted, cx| p.save(cx)))
             .collect();
-        window.focus(&if editing.is_some() { &brief } else { &name }.focus_handle(cx));
+        window.focus(&if editing.is_some() { &brief } else { &name }.focus_handle(cx), cx);
         self.form = Some(Form {
             project: editing.as_ref().is_some_and(|j| j.project),
             repo: editing.as_ref().and_then(|j| j.repo.clone()),

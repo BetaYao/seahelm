@@ -10,15 +10,16 @@
 //! terminal panes), and on-disk external change detection (`ExternalChange`).
 
 use std::ops::Range;
+use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::{
-    actions, div, fill, point, prelude::*, px, relative, size, App, Bounds, ClipboardItem,
+    actions, div, fill, img, point, prelude::*, px, relative, size, App, Bounds, ClipboardItem,
     ContentMask, Context, CursorStyle, Element, ElementId, ElementInputHandler, Entity,
     EntityInputHandler, FocusHandle, Focusable, FontStyle, FontWeight, GlobalElementId, Hsla,
-    InspectorElementId, KeyBinding, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, PaintQuad, Pixels, Point, ScrollDelta, ScrollWheelEvent, ShapedLine,
-    SharedString, Style, TextRun, UTF16Selection, UnderlineStyle, Window,
+    Image, ImageFormat, InspectorElementId, KeyBinding, LayoutId, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, ObjectFit, PaintQuad, Pixels, Point, ScrollDelta, ScrollEvent,
+    ShapedLine, SharedString, Style, TextAlign, TextRun, UTF16Selection, UnderlineStyle, Window,
 };
 
 use crate::theme;
@@ -83,14 +84,14 @@ actions!(
 /// Register editor shortcuts strictly inside `CodeEditor` / `CodeEditorPreview`
 /// key contexts so terminal panes keep bare `Ctrl+*` and `Esc` untouched.
 pub fn bind_keys(cx: &mut App) {
-    let m = if crate::platform::MAC { "cmd" } else { "ctrl" };
-    let word = if crate::platform::MAC { "alt" } else { "ctrl" };
+    let mac = crate::platform::MAC;
+    let m = |mac_key: &'static str, other_key: &'static str| if mac { mac_key } else { other_key };
     let mut bindings = vec![
         KeyBinding::new("backspace", Backspace, Some(CONTEXT)),
         KeyBinding::new("shift-backspace", Backspace, Some(CONTEXT)),
         KeyBinding::new("delete", Delete, Some(CONTEXT)),
-        KeyBinding::new(&format!("{word}-backspace"), DeleteWordBack, Some(CONTEXT)),
-        KeyBinding::new(&format!("{word}-delete"), DeleteWordForward, Some(CONTEXT)),
+        KeyBinding::new(m("alt-backspace", "ctrl-backspace"), DeleteWordBack, Some(CONTEXT)),
+        KeyBinding::new(m("alt-delete", "ctrl-delete"), DeleteWordForward, Some(CONTEXT)),
         KeyBinding::new("left", Left, Some(CONTEXT)),
         KeyBinding::new("right", Right, Some(CONTEXT)),
         KeyBinding::new("up", Up, Some(CONTEXT)),
@@ -99,10 +100,10 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("shift-right", SelectRight, Some(CONTEXT)),
         KeyBinding::new("shift-up", SelectUp, Some(CONTEXT)),
         KeyBinding::new("shift-down", SelectDown, Some(CONTEXT)),
-        KeyBinding::new(&format!("{word}-left"), WordLeft, Some(CONTEXT)),
-        KeyBinding::new(&format!("{word}-right"), WordRight, Some(CONTEXT)),
-        KeyBinding::new(&format!("{word}-shift-left"), SelectWordLeft, Some(CONTEXT)),
-        KeyBinding::new(&format!("{word}-shift-right"), SelectWordRight, Some(CONTEXT)),
+        KeyBinding::new(m("alt-left", "ctrl-left"), WordLeft, Some(CONTEXT)),
+        KeyBinding::new(m("alt-right", "ctrl-right"), WordRight, Some(CONTEXT)),
+        KeyBinding::new(m("alt-shift-left", "ctrl-shift-left"), SelectWordLeft, Some(CONTEXT)),
+        KeyBinding::new(m("alt-shift-right", "ctrl-shift-right"), SelectWordRight, Some(CONTEXT)),
         KeyBinding::new("home", Home, Some(CONTEXT)),
         KeyBinding::new("end", End, Some(CONTEXT)),
         KeyBinding::new("shift-home", SelectHome, Some(CONTEXT)),
@@ -111,18 +112,18 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("pagedown", PageDown, Some(CONTEXT)),
         KeyBinding::new("shift-pageup", SelectPageUp, Some(CONTEXT)),
         KeyBinding::new("shift-pagedown", SelectPageDown, Some(CONTEXT)),
-        KeyBinding::new(&format!("{m}-a"), SelectAll, Some(CONTEXT)),
-        KeyBinding::new(&format!("{m}-c"), Copy, Some(CONTEXT)),
-        KeyBinding::new(&format!("{m}-x"), Cut, Some(CONTEXT)),
-        KeyBinding::new(&format!("{m}-v"), Paste, Some(CONTEXT)),
+        KeyBinding::new(m("cmd-a", "ctrl-a"), SelectAll, Some(CONTEXT)),
+        KeyBinding::new(m("cmd-c", "ctrl-c"), Copy, Some(CONTEXT)),
+        KeyBinding::new(m("cmd-x", "ctrl-x"), Cut, Some(CONTEXT)),
+        KeyBinding::new(m("cmd-v", "ctrl-v"), Paste, Some(CONTEXT)),
         KeyBinding::new("enter", Newline, Some(CONTEXT)),
         KeyBinding::new("shift-enter", Newline, Some(CONTEXT)),
         KeyBinding::new("tab", Indent, Some(CONTEXT)),
         KeyBinding::new("shift-tab", Outdent, Some(CONTEXT)),
-        KeyBinding::new(&format!("{m}-z"), Undo, Some(CONTEXT)),
-        KeyBinding::new(&format!("{m}-shift-z"), Redo, Some(CONTEXT)),
-        KeyBinding::new(&format!("{m}-s"), Save, Some(CONTEXT)),
-        KeyBinding::new(&format!("{m}-s"), Save, Some(PREVIEW_CONTEXT)),
+        KeyBinding::new(m("cmd-z", "ctrl-z"), Undo, Some(CONTEXT)),
+        KeyBinding::new(m("cmd-shift-z", "ctrl-shift-z"), Redo, Some(CONTEXT)),
+        KeyBinding::new(m("cmd-s", "ctrl-s"), Save, Some(CONTEXT)),
+        KeyBinding::new(m("cmd-s", "ctrl-s"), Save, Some(PREVIEW_CONTEXT)),
     ];
     if crate::platform::MAC {
         bindings.extend([
@@ -333,6 +334,7 @@ impl CodeEditor {
             .map(|(_, e)| e.to_ascii_lowercase())
             .unwrap_or_default();
         let (line_starts, max_line_cols) = compute_line_index(&loaded.text);
+        let is_previewing = matches!(ext.as_str(), "svg" | "csv" | "tsv");
         let editor = Self {
             focus_handle: cx.focus_handle(),
             worktree: worktree.clone(),
@@ -354,7 +356,7 @@ impl CodeEditor {
             is_selecting: false,
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),
-            is_previewing: false,
+            is_previewing,
             conflict_on_disk: false,
             save_error: None,
             last_bounds: None,
@@ -407,7 +409,7 @@ impl CodeEditor {
     }
 
     pub fn is_previewable(&self) -> bool {
-        matches!(self.ext.as_str(), "md" | "markdown")
+        matches!(self.ext.as_str(), "md" | "markdown" | "mdx" | "svg" | "csv" | "tsv")
     }
 
     pub fn is_previewing(&self) -> bool {
@@ -419,7 +421,7 @@ impl CodeEditor {
             return;
         }
         self.is_previewing = !self.is_previewing;
-        window.focus(&self.focus_handle);
+        window.focus(&self.focus_handle, cx);
         cx.notify();
     }
 
@@ -1169,7 +1171,7 @@ impl CodeEditor {
     }
 
     fn on_mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        window.focus(&self.focus_handle);
+        window.focus(&self.focus_handle, cx);
         let offset = self.index_for_mouse_position(event.position);
         if event.click_count >= 2 {
             let word = self.word_range_at(offset);
@@ -1209,7 +1211,7 @@ impl CodeEditor {
         self.is_selecting = false;
     }
 
-    fn on_scroll_wheel(&mut self, event: &ScrollWheelEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn on_scroll_wheel(&mut self, event: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
         if self.is_previewing {
             return;
         }
@@ -1555,6 +1557,190 @@ impl CodeEditor {
         }
         container.into_any_element()
     }
+
+    fn render_svg_preview(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let svg_img = Arc::new(Image::from_bytes(
+            ImageFormat::Svg,
+            self.content.as_bytes().to_vec(),
+        ));
+        div()
+            .id("svg-preview")
+            .key_context(PREVIEW_CONTEXT)
+            .track_focus(&self.focus_handle)
+            .on_action(cx.listener(Self::save_action))
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .bg(theme::rgb(theme::bg()))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .p(px(20.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .overflow_hidden()
+                    .child(
+                        img(svg_img)
+                            .max_w_full()
+                            .max_h_full()
+                            .object_fit(ObjectFit::Contain),
+                    ),
+            )
+            .child(
+                div()
+                    .h(px(28.))
+                    .flex_none()
+                    .px(px(12.))
+                    .border_t_1()
+                    .border_color(tokens::hairline())
+                    .bg(tokens::sidebar_tint())
+                    .flex()
+                    .items_center()
+                    .font_family(MONO)
+                    .text_size(px(11.))
+                    .text_color(tokens::ink_dim())
+                    .child(format!("SVG Vector  ·  {} bytes", self.content.len())),
+            )
+            .into_any_element()
+    }
+
+    fn render_csv_preview(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let delim = if self.ext == "tsv" { '\t' } else { ',' };
+        let rows = parse_delimited_table(&self.content, delim);
+        let col_count = rows.iter().map(Vec::len).max().unwrap_or(0);
+        let total_rows = rows.len();
+        let shown = rows.len().min(500);
+
+        let mut table = div()
+            .flex()
+            .flex_col()
+            .min_w_full()
+            .rounded(px(6.))
+            .border_1()
+            .border_color(tokens::hairline());
+
+        for (r_idx, row) in rows.iter().take(shown).enumerate() {
+            let is_header = r_idx == 0;
+            let mut tr = div()
+                .flex()
+                .flex_row()
+                .when(is_header, |d| {
+                    d.bg(tokens::alpha(tokens::ink(), 0.06))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .border_b_1()
+                        .border_color(tokens::separator())
+                })
+                .when(!is_header && r_idx % 2 == 0, |d| {
+                    d.bg(tokens::alpha(tokens::ink(), 0.025))
+                })
+                .when(!is_header && r_idx + 1 < shown, |d| {
+                    d.border_b_1().border_color(tokens::hairline())
+                });
+            for c_idx in 0..col_count {
+                let text = row.get(c_idx).map(String::as_str).unwrap_or("");
+                tr = tr.child(
+                    div()
+                        .w(px(140.))
+                        .flex_none()
+                        .px(px(10.))
+                        .py(px(5.))
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .when(c_idx > 0, |d| d.border_l_1().border_color(tokens::hairline()))
+                        .font_family(if is_header { SYSTEM } else { MONO })
+                        .text_size(px(11.5))
+                        .text_color(if is_header { tokens::ink() } else { tokens::ink_dim() })
+                        .child(text.to_string()),
+                );
+            }
+            table = table.child(tr);
+        }
+
+        div()
+            .id("csv-preview")
+            .key_context(PREVIEW_CONTEXT)
+            .track_focus(&self.focus_handle)
+            .on_action(cx.listener(Self::save_action))
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .bg(theme::rgb(theme::bg()))
+            .child(
+                div()
+                    .id("csv-preview-scroll")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_scroll()
+                    .p(px(14.))
+                    .child(table),
+            )
+            .child(
+                div()
+                    .h(px(28.))
+                    .flex_none()
+                    .px(px(12.))
+                    .border_t_1()
+                    .border_color(tokens::hairline())
+                    .bg(tokens::sidebar_tint())
+                    .flex()
+                    .items_center()
+                    .font_family(MONO)
+                    .text_size(px(11.))
+                    .text_color(tokens::ink_dim())
+                    .child(format!(
+                        "{}  ·  {total_rows} rows × {col_count} cols{}",
+                        self.ext.to_ascii_uppercase(),
+                        if total_rows > shown {
+                            format!(" (showing first {shown})")
+                        } else {
+                            String::new()
+                        }
+                    )),
+            )
+            .into_any_element()
+    }
+}
+
+/// RFC-4180 style CSV/TSV parser supporting quoted fields and `""` escapes.
+fn parse_delimited_table(input: &str, delim: char) -> Vec<Vec<String>> {
+    let mut rows = Vec::new();
+    let mut row = Vec::new();
+    let mut field = String::new();
+    let mut in_quotes = false;
+    let mut chars = input.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if in_quotes {
+            if ch == '"' {
+                if chars.peek() == Some(&'"') {
+                    chars.next();
+                    field.push('"');
+                } else {
+                    in_quotes = false;
+                }
+            } else {
+                field.push(ch);
+            }
+        } else if ch == '"' && field.is_empty() {
+            in_quotes = true;
+        } else if ch == delim {
+            row.push(std::mem::take(&mut field));
+        } else if ch == '\n' {
+            row.push(std::mem::take(&mut field));
+            rows.push(std::mem::take(&mut row));
+        } else if ch != '\r' {
+            field.push(ch);
+        }
+    }
+    if !field.is_empty() || !row.is_empty() {
+        row.push(field);
+        rows.push(row);
+    }
+    rows
 }
 
 impl EntityInputHandler for CodeEditor {
@@ -1680,7 +1866,12 @@ impl Render for CodeEditor {
             outer = outer.child(self.save_error_banner(&err, cx));
         }
         if self.is_previewing {
-            return outer.child(self.render_markdown_preview(cx));
+            let preview = match self.ext.as_str() {
+                "svg" => self.render_svg_preview(cx),
+                "csv" | "tsv" => self.render_csv_preview(cx),
+                _ => self.render_markdown_preview(cx),
+            };
+            return outer.child(preview);
         }
 
         let canvas = div()
@@ -1733,7 +1924,7 @@ impl Render for CodeEditor {
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
-            .on_scroll_wheel(cx.listener(Self::on_scroll_wheel))
+            .on_scroll(cx.listener(Self::on_scroll_wheel))
             .child(EditorCanvas { editor: cx.entity() });
 
         outer.child(canvas)
@@ -1766,13 +1957,6 @@ struct EditorPrepaint {
     cell_w: f32,
     scroll_y: f32,
     scroll_x: f32,
-}
-
-impl IntoElement for EditorCanvas {
-    type Element = Self;
-    fn into_element(self) -> Self::Element {
-        self
-    }
 }
 
 impl Element for EditorCanvas {
@@ -2037,7 +2221,7 @@ impl Element for EditorCanvas {
             window.paint_quad(bg);
         }
         for row in &prepaint.gutter_rows {
-            let _ = row.shaped.paint(row.origin, px(LINE_H), window, cx);
+            let _ = row.shaped.paint(row.origin, px(LINE_H), TextAlign::Left, None, window, cx);
         }
         window.paint_quad(prepaint.gutter_border.clone());
 
@@ -2049,7 +2233,7 @@ impl Element for EditorCanvas {
                 window.paint_quad(quad);
             }
             for (origin, line) in &prepaint.code_rows {
-                let _ = line.paint(*origin, px(LINE_H), window, cx);
+                let _ = line.paint(*origin, px(LINE_H), TextAlign::Left, None, window, cx);
             }
             if focused {
                 if let Some(c) = cursor {

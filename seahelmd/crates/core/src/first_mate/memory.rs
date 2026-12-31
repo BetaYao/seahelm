@@ -33,7 +33,12 @@ pub struct Store {
     pub dir: PathBuf,
 }
 fn digest(s: &str) -> String {
-    format!("{:x}", Sha256::digest(s.as_bytes()))
+    let mut out = String::with_capacity(64);
+    for b in Sha256::digest(s.as_bytes()) {
+        use std::fmt::Write;
+        let _ = write!(out, "{b:02x}");
+    }
+    out
 }
 impl Store {
     fn path(&self, repo: &str) -> PathBuf {

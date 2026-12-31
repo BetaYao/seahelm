@@ -5,7 +5,7 @@
 //! out so it can also be read off a screen and typed. It dies on use and on
 //! a timer: a code that lived for ever would be a second, quieter allowlist.
 
-use rand::Rng;
+use rand::RngExt;
 
 /// No `0`/`O`, no `1`/`I`/`L`.
 pub const ALPHABET: &[u8] = b"ABCDEFGHJKMNPQRSTUVWXYZ23456789";
@@ -15,8 +15,8 @@ pub const LENGTH: usize = 8;
 pub const TTL_SECS: f64 = 600.0;
 
 pub fn generate() -> String {
-    let mut rng = rand::thread_rng();
-    (0..LENGTH).map(|_| ALPHABET[rng.gen_range(0..ALPHABET.len())] as char).collect()
+    let mut rng = rand::rng();
+    (0..LENGTH).map(|_| ALPHABET[rng.random_range(0..ALPHABET.len())] as char).collect()
 }
 
 /// Uppercased, everything outside the alphabet (spaces, dashes) dropped.

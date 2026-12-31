@@ -6,8 +6,8 @@ use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use base64::Engine;
-use hmac::{Hmac, Mac};
-use rand::RngCore;
+use hmac::{Hmac, KeyInit, Mac};
+use rand::Rng;
 use sha2::{Digest, Sha256};
 
 use crate::store::{Device, ShareLink, State, TelegramConfig};
@@ -16,7 +16,7 @@ const B64: base64::engine::GeneralPurpose = base64::engine::general_purpose::URL
 
 pub fn random_bytes(n: usize) -> Vec<u8> {
     let mut v = vec![0u8; n];
-    rand::thread_rng().fill_bytes(&mut v);
+    rand::rng().fill_bytes(&mut v);
     v
 }
 

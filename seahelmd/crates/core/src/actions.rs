@@ -441,7 +441,11 @@ fn worktree_create_with_hint(core: &Core, p: &Value, allow_hint: bool) -> RpcRes
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| RpcError::internal(e.to_string()))?;
     }
-    let out = seahelmd::platform::background_command("git")
+    let mut add_cmd = seahelmd::platform::background_command("git");
+    if cfg!(windows) {
+        add_cmd.args(["-c", "core.longpaths=true"]);
+    }
+    let out = add_cmd
         .arg("-C")
         .arg(&repo)
         .args(["worktree", "add", "-b", &branch])
@@ -736,6 +740,9 @@ pub fn worktree_delete(core: &Core, p: &Value) -> RpcResult {
     }
     let remove = |force: bool| {
         let mut cmd = seahelmd::platform::background_command("git");
+        if cfg!(windows) {
+            cmd.args(["-c", "core.longpaths=true"]);
+        }
         cmd.arg("-C").arg(&main).args(["worktree", "remove"]);
         if force {
             cmd.arg("--force");
@@ -750,6 +757,20 @@ pub fn worktree_delete(core: &Core, p: &Value) -> RpcResult {
     if !out.status.success() && refuses_for_submodules(&String::from_utf8_lossy(&out.stderr)) && is_clean(dir) {
         out = remove(true)?;
     }
+    // On Windows, `git worktree remove` can still hit MAX_PATH (`Filename too
+    // long`) or transient directory locks on deep `node_modules` trees even
+    // with `core.longpaths=true`. Because we already verified `dirty == 0` and
+    // killed the worktree's sessions, fall back to extended-length (`\\?\`)
+    // removal + `git worktree prune`.
+    if !out.status.success() && cfg!(windows) && failed_to_delete_fs(&String::from_utf8_lossy(&out.stderr)) {
+        if remove_tree_with_retries(dir).is_ok() {
+            let mut prune = seahelmd::platform::background_command("git");
+            prune.args(["-c", "core.longpaths=true"]).arg("-C").arg(&main).args(["worktree", "prune"]);
+            let _ = prune.output();
+            core.clear_worktree_cards(&path);
+            return Ok(json!({"worktree_path": path, "deleted": true}));
+        }
+    }
     if !out.status.success() {
         return Err(RpcError::internal(format!("git worktree remove: {}", String::from_utf8_lossy(&out.stderr).trim())));
     }
@@ -761,6 +782,113 @@ pub fn worktree_delete(core: &Core, p: &Value) -> RpcResult {
 /// submodules, which it gives whether or not the tree is clean.
 fn refuses_for_submodules(stderr: &str) -> bool {
     stderr.contains("containing submodules cannot be moved or removed")
+}
+
+/// `git worktree remove` failed at the filesystem deletion step (e.g. Windows
+/// MAX_PATH `Filename too long` or transient handle release after killing the
+/// worktree's shell), NOT because the worktree has uncommitted changes.
+fn failed_to_delete_fs(stderr: &str) -> bool {
+    let lower = stderr.to_ascii_lowercase();
+    lower.contains("filename too long") || lower.contains("failed to delete")
+}
+
+fn remove_tree_with_retries(dir: &Path) -> std::io::Result<()> {
+    let mut last_err = None;
+    for attempt in 0..5 {
+        match remove_tree_long_path(dir) {
+            Ok(()) => return Ok(()),
+            Err(e) => {
+                last_err = Some(e);
+                if attempt < 4 {
+                    std::thread::sleep(Duration::from_millis(150 * (attempt as u64 + 1)));
+                }
+            }
+        }
+    }
+    Err(last_err.unwrap_or_else(|| std::io::Error::other("failed to remove directory")))
+}
+
+/// Recursively remove `dir` using Windows extended-length (`\\?\`) paths so
+/// trees exceeding MAX_PATH (260 chars, e.g. `node_modules`) delete cleanly,
+/// clearing read-only attributes and unlinking junctions/symlinks without
+/// recursing into their targets.
+fn remove_tree_long_path(dir: &Path) -> std::io::Result<()> {
+    if !dir.exists() && std::fs::symlink_metadata(dir).is_err() {
+        return Ok(());
+    }
+    let root = to_long_path(dir);
+    remove_entry_recursive(&root)
+}
+
+fn to_long_path(path: &Path) -> PathBuf {
+    #[cfg(windows)]
+    {
+        if let Ok(canon) = path.canonicalize() {
+            return canon;
+        }
+        let s = path.to_string_lossy().replace('/', "\\");
+        if s.starts_with(r"\\?\") {
+            PathBuf::from(s)
+        } else if let Some(rest) = s.strip_prefix(r"\\") {
+            PathBuf::from(format!(r"\\?\UNC\{rest}"))
+        } else if s.as_bytes().get(1) == Some(&b':') {
+            PathBuf::from(format!(r"\\?\{s}"))
+        } else {
+            path.to_path_buf()
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        path.to_path_buf()
+    }
+}
+
+fn is_reparse_or_symlink(meta: &std::fs::Metadata) -> bool {
+    if meta.file_type().is_symlink() {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+        (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
+fn clear_readonly(path: &Path, meta: &std::fs::Metadata) {
+    let mut perms = meta.permissions();
+    if perms.readonly() {
+        perms.set_readonly(false);
+        let _ = std::fs::set_permissions(path, perms);
+    }
+}
+
+fn remove_entry_recursive(path: &Path) -> std::io::Result<()> {
+    let meta = match std::fs::symlink_metadata(path) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e),
+    };
+    // Never recurse into symlinks or Windows NTFS junctions (e.g. pnpm node_modules).
+    if is_reparse_or_symlink(&meta) {
+        clear_readonly(path, &meta);
+        return std::fs::remove_dir(path).or_else(|_| std::fs::remove_file(path));
+    }
+    if meta.is_dir() {
+        for entry in std::fs::read_dir(path)? {
+            let entry = entry?;
+            remove_entry_recursive(&entry.path())?;
+        }
+        clear_readonly(path, &meta);
+        std::fs::remove_dir(path)
+    } else {
+        clear_readonly(path, &meta);
+        std::fs::remove_file(path)
+    }
 }
 
 fn is_clean(dir: &Path) -> bool {
@@ -945,8 +1073,32 @@ fn installed_agents(is_on_path: impl Fn(&str) -> bool) -> Vec<Value> {
 }
 
 fn on_path(bin: &str) -> bool {
-    let exe = format!("{bin}{}", std::env::consts::EXE_SUFFIX);
-    std::env::var_os("PATH").is_some_and(|paths| std::env::split_paths(&paths).any(|d| d.join(&exe).is_file()))
+    let Some(paths) = std::env::var_os("PATH") else {
+        return false;
+    };
+    #[cfg(windows)]
+    {
+        let mut exts: Vec<String> = std::env::var("PATHEXT")
+            .unwrap_or_default()
+            .split(';')
+            .map(str::trim)
+            .filter(|e| !e.is_empty())
+            .map(|e| if e.starts_with('.') { e.to_ascii_lowercase() } else { format!(".{}", e.to_ascii_lowercase()) })
+            .collect();
+        for required in [".exe", ".cmd", ".bat", ".com"] {
+            if !exts.iter().any(|e| e == required) {
+                exts.push(required.to_string());
+            }
+        }
+        std::env::split_paths(&paths).any(|d| {
+            d.join(bin).is_file() || exts.iter().any(|ext| d.join(format!("{bin}{ext}")).is_file())
+        })
+    }
+    #[cfg(not(windows))]
+    {
+        let exe = format!("{bin}{}", std::env::consts::EXE_SUFFIX);
+        std::env::split_paths(&paths).any(|d| d.join(&exe).is_file())
+    }
 }
 
 /// `pane.new {worktree_path | pane_session_key, agent_type?}`: a new
@@ -1163,5 +1315,26 @@ mod folder_project_tests {
         let err = worktree_delete(&core, &json!({"worktree_path": folder})).unwrap_err();
         assert_eq!(err.message, "not a worktree");
         assert!(folder.exists());
+    }
+
+    #[test]
+    fn removes_directory_trees_exceeding_windows_max_path() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("wt-long");
+        std::fs::create_dir(&root).unwrap();
+        let mut deep = to_long_path(&root);
+        for i in 0..10 {
+            deep = deep.join(format!("segment-{i:02}-aaaaaaaaaaaaaaaaaaaa"));
+        }
+        std::fs::create_dir_all(&deep).unwrap();
+        let file = deep.join("readonly.txt");
+        std::fs::write(&file, b"hi").unwrap();
+        let mut perms = std::fs::metadata(&file).unwrap().permissions();
+        perms.set_readonly(true);
+        std::fs::set_permissions(&file, perms).unwrap();
+
+        assert!(deep.to_string_lossy().len() > 260);
+        remove_tree_long_path(&root).unwrap();
+        assert!(!root.exists());
     }
 }

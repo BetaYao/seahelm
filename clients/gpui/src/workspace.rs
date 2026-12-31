@@ -257,15 +257,15 @@ pub struct Workspace {
     started_at: f64,
     /// The worktree and leaf shown alone (zoomed), if any.
     zoomed: Option<(String, LeafId)>,
+    /// Worktrees currently being assessed or deleted: row shows a muted
+    /// spinner and dimmed labels, matching macOS `DashboardOverviewView`.
+    pending_worktrees: std::collections::HashSet<String>,
     /// AI agents for the empty right panel (PATH scan; refreshed on activate).
     agents: Vec<AgentInfo>,
     /// Each worktree's Browser built this run, by worktree path (`browser`).
     browsers: HashMap<String, browser::BrowserPane>,
     /// Every worktree's Browser as kept on disk (`browser_store`).
     browser_saved: HashMap<String, crate::browser_store::State>,
-    /// The Browser column is on (config.json `browser_visible`); compact
-    /// lays it out as a drawer instead, opened on its own.
-    browser_visible: bool,
     /// Its preferred width (`browser_width`).
     browser_width: f32,
     browser_drawer_open: bool,
@@ -362,10 +362,10 @@ impl Workspace {
             auto_forked: Default::default(),
             started_at: fleet::now(),
             zoomed: None,
-            agents: agents::scan(),
+            pending_worktrees: Default::default(),
+            agents: Vec::new(),
             browsers: HashMap::new(),
             browser_saved: crate::browser_store::load(),
-            browser_visible: crate::user_config::flag("browser_visible"),
             browser_width: crate::user_config::read()
                 .get("browser_width")
                 .and_then(serde_json::Value::as_f64)
@@ -378,6 +378,7 @@ impl Workspace {
             pending_focus: initial_focus,
         };
         Self::listen_focus(window, cx);
+        Self::refresh_agents(cx);
         Self::poll_pane_facts(cx);
         Self::poll_core(cx);
         Self::listen_core(cx);
@@ -412,6 +413,7 @@ impl Workspace {
                 };
                 let running = fm_busy
                     || updater_busy
+                    || !w.pending_worktrees.is_empty()
                     || w.display_groups(fleet::now()).iter().any(|g| g.items.iter().any(|i| i.dot() == Dot::Running));
                 if running {
                     w.spin_phase = (w.spin_phase + 1) % SPIN_STEPS;
@@ -426,35 +428,63 @@ impl Workspace {
         this
     }
 
+    /// Scan installed agent binaries off the UI thread so startup, window
+    /// activation, and opening the New Worktree sheet never block on PATH I/O.
+    pub(super) fn refresh_agents(cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            let scanned = cx.background_executor().spawn(async { agents::scan() }).await;
+            let _ = this.update(cx, |w, cx| {
+                if w.agents != scanned {
+                    w.agents = scanned;
+                    w.sync_new_worktree_agent();
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
     /// The fleet, every two seconds, read off the main thread.
     fn poll_fleet(cx: &mut Context<Self>) {
-        cx.spawn(async move |this, cx| loop {
-            let snap = cx.background_executor().spawn(async { fleet::read() }).await;
-            // Labels set in the macOS app show here within a poll.
-            let labels = cx.background_executor().spawn(async { crate::labels::load() }).await;
-            // The core watches the PRs of every worktree listed, panes or not.
-            let paths: Vec<String> =
-                snap.groups.iter().flat_map(|g| g.items.iter().map(|i| i.worktree_path.clone())).collect();
-            cx.background_executor().spawn(async move { core_client::set_worktrees(&paths) }).detach();
-            let alive = this
-                .update(cx, |w, cx| {
-                    w.fleet = snap;
-                    // With each sync, as the macOS app's `CoreLink` sends its
-                    // trees: a core that restarted has them again within a poll.
-                    let layouts = w.core_layouts();
-                    cx.background_executor().spawn(async move { core_client::set_layouts(layouts) }).detach();
-                    w.labels = labels;
-                    if w.selected.is_none() {
-                        w.selected = w.fleet.groups.iter().flat_map(|g| g.items.first()).next().map(|i| i.id.clone());
-                        w.side_follow(cx);
+        cx.spawn(async move |this, cx| {
+            let mut last_paths: Option<Vec<String>> = None;
+            let mut last_layouts: Option<serde_json::Map<String, serde_json::Value>> = None;
+            loop {
+                let snap = cx.background_executor().spawn(async { fleet::read() }).await;
+                // Labels set in the macOS app show here within a poll.
+                let labels = cx.background_executor().spawn(async { crate::labels::load() }).await;
+                // The core watches the PRs of every worktree listed, panes or not.
+                let paths: Vec<String> =
+                    snap.groups.iter().flat_map(|g| g.items.iter().map(|i| i.worktree_path.clone())).collect();
+                if last_paths.as_ref() != Some(&paths) {
+                    last_paths = Some(paths.clone());
+                    cx.background_executor().spawn(async move { core_client::set_worktrees(&paths) }).await;
+                }
+                let next_layouts = this.update(cx, |w, cx| {
+                    let mut changed = w.fleet != snap || w.labels != labels;
+                    if changed {
+                        w.fleet = snap;
+                        w.labels = labels;
                     }
-                    cx.notify();
-                })
-                .is_ok();
-            if !alive {
-                break;
+                    if w.selected.is_none() {
+                        if let Some(id) = w.fleet.groups.iter().flat_map(|g| g.items.first()).next().map(|i| i.id.clone()) {
+                            w.selected = Some(id);
+                            w.side_follow(cx);
+                            changed = true;
+                        }
+                    }
+                    if changed {
+                        cx.notify();
+                    }
+                    w.core_layouts()
+                });
+                let Ok(layouts) = next_layouts else { break };
+                if last_layouts.as_ref() != Some(&layouts) {
+                    last_layouts = Some(layouts.clone());
+                    cx.background_executor().spawn(async move { core_client::set_layouts(layouts) }).await;
+                }
+                cx.background_executor().timer(Duration::from_secs(2)).await;
             }
-            cx.background_executor().timer(Duration::from_secs(2)).await;
         })
         .detach();
     }
@@ -556,7 +586,17 @@ impl Workspace {
                     // A core that restarted knows none of our panes and has
                     // its cards afresh: register them all again and reload.
                     core_client::CONNECTED => {
-                        let Ok(regs) = this.update(cx, |w, _| w.registrations()) else { break };
+                        let Ok((regs, paths, layouts)) = this.update(cx, |w, _| {
+                            let paths: Vec<String> = w
+                                .fleet
+                                .groups
+                                .iter()
+                                .flat_map(|g| g.items.iter().map(|i| i.worktree_path.clone()))
+                                .collect();
+                            (w.registrations(), paths, w.core_layouts())
+                        }) else {
+                            break;
+                        };
                         let cards = cx
                             .background_executor()
                             .spawn(async move {
@@ -565,6 +605,10 @@ impl Workspace {
                                         eprintln!("seahelm-gpui: core pane.register: {e}");
                                     }
                                 }
+                                if !paths.is_empty() {
+                                    core_client::set_worktrees(&paths);
+                                }
+                                core_client::set_layouts(layouts);
                                 core_client::cards()
                             })
                             .await;
@@ -679,7 +723,37 @@ impl Workspace {
         self.card_submits.retain(|id, _| cards.iter().any(|c| &c.id == id));
         if self.cards != cards {
             self.cards = cards;
+            self.sync_inline_suggestions(cx);
             cx.notify();
+        }
+    }
+
+    fn suggestion_for_pane(&self, session_key: &str) -> Option<crate::terminal_view::InlineSuggestion> {
+        let card = self
+            .cards
+            .iter()
+            .filter(|c| c.kind == "suggestion" && c.pane_session_key == session_key)
+            .max_by(|a, b| a.created_at.total_cmp(&b.created_at))?;
+        let options = if !card.labels.is_empty() {
+            card.labels.clone()
+        } else {
+            card.options.clone()
+        };
+        if options.is_empty() {
+            return None;
+        }
+        Some(crate::terminal_view::InlineSuggestion {
+            card_id: card.id.clone(),
+            options,
+        })
+    }
+
+    fn sync_inline_suggestions(&self, cx: &mut Context<Self>) {
+        for (id, panes) in &self.panes {
+            for (leaf, view) in &panes.views {
+                let wanted = self.suggestion_for_pane(&pane_session(id, *leaf));
+                view.update(cx, |v, cx| v.set_suggestion(wanted, cx));
+            }
         }
     }
 
@@ -887,6 +961,10 @@ impl Workspace {
         }
         self.set_gateway_open(false, cx);
         self.settings_open = false;
+        if self.selected.as_deref() != Some(id.as_str()) {
+            self.browser_drawer_open = false;
+            self.browser_maximized = false;
+        }
         self.selected = Some(id);
         self.close_drawer();
         self.needs_focus = true;
@@ -959,8 +1037,10 @@ impl Workspace {
                 .await;
             if this
                 .update(cx, |w, cx| {
-                    w.git = stats;
-                    cx.notify();
+                    if w.git != stats {
+                        w.git = stats;
+                        cx.notify();
+                    }
                 })
                 .is_err()
             {
@@ -1060,6 +1140,10 @@ impl Workspace {
         }
         self.set_gateway_open(false, cx);
         self.settings_open = false;
+        if self.selected.as_deref() != Some(id.as_str()) {
+            self.browser_drawer_open = false;
+            self.browser_maximized = false;
+        }
         self.selected = Some(id.clone());
         self.close_drawer();
         // Filling the window, the Browser keeps the keyboard: the terminal
@@ -1093,7 +1177,7 @@ impl Workspace {
     fn focus_leaf(&mut self, id: &str, leaf: LeafId, window: &mut Window, cx: &mut Context<Self>) -> bool {
         match self.view_for(id, leaf, window, cx) {
             Some(v) => {
-                window.focus(&v.focus_handle(cx));
+                window.focus(&v.focus_handle(cx), cx);
                 true
             }
             None => false,
@@ -1124,9 +1208,7 @@ impl Workspace {
         }
         let item = self.fleet.find(id)?.clone();
         let name = pane_session(id, leaf);
-        if let Err(e) = session::ensure_in(&name, &[], Some(&item.worktree_path)) {
-            eprintln!("seahelm-gpui: {e:#}");
-        }
+        let cwd = item.worktree_path.clone();
         let reg = registration(&name, &item);
         cx.background_executor()
             .spawn(async move {
@@ -1135,9 +1217,13 @@ impl Workspace {
                 }
             })
             .detach();
+        let initial_suggestion = self.suggestion_for_pane(&name);
         let view = cx.new(|cx| {
-            let mut v = TerminalView::new(name, cx);
+            let mut v = TerminalView::new_in(name, Some(cwd), cx);
             v.font_size = px(crate::fonts::terminal_size());
+            if initial_suggestion.is_some() {
+                v.set_suggestion(initial_suggestion, cx);
+            }
             v
         });
         let handle = view.focus_handle(cx);
@@ -1155,10 +1241,14 @@ impl Workspace {
         let menu = cx.subscribe(&view, move |w, _, e: &crate::terminal_view::ContextMenuRequested, cx| {
             w.open_pane_menu(worktree.clone(), leaf, e, cx)
         });
+        let picked = cx.subscribe(&view, move |w, _, e: &crate::terminal_view::SuggestionPicked, cx| {
+            w.answer_card(e.card_id.clone(), e.index, cx);
+        });
         let panes = self.panes.entry(id.to_string()).or_default();
         panes.views.insert(leaf, view.clone());
         panes._subscriptions.push(sub);
         panes._subscriptions.push(menu);
+        panes._subscriptions.push(picked);
         Some(view)
     }
 
@@ -1196,7 +1286,7 @@ impl Workspace {
         notify::log("split", serde_json::json!({"worktree": id, "axis": format!("{axis:?}")}));
         self.save_layouts();
         if let Some(v) = self.view_for(&id, leaf, window, cx) {
-            window.focus(&v.focus_handle(cx));
+            window.focus(&v.focus_handle(cx), cx);
         }
         cx.notify();
     }
@@ -1541,7 +1631,7 @@ impl Workspace {
         p.asleep.remove(&leaf);
         p.tree.focused = leaf;
         if let Some(v) = self.view_for(worktree, leaf, window, cx) {
-            window.focus(&v.focus_handle(cx));
+            window.focus(&v.focus_handle(cx), cx);
         }
         cx.notify();
     }
@@ -1833,8 +1923,7 @@ impl Render for Workspace {
                 notify::log(if active { "activate" } else { "deactivate" }, serde_json::json!({}));
                 w.window_active = active;
                 if active {
-                    w.agents = agents::scan();
-                    cx.notify();
+                    Self::refresh_agents(cx);
                 }
                 w.report_visible(active, cx);
             })
@@ -2034,7 +2123,7 @@ impl Render for Workspace {
         if let Some(fm_overlay) = self.first_mate_floating_overlay(window, cx) {
             root = root.child(fm_overlay);
         }
-        if let Some(overlay) = self.overlays(cx) {
+        if let Some(overlay) = self.overlays(window, cx) {
             root = root.child(overlay);
         }
         root
@@ -2218,11 +2307,30 @@ impl Workspace {
         );
 
         let label = self.labels.get(&item.worktree_path).copied();
+        let pending = self.pending_worktrees.contains(&item.worktree_path);
+        let leading_dot = if pending {
+            pending_spinner(self.spin_phase)
+        } else {
+            status_dot(item.dot(), self.spin_phase)
+        };
+        let time_text = if pending { "Deleting…".to_string() } else { item.time_label(now) };
         div()
             .id(SharedString::from(format!("row-{}", item.id)))
             .relative()
             // The label's ribbon down the row's left edge, as on macOS.
-            .when_some(label, |d, l| d.child(div().absolute().left(px(2.)).top(px(9.)).bottom(px(9.)).w(px(3.)).rounded(px(1.5)).bg(l.colour())))
+            .when_some(label, |d, l| {
+                d.child(
+                    div()
+                        .absolute()
+                        .left(px(2.))
+                        .top(px(9.))
+                        .bottom(px(9.))
+                        .w(px(3.))
+                        .rounded(px(1.5))
+                        .when(pending, |d| d.opacity(0.55))
+                        .bg(l.colour()),
+                )
+            })
             .rounded(px(8.))
             .flex()
             .flex_row()
@@ -2239,12 +2347,13 @@ impl Workspace {
                 cx.listener(move |w, _: &ClickEvent, window, cx| w.select(id.clone(), window, cx))
             })
             .on_mouse_down(MouseButton::Right, cx.listener(move |w, e: &MouseDownEvent, _, cx| w.open_row_menu(id.clone(), e, cx)))
-            .child(div().w(px(5.5)).h(px(16.)).flex_none().flex().items_center().child(status_dot(item.dot(), self.spin_phase)))
+            .child(div().w(px(9.)).h(px(16.)).flex_none().flex().items_center().justify_center().child(leading_dot))
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
                     .overflow_hidden()
+                    .when(pending, |d| d.opacity(0.55))
                     .flex()
                     .flex_col()
                     .gap(px(3.))
@@ -2256,7 +2365,7 @@ impl Workspace {
                             .items_center()
                             .gap(px(7.))
                             .child(div().flex_1().min_w_0().one_line().text_size(px(12.)).line_height(px(16.)).text_color(tokens::ink()).child(item.title.clone()))
-                            .child(div().flex_none().text_size(px(10.)).line_height(px(13.)).text_color(tokens::ink_faint()).child(item.time_label(now))),
+                            .child(div().flex_none().text_size(px(10.)).line_height(px(13.)).text_color(tokens::ink_faint()).child(time_text)),
                     )
                     .child(line2),
             )
@@ -2845,12 +2954,18 @@ fn format_memory(bytes: u64) -> String {
     }
 }
 
-/// One line, cut with an ellipsis. GPUI's `truncate()` (nowrap) measures
-/// once, before flex has given the text its width, and caches that; a
-/// wrapping line clamped to one is measured again at every width.
+/// One line, clipped cleanly when the column is narrower.
+///
+/// Must keep `whitespace_nowrap()` alongside `text_ellipsis()`: in gpui 0.2.2,
+/// `TextLayout::layout` captures `runs` in a `FnMut` measure closure and
+/// mutates `runs` in place inside `truncate_line`. Without `whitespace_nowrap()`
+/// (e.g. `text_ellipsis().line_clamp(1)`), a second Taffy measure pass at a
+/// wider width misses the cache and passes the previously shrunk `runs[0].len`
+/// against the full UTF-8 string, panicking in Windows DirectWrite whenever
+/// that byte offset lands inside a multi-byte (CJK) character.
 trait OneLine: gpui::Styled + Sized {
     fn one_line(self) -> Self {
-        self.overflow_hidden().text_ellipsis().line_clamp(1)
+        self.overflow_hidden().whitespace_nowrap().text_ellipsis()
     }
 }
 impl<T: gpui::Styled> OneLine for T {}
@@ -2974,6 +3089,18 @@ fn registration(name: &str, item: &fleet::Item) -> serde_json::Value {
         "project": item.repository,
         "branch": item.branch,
     })
+}
+
+/// Muted spinner shown on a fleet row while delete/assessment is in flight
+/// (matching macOS `DashboardOverviewView.busySpinner`).
+fn pending_spinner(spin_phase: u8) -> gpui::AnyElement {
+    svg()
+        .path(icon("spinner-arc"))
+        .size(px(9.))
+        .flex_none()
+        .text_color(tokens::ink_dim())
+        .with_transformation(Transformation::rotate(percentage(spin_phase as f32 / SPIN_STEPS as f32)))
+        .into_any_element()
 }
 
 fn status_dot(dot: Dot, spin_phase: u8) -> gpui::AnyElement {

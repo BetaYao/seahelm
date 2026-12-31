@@ -12,53 +12,51 @@
 //! - a group's `×` takes the project off this client's list (asked first;
 //!   nothing on disk changes).
 
+use std::path::PathBuf;
+use std::sync::Arc;
+
 use gpui::{
-    anchored, deferred, div, point, prelude::*, px, ClickEvent, Context, Entity, Focusable, FontWeight, MouseButton, MouseDownEvent,
-    Pixels, Point, PromptLevel, Subscription, Window,
+    anchored, deferred, div, img, point, prelude::*, px, ClickEvent, Context, Entity, ExternalPaths,
+    Focusable, FontWeight, Image, ImageFormat, MouseButton, MouseDownEvent, ObjectFit, Pixels,
+    Point, PromptLevel, SharedString, Subscription, Window,
 };
 
-use super::Workspace;
+use super::{glyph, Workspace};
+use crate::agents::AgentInfo;
 use crate::core_client;
 use crate::fleet;
+use crate::image_paste;
 use crate::notify;
-use crate::text_input::{Submitted, TextInput};
-use crate::tokens::{self, SYSTEM};
+use crate::platform;
+use crate::text_input::{ImagesPasted, Submitted, TextInput};
+use crate::theme;
+use crate::tokens::{self, MONO, SYSTEM};
+use crate::user_config;
 use crate::worktree_git;
 
 gpui::actions!(seahelm, [CancelSheet]);
 
-/// The agents the core can start in a new worktree (`worktree.options`).
-/// Every agent seahelm-core can start a worktree with (its `launch_parts`),
-/// as the macOS app's picker lists them.
-const AGENTS: &[(&str, &str)] = &[
-    ("claudeCode", "Claude Code"),
-    ("codex", "Codex"),
-    ("openCode", "OpenCode"),
-    ("gemini", "Gemini"),
-    ("cursor", "Cursor"),
-    ("grok", "Grok"),
-    ("aider", "Aider"),
-    ("goose", "Goose"),
-    ("amp", "Amp"),
-    ("cline", "Cline"),
-    ("kiro", "Kiro"),
-    ("pi", "Pi"),
-    ("antigravity", "Antigravity"),
-];
-
 thread_local! {
-    /// The agent picked last, so the next sheet starts on it.
-    static LAST_AGENT: std::cell::Cell<&'static str> = const { std::cell::Cell::new("claudeCode") };
+    /// The agent picked last, so the next sheet starts on it when available.
+    static LAST_AGENT: std::cell::Cell<Option<&'static str>> = const { std::cell::Cell::new(None) };
+}
+
+struct PendingImage {
+    path: PathBuf,
+    preview: Arc<Image>,
 }
 
 pub struct NewWorktree {
     project: String,
     project_name: String,
     input: Entity<TextInput>,
-    agent: &'static str,
+    images: Vec<PendingImage>,
+    /// Wire ID of the selected available agent, or `None` if no agents are detected on PATH.
+    agent: Option<&'static str>,
     busy: bool,
     error: Option<String>,
     _submit: Subscription,
+    _paste_images: Subscription,
 }
 
 pub struct RowMenu {
@@ -85,15 +83,125 @@ impl Workspace {
 
     pub(super) fn open_new_worktree(&mut self, project: String, project_name: String, window: &mut Window, cx: &mut Context<Self>) {
         self.row_menu = None;
+        Self::refresh_agents(cx);
+        let available: Vec<&AgentInfo> = self.agents.iter().filter(|a| a.detected).collect();
+        let config_default = user_config::read()
+            .get("default_agent")
+            .and_then(|v| v.as_str())
+            .map(str::to_string);
+        let initial_agent = pick_initial_agent(
+            &available,
+            LAST_AGENT.with(|a| a.get()),
+            config_default.as_deref(),
+        );
         let input = cx.new(|cx| {
-            let mut t = TextInput::new("What should the agent do? (Shift+Enter for a new line)", cx);
-            t.set_multiline(3, 10);
+            let mut t = TextInput::new("Describe the task, or paste a screenshot…", cx);
+            t.set_multiline(3, 8);
+            t.set_accept_images(true);
+            t.set_borderless(true);
             t
         });
         let submit = cx.subscribe(&input, |w, _, _: &Submitted, cx| w.create_worktree(cx));
-        window.focus(&input.focus_handle(cx));
+        let paste_images = cx.subscribe(&input, |w, _, e: &ImagesPasted, cx| {
+            w.attach_pasted_images(&e.0, cx);
+        });
+        window.focus(&input.focus_handle(cx), cx);
         notify::log("worktree.new.open", serde_json::json!({"project": project}));
-        self.new_worktree = Some(NewWorktree { project, project_name, input, agent: LAST_AGENT.with(|a| a.get()), busy: false, error: None, _submit: submit });
+        self.new_worktree = Some(NewWorktree {
+            project,
+            project_name,
+            input,
+            images: Vec::new(),
+            agent: initial_agent,
+            busy: false,
+            error: None,
+            _submit: submit,
+            _paste_images: paste_images,
+        });
+        cx.notify();
+    }
+
+    pub(super) fn sync_new_worktree_agent(&mut self) {
+        let Some(sheet) = self.new_worktree.as_mut() else { return };
+        if sheet.agent.is_some() {
+            return;
+        }
+        let available: Vec<&AgentInfo> = self.agents.iter().filter(|a| a.detected).collect();
+        let config_default = user_config::read()
+            .get("default_agent")
+            .and_then(|v| v.as_str())
+            .map(str::to_string);
+        sheet.agent = pick_initial_agent(
+            &available,
+            LAST_AGENT.with(|a| a.get()),
+            config_default.as_deref(),
+        );
+    }
+
+    fn attach_pasted_images(&mut self, pngs: &[Vec<u8>], cx: &mut Context<Self>) {
+        let Some(sheet) = self.new_worktree.as_mut() else { return };
+        if sheet.busy {
+            return;
+        }
+        let mut first_err: Option<String> = None;
+        for png in pngs {
+            match image_paste::save_pasted_png(png) {
+                Ok(path) => {
+                    let preview = Arc::new(Image::from_bytes(ImageFormat::Png, png.clone()));
+                    sheet.images.push(PendingImage { path, preview });
+                }
+                Err(e) => {
+                    if first_err.is_none() {
+                        first_err = Some(e);
+                    }
+                }
+            }
+        }
+        if let Some(err) = first_err {
+            sheet.error = Some(err);
+        } else {
+            sheet.error = None;
+        }
+        cx.notify();
+    }
+
+    fn attach_dropped_paths(&mut self, paths: &[PathBuf], window: &mut Window, cx: &mut Context<Self>) {
+        if self.new_worktree.as_ref().is_none_or(|s| s.busy) {
+            return;
+        }
+        let (pngs, rest) = image_paste::split(paths);
+        if !pngs.is_empty() {
+            self.attach_pasted_images(&pngs, cx);
+        }
+        if !rest.is_empty() {
+            if let Some(sheet) = &self.new_worktree {
+                let extra: String = rest
+                    .iter()
+                    .map(|p| p.to_string_lossy().into_owned())
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                sheet.input.update(cx, |input, cx| {
+                    let cur = input.text();
+                    let next = if cur.is_empty() {
+                        extra
+                    } else if cur.ends_with(|c: char| c.is_whitespace()) {
+                        format!("{cur}{extra}")
+                    } else {
+                        format!("{cur} {extra}")
+                    };
+                    input.set_text(&next, cx);
+                });
+                window.focus(&sheet.input.focus_handle(cx), cx);
+            }
+        }
+    }
+
+    fn remove_pasted_image(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some(sheet) = self.new_worktree.as_mut() else { return };
+        if sheet.busy || index >= sheet.images.len() {
+            return;
+        }
+        sheet.images.remove(index);
         cx.notify();
     }
 
@@ -111,15 +219,22 @@ impl Workspace {
         if sheet.busy {
             return;
         }
-        let task = sheet.input.read(cx).text().trim().to_string();
+        let Some(agent) = sheet.agent else {
+            sheet.error = Some("No supported AI agent found on PATH. Install an agent CLI first.".into());
+            cx.notify();
+            return;
+        };
+        let typed = sheet.input.read(cx).text().to_string();
+        let image_paths: Vec<PathBuf> = sheet.images.iter().map(|i| i.path.clone()).collect();
+        let task = image_paste::compose_task_with_images(&typed, &image_paths);
         if task.is_empty() {
-            sheet.error = Some("Say what the agent should do: it names the branch and is the agent's first message.".into());
+            sheet.error = Some("Describe the task or paste a screenshot first.".into());
             cx.notify();
             return;
         }
         sheet.busy = true;
         sheet.error = None;
-        let (project, agent) = (sheet.project.clone(), sheet.agent);
+        let project = sheet.project.clone();
         // A folder project gets no worktree: the task runs in a new pane in
         // the folder, the session named for the leaf about to hold it — its
         // first, when nothing is open there yet, else the next split.
@@ -193,26 +308,37 @@ impl Workspace {
     fn delete_worktree(&mut self, item: String, window: &mut Window, cx: &mut Context<Self>) {
         self.row_menu = None;
         let Some(it) = self.fleet.find(&item).cloned() else { return };
-        if it.is_main {
+        if it.is_main || self.pending_worktrees.contains(&it.worktree_path) {
             return;
         }
+        let worktree_path = it.worktree_path.clone();
+        self.pending_worktrees.insert(worktree_path.clone());
+        cx.notify();
         let panes = self.panes.get(&item).map_or(0, |p| p.views.len());
         cx.spawn_in(window, async move |this, cx| {
-            let path = it.worktree_path.clone();
+            let path = worktree_path.clone();
             let changes = cx.background_executor().spawn(async move { worktree_git::changes(&path) }).await;
             let detail = delete_detail(&it.branch, changes.uncommitted().count(), changes.committed().count(), panes);
             let answer = this.update_in(cx, |_, window, cx| {
                 window.prompt(PromptLevel::Warning, &format!("Delete the worktree {}?", it.subtitle), Some(&detail), &["Delete", "Cancel"], cx)
             });
-            let Ok(answer) = answer else { return };
-            if answer.await != Ok(0) {
+            let confirmed = match answer {
+                Ok(rx) => rx.await == Ok(0),
+                Err(_) => false,
+            };
+            if !confirmed {
+                let _ = this.update(cx, |w, cx| {
+                    w.pending_worktrees.remove(&worktree_path);
+                    cx.notify();
+                });
                 return;
             }
-            notify::log("worktree.delete", serde_json::json!({"path": it.worktree_path}));
-            let path = it.worktree_path.clone();
+            notify::log("worktree.delete", serde_json::json!({"path": worktree_path}));
+            let path = worktree_path.clone();
             let done = cx.background_executor().spawn(async move { core_client::delete_worktree(&path) }).await;
             let snap = cx.background_executor().spawn(async { fleet::read() }).await;
             let _ = this.update_in(cx, |w, window, cx| {
+                w.pending_worktrees.remove(&worktree_path);
                 match done {
                     Ok(()) => {
                         w.forget_worktree(&item);
@@ -271,12 +397,12 @@ impl Workspace {
     // MARK: - drawing
 
     /// The sheet and the menu, over everything else.
-    pub(super) fn overlays(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+    pub(super) fn overlays(&self, window: &Window, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
         if let Some(sheet) = self.rename_sheet(cx) {
             return Some(sheet);
         }
         if self.new_worktree.is_some() {
-            return Some(self.new_worktree_sheet(cx).into_any_element());
+            return Some(self.new_worktree_sheet(window, cx).into_any_element());
         }
         if let Some(popover) = self.share_popover(cx) {
             return Some(popover);
@@ -287,37 +413,241 @@ impl Workspace {
         self.row_menu.as_ref().map(|m| self.row_menu_view(m, cx).into_any_element())
     }
 
-    fn new_worktree_sheet(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn new_worktree_sheet(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let Some(s) = &self.new_worktree else { return div().into_any_element() };
-        let mut agents = div().flex().flex_row().flex_wrap().gap(px(6.));
-        for (id, label) in AGENTS {
-            let on = s.agent == *id;
-            let id = *id;
-            agents = agents.child(
+        let available: Vec<&AgentInfo> = self.agents.iter().filter(|a| a.detected).collect();
+        let input_focused = s.input.focus_handle(cx).is_focused(window);
+        let input_handle = s.input.focus_handle(cx);
+
+        let header = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(8.))
+            .child(glyph("git-branch", 12., tokens::accent()))
+            .child(
                 div()
-                    .id(gpui::SharedString::from(format!("agent-{id}")))
-                    .px(px(10.))
-                    .h(px(26.))
-                    .rounded(px(6.))
+                    .text_size(px(14.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(tokens::ink())
+                    .child("New worktree"),
+            )
+            .child(div().flex_1())
+            .child(
+                div()
+                    .max_w(px(180.))
+                    .h(px(22.))
+                    .px(px(8.))
+                    .rounded(px(5.))
+                    .bg(tokens::row_hover())
+                    .border_1()
+                    .border_color(tokens::hairline())
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(5.))
+                    .child(glyph("folder", 9.5, tokens::ink_dim()))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .font_family(MONO)
+                            .text_size(px(11.))
+                            .text_color(tokens::ink_dim())
+                            .child(s.project_name.clone()),
+                    ),
+            )
+            .child(
+                div()
+                    .id("sheet-close-x")
+                    .size(px(22.))
+                    .flex_none()
+                    .rounded(px(5.))
                     .flex()
                     .items_center()
-                    .border_1()
-                    .border_color(if on { tokens::accent() } else { tokens::hairline() })
-                    .text_color(if on { tokens::ink() } else { tokens::ink_dim() })
-                    .cursor_pointer()
-                    .on_click(cx.listener(move |w, _: &ClickEvent, _, cx| {
-                        if let Some(s) = w.new_worktree.as_mut() {
-                            s.agent = id;
-                            LAST_AGENT.with(|a| a.set(id));
-                            cx.notify();
-                        }
-                    }))
-                    .child(label.to_string()),
+                    .justify_center()
+                    .when(!s.busy, |d| {
+                        d.cursor_pointer()
+                            .hover(|st| st.bg(tokens::row_hover()))
+                            .on_click(cx.listener(|w, _: &ClickEvent, window, cx| w.close_sheet(window, cx)))
+                    })
+                    .child(glyph("x", 11., tokens::ink_faint())),
             );
+
+        // Unified composer box: borderless multiline TextInput + pasted image thumbnail strip.
+        let mut composer = div()
+            .id("new-worktree-composer")
+            .w_full()
+            .px(px(11.))
+            .py(px(9.))
+            .rounded(px(8.))
+            .bg(theme::rgb(theme::bg()))
+            .border_1()
+            .border_color(if input_focused {
+                tokens::alpha(tokens::accent(), 0.72)
+            } else {
+                tokens::hairline()
+            })
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                cx.stop_propagation();
+                window.focus(&input_handle, cx);
+            })
+            .child(s.input.clone());
+
+        if !s.images.is_empty() {
+            let mut thumbs = div()
+                .pt(px(8.))
+                .border_t_1()
+                .border_color(tokens::hairline())
+                .flex()
+                .flex_row()
+                .flex_wrap()
+                .items_center()
+                .gap(px(8.));
+            for (idx, item) in s.images.iter().enumerate() {
+                let preview = item.preview.clone();
+                let busy = s.busy;
+                thumbs = thumbs.child(
+                    div()
+                        .id(SharedString::from(format!("new-wt-img-{idx}")))
+                        .relative()
+                        .size(px(48.))
+                        .rounded(px(6.))
+                        .overflow_hidden()
+                        .border_1()
+                        .border_color(tokens::hairline())
+                        .bg(tokens::row_hover())
+                        .child(
+                            img(preview)
+                                .size_full()
+                                .object_fit(ObjectFit::Cover),
+                        )
+                        .when(!busy, |d| {
+                            d.child(
+                                div()
+                                    .id(SharedString::from(format!("new-wt-img-rm-{idx}")))
+                                    .absolute()
+                                    .top(px(2.))
+                                    .right(px(2.))
+                                    .size(px(16.))
+                                    .rounded_full()
+                                    .bg(tokens::alpha(gpui::rgb(0x000000), 0.72))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .cursor_pointer()
+                                    .hover(|st| st.bg(tokens::danger()))
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                    .on_click(cx.listener(move |w, _: &ClickEvent, _, cx| {
+                                        w.remove_pasted_image(idx, cx);
+                                    }))
+                                    .child(glyph("x", 8.5, gpui::rgb(0xffffff))),
+                            )
+                        }),
+                );
+            }
+            let count = s.images.len();
+            thumbs = thumbs.child(
+                div()
+                    .text_size(px(11.))
+                    .text_color(tokens::ink_faint())
+                    .child(format!("{count} image{}", if count == 1 { "" } else { "s" })),
+            );
+            composer = composer.child(thumbs);
         }
+
+        // Available agents detected on PATH (no longer dumping all 13 uninstalled agents).
+        let agent_section = if available.is_empty() {
+            div()
+                .px(px(10.))
+                .py(px(8.))
+                .rounded(px(7.))
+                .bg(tokens::alpha(tokens::attention(), 0.08))
+                .border_1()
+                .border_color(tokens::alpha(tokens::attention(), 0.30))
+                .text_size(px(11.5))
+                .text_color(tokens::attention())
+                .child("No installed AI agents detected on PATH.")
+                .into_any_element()
+        } else {
+            let mut pills = div().flex().flex_row().flex_wrap().gap(px(6.));
+            for info in &available {
+                let id = info.wire_id();
+                let on = s.agent == Some(id);
+                let busy = s.busy;
+                pills = pills.child(
+                    div()
+                        .id(SharedString::from(format!("agent-{id}")))
+                        .px(px(10.))
+                        .h(px(28.))
+                        .rounded(px(7.))
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(6.))
+                        .border_1()
+                        .border_color(if on {
+                            tokens::alpha(tokens::accent(), 0.72)
+                        } else {
+                            tokens::hairline()
+                        })
+                        .bg(if on {
+                            tokens::alpha(tokens::accent(), 0.14)
+                        } else {
+                            tokens::alpha(tokens::ink(), 0.03)
+                        })
+                        .text_size(px(12.))
+                        .font_weight(if on { FontWeight::MEDIUM } else { FontWeight::NORMAL })
+                        .text_color(if on { tokens::ink() } else { tokens::ink_dim() })
+                        .when(!busy, |d| {
+                            d.cursor_pointer()
+                                .when(!on, |d| d.hover(|st| st.bg(tokens::row_hover()).text_color(tokens::ink())))
+                                .on_click(cx.listener(move |w, _: &ClickEvent, _, cx| {
+                                    if let Some(s) = w.new_worktree.as_mut() {
+                                        s.agent = Some(id);
+                                        LAST_AGENT.with(|a| a.set(Some(id)));
+                                        cx.notify();
+                                    }
+                                }))
+                        })
+                        .child(
+                            div()
+                                .text_size(px(11.))
+                                .text_color(if on { tokens::accent() } else { tokens::ink_faint() })
+                                .child(info.glyph()),
+                        )
+                        .child(info.agent.display_name()),
+                );
+            }
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(6.))
+                .child(
+                    div()
+                        .text_size(px(10.5))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(tokens::ink_faint())
+                        .child("AGENT"),
+                )
+                .child(pills)
+                .into_any_element()
+        };
+
+        let paste_hint = if platform::MAC {
+            "⌘V image · ⇧↵ newline · ↵ create"
+        } else {
+            "Ctrl+V image · ⇧↵ newline · ↵ create"
+        };
+        let can_create = !s.busy && s.agent.is_some();
+
         let card = div()
-            .w(px(560.))
-            .p(px(18.))
+            .w(px(480.))
+            .p(px(16.))
             .rounded(px(12.))
             .bg(tokens::sidebar_tint())
             .border_1()
@@ -330,35 +660,45 @@ impl Workspace {
             .text_size(px(12.5))
             .key_context("NewWorktreeSheet")
             .on_action(cx.listener(|w, _: &CancelSheet, window, cx| w.close_sheet(window, cx)))
+            .on_drop::<ExternalPaths>(cx.listener(|w, paths: &ExternalPaths, window, cx| {
+                w.attach_dropped_paths(paths.paths(), window, cx);
+            }))
             // Clicks inside the card stay inside it.
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(div().text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).text_color(tokens::ink()).child(format!("New worktree in {}", s.project_name)))
-            .child(
-                div()
-                    .text_color(tokens::ink_dim())
-                    .child("A branch named after the task, off the project's trunk, with the agent started on it."),
-            )
-            .child(s.input.clone())
+            .child(header)
+            .child(composer)
+            .when_some(s.error.clone(), |d, e| {
+                d.child(
+                    div()
+                        .px(px(10.))
+                        .py(px(7.))
+                        .rounded(px(6.))
+                        .bg(tokens::alpha(tokens::danger(), 0.10))
+                        .border_1()
+                        .border_color(tokens::alpha(tokens::danger(), 0.30))
+                        .text_size(px(11.5))
+                        .text_color(tokens::danger())
+                        .child(e),
+                )
+            })
+            .child(agent_section)
+            .child(div().h(px(1.)).w_full().bg(tokens::hairline()))
             .child(
                 div()
                     .flex()
                     .flex_row()
-                    .items_start()
-                    .gap(px(10.))
-                    .child(div().pt(px(5.)).flex_none().text_color(tokens::ink_dim()).child("Agent"))
-                    .child(div().flex_1().child(agents)),
-            )
-            .when_some(s.error.clone(), |d, e| d.child(div().text_color(tokens::danger()).child(e)))
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .justify_end()
+                    .items_center()
                     .gap(px(8.))
-                    .child(sheet_button("sheet-cancel", "Cancel", false, s.busy).on_click(cx.listener(|w, _: &ClickEvent, window, cx| w.close_sheet(window, cx))))
+                    .child(div().flex_1().text_size(px(11.)).text_color(tokens::ink_faint()).child(paste_hint))
                     .child(
-                        sheet_button("sheet-create", if s.busy { "Creating…" } else { "Create" }, true, s.busy)
-                            .on_click(cx.listener(|w, _: &ClickEvent, _, cx| w.create_worktree(cx))),
+                        sheet_button("sheet-cancel", "Cancel", false, s.busy)
+                            .on_click(cx.listener(|w, _: &ClickEvent, window, cx| w.close_sheet(window, cx))),
+                    )
+                    .child(
+                        sheet_button("sheet-create", if s.busy { "Creating…" } else { "Create" }, true, !can_create)
+                            .when(can_create, |d| {
+                                d.on_click(cx.listener(|w, _: &ClickEvent, _, cx| w.create_worktree(cx)))
+                            }),
                     ),
             );
         deferred(
@@ -367,11 +707,11 @@ impl Workspace {
                 .occlude()
                 .absolute()
                 .inset_0()
-                .bg(tokens::alpha(gpui::rgb(0x000000), 0.35))
+                .bg(tokens::alpha(gpui::rgb(0x000000), 0.42))
                 .flex()
                 .items_start()
                 .justify_center()
-                .pt(px(90.))
+                .pt(px(84.))
                 .on_mouse_down(MouseButton::Left, cx.listener(|w, _, window, cx| w.close_sheet(window, cx)))
                 .child(card),
         )
@@ -438,6 +778,8 @@ impl Workspace {
                 menu = menu.child(menu_item("menu-delete", "Delete Worktree…", false).opacity(0.4).child(
                     div().ml(px(6.)).text_size(px(11.)).text_color(tokens::ink_faint()).child("main checkout"),
                 ));
+            } else if self.pending_worktrees.contains(&it.worktree_path) {
+                menu = menu.child(menu_item("menu-delete", "Deleting…", false).opacity(0.4));
             } else {
                 let id = it.id.clone();
                 menu = menu.child(menu_item("menu-delete", "Delete Worktree…", true).on_click(cx.listener(move |w, _: &ClickEvent, window, cx| {
@@ -616,10 +958,49 @@ pub(super) fn resolve_fleet_id(fleet: &fleet::Snapshot, path: &str) -> Option<St
         .map(|i| i.id.clone())
 }
 
+/// Pick the initial agent for a new-worktree sheet from only the installed
+/// agents: last picked in this session → configured `default_agent` → first
+/// available on PATH.
+fn pick_initial_agent(
+    available: &[&AgentInfo],
+    last_picked: Option<&'static str>,
+    config_default: Option<&str>,
+) -> Option<&'static str> {
+    if let Some(last) = last_picked {
+        if available.iter().any(|a| a.wire_id() == last) {
+            return Some(last);
+        }
+    }
+    if let Some(cfg) = config_default {
+        if let Some(found) = available.iter().find(|a| a.wire_id().eq_ignore_ascii_case(cfg)) {
+            return Some(found.wire_id());
+        }
+    }
+    available.first().map(|a| a.wire_id())
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{delete_detail, resolve_fleet_id};
+    use super::{delete_detail, pick_initial_agent, resolve_fleet_id};
+    use crate::agents::AgentInfo;
     use crate::fleet::{Group, Item, Snapshot};
+    use seahelm_core_types::AgentType;
+
+    #[test]
+    fn picks_only_installed_agents_with_sensible_fallback() {
+        let grok = AgentInfo { agent: AgentType::Grok, detected: true };
+        let agy = AgentInfo { agent: AgentType::Antigravity, detected: true };
+        let avail = [&grok, &agy];
+
+        // Prefers last picked when still available.
+        assert_eq!(pick_initial_agent(&avail, Some("antigravity"), Some("grok")), Some("antigravity"));
+        // Falls back to configured default when last picked is not installed.
+        assert_eq!(pick_initial_agent(&avail, Some("claudeCode"), Some("antigravity")), Some("antigravity"));
+        // Falls back to first available when neither last picked nor config is installed.
+        assert_eq!(pick_initial_agent(&avail, Some("claudeCode"), Some("codex")), Some("grok"));
+        // Empty when no agents are installed.
+        assert_eq!(pick_initial_agent(&[], Some("claudeCode"), Some("grok")), None);
+    }
 
     #[test]
     fn the_delete_prompt_says_what_goes_and_what_stays() {

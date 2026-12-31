@@ -114,34 +114,29 @@ pub fn drop_text(paths: &[std::path::PathBuf], windows: bool) -> String {
     out
 }
 
-/// The path-like word at column `col` of a row (one entry per column, a
-/// wide character's spacer empty): the run of non-blank characters around
-/// it, without the brackets and quotes prose puts round a path, and without
-/// a `:line` or `:line:col` suffix.
-pub fn token_at(cells: &[String], col: usize) -> Option<String> {
-    let text: Vec<char> = cells.iter().map(|c| c.chars().next().unwrap_or(' ')).collect();
-    let blank = |c: char| c.is_whitespace();
-    if col >= text.len() || blank(text[col]) {
-        return None;
-    }
-    let mut a = col;
-    while a > 0 && !blank(text[a - 1]) {
-        a -= 1;
-    }
-    let mut b = col + 1;
-    while b < text.len() && !blank(text[b]) {
-        b += 1;
-    }
-    let word: String = text[a..b].iter().collect();
-    let frame: &[char] = &['"', '\'', '`', '(', ')', '[', ']', '<', '>', '{', '}', ',', ';'];
-    // Brackets and quotes, and a sentence's full stop, in any order.
-    let mut word = word;
+/// Clean a raw path-like token: strip prose quotes/brackets/punctuation and
+/// any trailing `:line` or `:line:col` suffix.
+fn clean_token(raw: &str) -> Option<String> {
+    let frame: &[char] = &[
+        '"', '\'', '`', '(', ')', '[', ']', '<', '>', '{', '}', ',', ';',
+        '（', '）', '【', '】', '《', '》', '「', '」', '『', '』', '“', '”', '‘', '’',
+        '，', '。', '、', '；', '：', '！', '？',
+    ];
+    let mut word = raw.to_string();
     loop {
         let trimmed = word.trim_matches(frame).trim_end_matches(['.', ':']).to_string();
         if trimmed == word {
             break;
         }
         word = trimmed;
+    }
+    if let Some(rest) = word.strip_prefix("file://") {
+        let stripped = if cfg!(windows) {
+            rest.strip_prefix('/').unwrap_or(rest)
+        } else {
+            rest
+        };
+        word = stripped.to_string();
     }
     // file.rs:12 or file.rs:12:3
     for _ in 0..2 {
@@ -154,19 +149,198 @@ pub fn token_at(cells: &[String], col: usize) -> Option<String> {
     (!word.is_empty()).then_some(word)
 }
 
-/// An agent's `::seahelm-suggest:: a | b` line locator.
+fn is_token_break(c: char) -> bool {
+    c.is_whitespace()
+        || matches!(
+            c,
+            '：' | '，' | '。' | '、' | '；' | '！' | '？'
+                | '（' | '）' | '【' | '】' | '《' | '》' | '「' | '」' | '『' | '』'
+                | '“' | '”' | '‘' | '’'
+        )
+}
+
+/// Logical characters of a row (skipping wide-character tail spacer cells),
+/// along with each character's starting and exclusive ending terminal columns.
+struct LogicalRow {
+    chars: Vec<char>,
+    cols: Vec<usize>,
+    ends: Vec<usize>,
+}
+
+impl LogicalRow {
+    fn from_cells(cells: &[String]) -> Self {
+        let mut chars = Vec::new();
+        let mut cols = Vec::new();
+        let mut ends = Vec::new();
+        for (c, cell) in cells.iter().enumerate() {
+            if cell.is_empty() && c > 0 && cells[c - 1].chars().count() == 1 && is_wide(&cells[c - 1]) {
+                continue;
+            }
+            let wide = !cell.is_empty() && is_wide(cell);
+            let s = if cell.is_empty() { " " } else { cell.as_str() };
+            for ch in s.chars() {
+                chars.push(ch);
+                cols.push(c);
+                ends.push(c + if wide { 2 } else { 1 });
+            }
+        }
+        Self { chars, cols, ends }
+    }
+
+    fn char_at_col(&self, col: usize) -> Option<usize> {
+        self.cols
+            .iter()
+            .zip(self.ends.iter())
+            .position(|(&start, &end)| start <= col && col < end)
+    }
+
+    fn last_non_space_token(&self) -> Option<(usize, usize)> {
+        let end = self.chars.iter().rposition(|c| !c.is_whitespace())? + 1;
+        if is_token_break(self.chars[end - 1]) {
+            return None;
+        }
+        let mut start = end;
+        while start > 0 && !is_token_break(self.chars[start - 1]) {
+            start -= 1;
+        }
+        (start < end).then_some((start, end))
+    }
+
+    fn first_non_space_token(&self) -> Option<(usize, usize)> {
+        let start = self.chars.iter().position(|c| !c.is_whitespace())?;
+        if is_token_break(self.chars[start]) {
+            return None;
+        }
+        let mut end = start;
+        while end < self.chars.len() && !is_token_break(self.chars[end]) {
+            end += 1;
+        }
+        (start < end).then_some((start, end))
+    }
+}
+
+/// The path-like word at column `col` of a row (one entry per column, a
+/// wide character's spacer empty): the run of non-blank characters around
+/// it, without the brackets and quotes prose puts round a path, and without
+/// a `:line` or `:line:col` suffix.
 #[cfg_attr(not(test), allow(dead_code))]
+pub fn token_at(cells: &[String], col: usize) -> Option<String> {
+    let row = LogicalRow::from_cells(cells);
+    let at = row.char_at_col(col)?;
+    if is_token_break(row.chars[at]) {
+        return None;
+    }
+    let mut a = at;
+    while a > 0 && !is_token_break(row.chars[a - 1]) {
+        a -= 1;
+    }
+    let mut b = at + 1;
+    while b < row.chars.len() && !is_token_break(row.chars[b]) {
+        b += 1;
+    }
+    let word: String = row.chars[a..b].iter().collect();
+    clean_token(&word)
+}
+
+/// Path-like candidates at `(row, col)` across soft-wrapped or TUI-indented
+/// continuation rows (e.g. a long path split over 2–4 rows with optional
+/// hanging indent and/or right-side padding). Returns candidates ordered from
+/// longest wrapped span down to the single-row token so the caller can match
+/// the first one that exists on disk.
+pub fn path_candidates_at(rows: &[Vec<String>], row_idx: usize, col: usize) -> Vec<String> {
+    const MAX_WRAP_ROWS: usize = 4;
+    let Some(clicked_cells) = rows.get(row_idx) else {
+        return Vec::new();
+    };
+    let clicked = LogicalRow::from_cells(clicked_cells);
+    let Some(at) = clicked.char_at_col(col) else {
+        return Vec::new();
+    };
+    if is_token_break(clicked.chars[at]) {
+        return Vec::new();
+    }
+    let mut a = at;
+    while a > 0 && !is_token_break(clicked.chars[a - 1]) {
+        a -= 1;
+    }
+    let mut b = at + 1;
+    while b < clicked.chars.len() && !is_token_break(clicked.chars[b]) {
+        b += 1;
+    }
+    let center: String = clicked.chars[a..b].iter().collect();
+
+    // Collect up to MAX_WRAP_ROWS backward segments when the current segment
+    // begins at the first non-whitespace character of its row (soft wrap at
+    // col 0 or TUI hanging-indent wrap).
+    let mut prefixes: Vec<String> = Vec::new();
+    let mut can_back = clicked.chars[..a].iter().all(|c| c.is_whitespace());
+    let mut r = row_idx;
+    while can_back && r > 0 && prefixes.len() < MAX_WRAP_ROWS {
+        r -= 1;
+        let prev = LogicalRow::from_cells(&rows[r]);
+        let Some((ps, pe)) = prev.last_non_space_token() else {
+            break;
+        };
+        let seg: String = prev.chars[ps..pe].iter().collect();
+        prefixes.push(seg);
+        can_back = prev.chars[..ps].iter().all(|c| c.is_whitespace());
+    }
+
+    // Collect up to MAX_WRAP_ROWS forward segments when the current segment
+    // runs to the end of non-whitespace content on its row.
+    let mut suffixes: Vec<String> = Vec::new();
+    let mut can_fwd = clicked.chars[b..].iter().all(|c| c.is_whitespace());
+    let mut r = row_idx;
+    while can_fwd && r + 1 < rows.len() && suffixes.len() < MAX_WRAP_ROWS {
+        r += 1;
+        let next = LogicalRow::from_cells(&rows[r]);
+        let Some((ns, ne)) = next.first_non_space_token() else {
+            break;
+        };
+        let seg: String = next.chars[ns..ne].iter().collect();
+        suffixes.push(seg);
+        can_fwd = next.chars[ne..].iter().all(|c| c.is_whitespace());
+    }
+
+    // Emit every contiguous (back, fwd) span containing the clicked row,
+    // preferring longer wrapped paths first and falling back to the single row.
+    let mut spans: Vec<(usize, usize)> = Vec::new();
+    for back in 0..=prefixes.len() {
+        for fwd in 0..=suffixes.len() {
+            spans.push((back, fwd));
+        }
+    }
+    spans.sort_by(|&(b1, f1), &(b2, f2)| (b2 + f2).cmp(&(b1 + f1)).then_with(|| b2.cmp(&b1)));
+
+    let mut out = Vec::new();
+    for (back, fwd) in spans {
+        let mut combined = String::new();
+        for p in prefixes[..back].iter().rev() {
+            combined.push_str(p);
+        }
+        combined.push_str(&center);
+        for s in &suffixes[..fwd] {
+            combined.push_str(s);
+        }
+        if let Some(clean) = clean_token(&combined) {
+            if !out.contains(&clean) {
+                out.push(clean);
+            }
+        }
+    }
+    out
+}
+
+/// An agent's `::seahelm-suggest:: a | b` line locator.
 pub const SUGGEST_MARKER: &str = "::seahelm-suggest::";
 
 /// A row as text, and for each char the columns it covers.
-#[cfg_attr(not(test), allow(dead_code))]
 pub struct RowText {
     chars: Vec<char>,
     cols: Vec<usize>,
     ends: Vec<usize>,
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
 impl RowText {
     /// From a row's cells: (text, wide) per column; a wide character's
     /// tail is `None`, a blank cell empty text.
@@ -192,7 +366,6 @@ impl RowText {
 }
 
 /// Columns on screen: `row`, from `col`, `width` columns wide.
-#[cfg_attr(not(test), allow(dead_code))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Span {
     pub row: usize,
@@ -222,9 +395,112 @@ pub fn locate_suggestion(options: &[String], rows: &[RowText]) -> Option<(Span, 
     None
 }
 
+/// Like [`locate_suggestion`], but also follows options that soft-wrap or
+/// word-wrap across continuation rows (including TUI hanging indentation),
+/// returning one or more [`Span`] segments per option so every wrapped piece
+/// underlines, highlights, and clicks as a single option.
+pub fn locate_suggestion_wrapped(options: &[String], rows: &[RowText]) -> Option<(Span, Vec<Vec<Span>>)> {
+    if options.is_empty() || options.iter().any(|o| o.is_empty()) {
+        return None;
+    }
+    let marker: Vec<char> = SUGGEST_MARKER.chars().collect();
+    for r in (0..rows.len()).rev() {
+        if let Some(at) = find(&rows[r].chars, &marker, 0) {
+            let end = past_waiting_tag(&rows[r].chars, at + marker.len());
+            if let Some(spans) = place_wrapped(options, rows, r, end) {
+                return Some((span(&rows[r], r, at, end), spans));
+            }
+        }
+    }
+    None
+}
+
+fn place_wrapped(options: &[String], rows: &[RowText], marker_row: usize, after: usize) -> Option<Vec<Vec<Span>>> {
+    let last = (marker_row + 6).min(rows.len() - 1);
+    let (mut row, mut cursor) = (marker_row, after);
+    let mut all_spans = Vec::with_capacity(options.len());
+
+    for (i, option) in options.iter().enumerate() {
+        let want_bars = usize::from(i > 0);
+        let mut seen_bars = 0usize;
+
+        // Skip whitespace and `|` separators, stepping across line breaks.
+        loop {
+            let line = &rows[row].chars;
+            while cursor < line.len() {
+                let ch = line[cursor];
+                if ch.is_whitespace() {
+                    cursor += 1;
+                } else if ch == '|' {
+                    seen_bars += 1;
+                    cursor += 1;
+                } else {
+                    break;
+                }
+            }
+            if cursor < line.len() {
+                break;
+            }
+            if seen_bars > want_bars || row >= last {
+                return None;
+            }
+            row += 1;
+            cursor = 0;
+        }
+        if seen_bars != want_bars {
+            return None;
+        }
+
+        // Match the option characters across one or more wrapped rows.
+        let opt: Vec<char> = option.chars().collect();
+        let mut matched = 0usize;
+        let mut segs = Vec::new();
+        while matched < opt.len() {
+            let line = &rows[row].chars;
+            if matched > 0 {
+                // Skip leading TUI indentation on continuation rows.
+                while cursor < line.len() && line[cursor].is_whitespace() {
+                    cursor += 1;
+                }
+                // A space in the option may have become the line break.
+                if cursor < line.len() && opt[matched] == ' ' && line[cursor] != ' ' {
+                    matched += 1;
+                    if matched == opt.len() {
+                        break;
+                    }
+                }
+            }
+            let row_end = line.iter().rposition(|c| !c.is_whitespace()).map_or(0, |p| p + 1);
+            if cursor >= row_end {
+                return None;
+            }
+            let seg_start = cursor;
+            while cursor < row_end && matched < opt.len() && line[cursor] == opt[matched] {
+                cursor += 1;
+                matched += 1;
+            }
+            if cursor == seg_start {
+                return None;
+            }
+            segs.push(span(&rows[row], row, seg_start, cursor));
+            if matched == opt.len() {
+                break;
+            }
+            // Must have reached the end of visible text on this row to continue wrapping.
+            if cursor < row_end || row >= last {
+                return None;
+            }
+            row += 1;
+            cursor = 0;
+        }
+        all_spans.push(segs);
+    }
+
+    rows[row].chars[cursor..].iter().all(|c| c.is_whitespace()).then_some(all_spans)
+}
+
 /// Where the marker ends, past a `[waiting]` tag right after it (a turn
 /// that waits on the user; dimmed with the marker).
-#[cfg_attr(not(test), allow(dead_code))]
 fn past_waiting_tag(line: &[char], after: usize) -> usize {
     let start = (after..line.len()).find(|&i| !line[i].is_whitespace()).unwrap_or(line.len());
     let tag: Vec<char> = "[waiting]".chars().collect();
@@ -262,7 +538,6 @@ fn place(options: &[String], rows: &[RowText], marker_row: usize, after: usize) 
     rows[row].chars[cursor..].iter().all(|c| c.is_whitespace()).then_some(spans)
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
 fn span(row: &RowText, r: usize, from: usize, to: usize) -> Span {
     Span { row: r, col: row.cols[from], width: row.ends[to - 1] - row.cols[from] }
 }
@@ -273,7 +548,6 @@ fn bars(s: &[char]) -> Option<usize> {
     s.iter().all(|c| c.is_whitespace() || *c == '|').then(|| s.iter().filter(|c| **c == '|').count())
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
 fn find(hay: &[char], needle: &[char], from: usize) -> Option<usize> {
     if needle.is_empty() || hay.len() < needle.len() {
         return None;
@@ -356,6 +630,52 @@ mod tests {
     }
 
     #[test]
+    fn wrapped_suggestions_match_mid_option_and_indented_lines() {
+        // agy cli 2-line indented output (no mid-option break).
+        let indented = rows(&[
+            "  ::seahelm-suggest:: 重启本地 Windows GPUI 让最新改动生效 | 把本轮所有未提交改动建分支提 PR 跑全平台 CI |",
+            "  查看当前 git status 汇总全部改动文件",
+        ]);
+        let (marker, segs) = locate_suggestion_wrapped(
+            &opts(&[
+                "重启本地 Windows GPUI 让最新改动生效",
+                "把本轮所有未提交改动建分支提 PR 跑全平台 CI",
+                "查看当前 git status 汇总全部改动文件",
+            ]),
+            &indented,
+        )
+        .unwrap();
+        assert_eq!(marker, Span { row: 0, col: 2, width: 19 });
+        assert_eq!(segs.len(), 3);
+        assert_eq!(segs[0].len(), 1);
+        assert_eq!(segs[1].len(), 1);
+        assert_eq!(segs[2].len(), 1);
+        assert_eq!(segs[2][0].row, 1);
+
+        // agy cli 3-line output where options 2 and 3 wrap mid-option across rows.
+        let mid_wrap = rows(&[
+            "::seahelm-suggest:: 把 #2810 指派给 james | 把 #2810",
+            "指派给海港 | 回到刚才的侧边栏两处改动，建 Issue 并提",
+            "PR 合并到 dev",
+        ]);
+        let (_, segs2) = locate_suggestion_wrapped(
+            &opts(&[
+                "把 #2810 指派给 james",
+                "把 #2810 指派给海港",
+                "回到刚才的侧边栏两处改动，建 Issue 并提 PR 合并到 dev",
+            ]),
+            &mid_wrap,
+        )
+        .unwrap();
+        assert_eq!(segs2.len(), 3);
+        assert_eq!(segs2[0].len(), 1);
+        assert_eq!(segs2[1].len(), 2);
+        assert_eq!((segs2[1][0].row, segs2[1][1].row), (0, 1));
+        assert_eq!(segs2[2].len(), 2);
+        assert_eq!((segs2[2][0].row, segs2[2][1].row), (1, 2));
+    }
+
+    #[test]
     fn a_line_that_differs_from_the_card_gets_nothing() {
         for line in ["::seahelm-suggest:: a | b | c", "::seahelm-suggest:: b | a", "::seahelm-suggest:: a b", "::seahelm-suggest:: x a | b", "::seahelm-suggest:: a || b", "a | b"] {
             assert!(locate_suggestion(&opts(&["a", "b"]), &rows(&[line])).is_none(), "{line}");
@@ -395,6 +715,51 @@ mod tests {
         let mut row: Vec<String> = vec!["链".into(), String::new(), "接".into(), String::new(), String::new()];
         row.extend(cells("http://a.b/c"));
         assert_eq!(url_at(&row, 6, None).as_deref(), Some("http://a.b/c"));
+    }
+
+    fn wide_cells(s: &str) -> Vec<String> {
+        let mut out = Vec::new();
+        for ch in s.chars() {
+            if ch == ' ' {
+                out.push(String::new());
+            } else {
+                let s = ch.to_string();
+                let wide = is_wide(&s);
+                out.push(s);
+                if wide {
+                    out.push(String::new());
+                }
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn wrapped_paths_join_across_indented_rows_and_cjk() {
+        let grid = vec![
+            wide_cells("推荐直接切片（一盘打完）：ProArt_GR1X_SKADIS_Mount   "),
+            wide_cells("/00_Bambu_A1_Full_Plate_All_Parts.stl (180.2 mm)      "),
+            wide_cells("  顶部防脱快拆卡扣（可选）：ProArt_GR1X_SKADIS_M      "),
+            wide_cells("  ount/03_ProArt_GR1X_Top_Safety_Clip_Optional.s      "),
+            wide_cells("  tl (77.2 mm)                                        "),
+            wide_cells("  完整打印参数与安装文档：ProArt_GR1X_SKADIS_Mou      "),
+            wide_cells("  nt/README_打印与安装指南.md                         "),
+        ];
+
+        // 2-row col-0 wrap, clicked on row 0 or row 1.
+        assert!(path_candidates_at(&grid, 0, 30).contains(&"ProArt_GR1X_SKADIS_Mount/00_Bambu_A1_Full_Plate_All_Parts.stl".to_string()));
+        assert!(path_candidates_at(&grid, 1, 5).contains(&"ProArt_GR1X_SKADIS_Mount/00_Bambu_A1_Full_Plate_All_Parts.stl".to_string()));
+
+        // 3-row TUI hanging-indent wrap, clicked on row 2, 3, or 4.
+        let want3 = "ProArt_GR1X_SKADIS_Mount/03_ProArt_GR1X_Top_Safety_Clip_Optional.stl".to_string();
+        assert!(path_candidates_at(&grid, 2, 32).contains(&want3));
+        assert!(path_candidates_at(&grid, 3, 10).contains(&want3));
+        assert!(path_candidates_at(&grid, 4, 2).contains(&want3));
+
+        // 2-row wrap with CJK filename + full-width colon delimiter, clicked on CJK char.
+        let want_cjk = "ProArt_GR1X_SKADIS_Mount/README_打印与安装指南.md".to_string();
+        assert!(path_candidates_at(&grid, 5, 30).contains(&want_cjk));
+        assert!(path_candidates_at(&grid, 6, 15).contains(&want_cjk));
     }
 
     #[test]

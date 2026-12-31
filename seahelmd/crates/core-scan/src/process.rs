@@ -66,7 +66,9 @@ pub struct ProcessTable {
 impl ProcessTable {
     /// Walk the system's process table.
     pub fn capture() -> Self {
-        let mut sys = System::new();
+        let Ok(mut sys) = System::new() else {
+            return ProcessTable { procs: Vec::new(), live: true };
+        };
         sys.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing().with_memory());
         let mut procs: Vec<Proc> = sys
             .processes()
@@ -117,7 +119,9 @@ impl ProcessTable {
 /// argv for a few pids, read fresh.
 pub fn read_argv(pids: &[u32]) -> HashMap<u32, Vec<String>> {
     let pids: Vec<Pid> = pids.iter().map(|&p| Pid::from_u32(p)).collect();
-    let mut sys = System::new();
+    let Ok(mut sys) = System::new() else {
+        return HashMap::new();
+    };
     sys.refresh_processes_specifics(ProcessesToUpdate::Some(&pids), false, ProcessRefreshKind::nothing().with_cmd(UpdateKind::Always));
     sys.processes()
         .values()

@@ -294,7 +294,7 @@ impl SidePanel {
             t
         });
         let submit = cx.subscribe(&input, |p, _, _: &Submitted, cx| p.submit_prompt(cx));
-        window.focus(&input.focus_handle(cx));
+        window.focus(&input.focus_handle(cx), cx);
         self.prompt = Some(FilePrompt { kind, input, busy: false, error: None, _submit: submit });
         cx.notify();
     }

@@ -49,11 +49,15 @@ pub struct State {
     pub active: Option<usize>,
     #[serde(default)]
     pub recent: Vec<Record>,
+    /// Whether this worktree's Browser column is shown (matches macOS
+    /// `BrowserTabsState.visible`).
+    #[serde(default, alias = "open", skip_serializing_if = "std::ops::Not::not")]
+    pub visible: bool,
 }
 
 impl State {
     pub fn is_empty(&self) -> bool {
-        self.tabs.is_empty() && self.recent.is_empty()
+        self.tabs.is_empty() && self.recent.is_empty() && !self.visible
     }
 
     /// Without the records this client cannot open, `active` kept on the
@@ -137,6 +141,7 @@ mod tests {
             ],
             active: Some(2),
             recent: vec![Record::file("/w", "a.rs")],
+            visible: true,
         };
         let text = serde_json::to_string(&HashMap::from([("/w".to_string(), state)])).unwrap();
         let back = parse(&text, &|_| true);
@@ -144,6 +149,7 @@ mod tests {
         assert_eq!(s.tabs, vec![Record::file("/w", "a.rs"), Record::file("/w", "b.rs")]);
         assert_eq!(s.active, Some(1), "still on the same tab");
         assert_eq!(s.recent.len(), 1);
+        assert!(s.visible, "per-worktree visible state persists");
     }
 
     #[test]
@@ -156,7 +162,7 @@ mod tests {
 
     #[test]
     fn forgets_gone_worktrees_and_empty_ones() {
-        let one = State { tabs: vec![Record::file("/repos/gone", "a")], active: Some(0), recent: vec![] };
+        let one = State { tabs: vec![Record::file("/repos/gone", "a")], active: Some(0), recent: vec![], visible: false };
         let text = serde_json::to_string(&HashMap::from([
             ("/repos/gone".to_string(), one.clone()),
             ("/repos/here".to_string(), State { tabs: vec![Record::file("/repos/here", "a")], ..one }),
