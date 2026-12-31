@@ -235,7 +235,7 @@ impl FirstMatePanel {
     }
 
     pub fn is_near_bottom(&self) -> bool {
-        let max_h = f32::from(self.scroll.max_offset().height);
+        let max_h = f32::from(self.scroll.max_offset().y);
         if max_h <= 1.0 {
             return true;
         }
@@ -929,7 +929,7 @@ impl Workspace {
             self.first_mate_panel.composer.update(cx, |input, cx| input.set_text(text, cx));
         }
         let focus = self.first_mate_panel.composer.read(cx).focus_handle(cx);
-        window.focus(&focus);
+        window.focus(&focus, cx);
         if !was_open {
             notify::log("first_mate.open", serde_json::json!({}));
         }
@@ -2833,7 +2833,7 @@ impl Workspace {
                             w.first_mate_panel.menu_sel = idx;
                             w.accept_first_mate_menu_selection(cx);
                             let focus = w.first_mate_panel.composer.read(cx).focus_handle(cx);
-                            window.focus(&focus);
+                            window.focus(&focus, cx);
                         }))
                         .child(
                             div()
@@ -2997,7 +2997,7 @@ impl Workspace {
                 .gap(px(7.))
                 .on_click(cx.listener(|w, _: &ClickEvent, window, cx| {
                     let focus = w.first_mate_panel.composer.read(cx).focus_handle(cx);
-                    window.focus(&focus);
+                    window.focus(&focus, cx);
                 }))
                 .child(glyph("chevron-right", 10., tokens::ink_faint()))
                 .child(div().flex_1().min_w_0().child(self.first_mate_panel.composer.clone()))

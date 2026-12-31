@@ -2280,7 +2280,12 @@ mod tests {
 /// Stable identity independent of the core's current working directory.
 pub fn route_id(words: &str) -> String {
     use sha2::{Digest, Sha256};
-    format!("route-{:x}", Sha256::digest(words.as_bytes()))[..38].into()
+    let mut out = String::from("route-");
+    for b in Sha256::digest(words.as_bytes()).iter().take(16) {
+        use std::fmt::Write;
+        let _ = write!(out, "{b:02x}");
+    }
+    out
 }
 #[cfg(test)]
 mod routing_tests {

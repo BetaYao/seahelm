@@ -290,11 +290,17 @@ impl Workspace {
             let shell = std::env::var("SHELL").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "/bin/sh".into());
             vec![shell.clone(), "-lic".into(), format!("{line}; exec {shell} -l")]
         };
-        if let Err(e) = session::ensure_in(&name, &cmd, Some(&dest_item.worktree_path)) {
-            eprintln!("seahelm-gpui: fork: {e:#}");
-            return;
-        }
-        crate::notify::log("pane.fork", serde_json::json!({"from": pane_session(id, leaf), "to": name, "auto": carry_on}));
+        let dest_path = dest_item.worktree_path.clone();
+        let from_pane = pane_session(id, leaf);
+        let name_bg = name.clone();
+        cx.background_executor()
+            .spawn(async move {
+                if let Err(e) = session::ensure_in(&name_bg, &cmd, Some(&dest_path)) {
+                    eprintln!("seahelm-gpui: fork: {e:#}");
+                }
+            })
+            .detach();
+        crate::notify::log("pane.fork", serde_json::json!({"from": from_pane, "to": name, "auto": carry_on}));
         self.save_layouts();
         if !carry_on {
             self.selected = Some(dest.to_string());
@@ -339,7 +345,7 @@ impl Workspace {
             t
         });
         let submit = cx.subscribe(&input, |w, _, _: &Submitted, cx| w.submit_rename(cx));
-        window.focus(&input.focus_handle(cx));
+        window.focus(&input.focus_handle(cx), cx);
         self.rename_pane = Some(RenamePane { key, input, busy: false, error: None, _submit: submit });
         cx.notify();
     }

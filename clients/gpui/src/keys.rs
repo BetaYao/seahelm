@@ -97,7 +97,7 @@ pub fn is_text(key: &Keystroke) -> bool {
 mod tests {
     use super::*;
 
-    fn t(s: &str) -> Option<Translated> {
+    fn t(s: &'static str) -> Option<Translated> {
         translate(&Keystroke::parse(s).unwrap())
     }
 
@@ -125,7 +125,7 @@ mod tests {
 
     #[test]
     fn printable_keys_go_to_the_input_method() {
-        let t = |s: &str| is_text(&Keystroke::parse(s).unwrap());
+        let t = |s: &'static str| is_text(&Keystroke::parse(s).unwrap());
         assert!(t("a->a"));
         assert!(t("shift-a->A"));
         assert!(t("space-> "));

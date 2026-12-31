@@ -17,17 +17,17 @@ serde_json = { version = "1", features = ["preserve_order"] }
 seahelmd = { path = "../seahelmd" }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync", "time", "fs", "io-util"] }
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "ws", "query"] }
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "multipart", "stream"] }
-sha2 = "0.10"
-hmac = "0.12"
-hkdf = "0.12"
-rand = "0.8"
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "json", "multipart", "stream"] }
+sha2 = "0.11"
+hmac = "0.13"
+hkdf = "0.13"
+rand = "0.10"
 hex = "0.4"
-base64 = "0.22"
+base64 = "0.23"
 flate2 = "1"
 percent-encoding = "2"
 regex = "1"
-fancy-regex = "0.14"
+fancy-regex = "0.22"
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
 # Voice input (`voice` feature): whisper.cpp for speech to text, libopus and
 # an Ogg reader for Telegram's voice notes. Off by default: whisper.cpp and

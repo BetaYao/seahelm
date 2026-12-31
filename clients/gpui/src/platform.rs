@@ -374,7 +374,7 @@ mod tests {
         }
     }
 
-    fn ks(s: &str) -> gpui::Keystroke {
+    fn ks(s: &'static str) -> gpui::Keystroke {
         gpui::Keystroke::parse(s).unwrap()
     }
 

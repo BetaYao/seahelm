@@ -51,7 +51,7 @@ pub struct GitStats {
 
 /// One reading of the fleet: projects and their worktrees, as git has
 /// them.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Snapshot {
     pub groups: Vec<Group>,
     /// Why there is no fleet, when there is none.

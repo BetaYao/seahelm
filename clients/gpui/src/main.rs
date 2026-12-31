@@ -18,6 +18,7 @@ mod browser_store;
 mod code_editor;
 mod compact;
 mod core_client;
+mod file_preview;
 mod fleet;
 mod fonts;
 mod gateway_client;
@@ -46,7 +47,7 @@ mod worktree_git;
 use std::borrow::Cow;
 
 use gpui::{
-    point, prelude::*, px, size, App, Application, Bounds, Focusable, TitlebarOptions, WindowBounds, WindowDecorations, WindowOptions,
+    point, prelude::*, px, size, App, Bounds, Focusable, TitlebarOptions, WindowBounds, WindowDecorations, WindowOptions,
 };
 
 use terminal_view::TerminalView;
@@ -89,7 +90,7 @@ fn main() {
         }
     }
 
-    Application::new().with_assets(assets::Assets).run(move |cx: &mut App| {
+    gpui_platform::application().with_assets(assets::Assets).run(move |cx: &mut App| {
         load_fonts(cx);
         fonts::init(cx);
         // Apply saved `theme_mode` (`system` / `light` / `dark`), defaulting to
@@ -117,28 +118,34 @@ fn main() {
         };
         match name.clone() {
             Some(name) => {
-                let window = cx
-                    .open_window(options, |_, cx| {
-                        cx.new(|cx| {
-                            let mut v = TerminalView::new(name, cx);
-                            v.font_size = px(fonts::terminal_size());
-                            v
-                        })
+                let open = cx.open_window(options, |_, cx| {
+                    cx.new(|cx| {
+                        let mut v = TerminalView::new(name, cx);
+                        v.font_size = px(fonts::terminal_size());
+                        v
                     })
-                    .expect("open window");
-                window.update(cx, |v, window, cx| window.focus(&v.focus_handle(cx))).ok();
+                });
+                cx.spawn(async move |cx| {
+                    let window = open.await.expect("open window");
+                    window.update(cx, |v, window, cx| window.focus(&v.focus_handle(cx), cx)).ok();
+                })
+                .detach();
             }
             None => {
                 notify::register_protocol();
                 let initial_focus = initial_focus.clone();
-                cx.open_window(options, move |window, cx| cx.new(|cx| Workspace::new(window, initial_focus, cx))).expect("open window");
+                let open = cx.open_window(options, move |window, cx| cx.new(|cx| Workspace::new(window, initial_focus, cx)));
+                cx.spawn(async move |_cx| {
+                    open.await.expect("open window");
+                })
+                .detach();
                 updater::start();
             }
         }
         // The last window closed is the client done: with no Dock icon to
         // bring a window back, staying up would only leave an invisible
         // process. Sessions live on in seahelmd.
-        cx.on_window_closed(|cx| {
+        cx.on_window_closed(|cx, _window_id| {
             if cx.windows().is_empty() {
                 cx.quit();
             }

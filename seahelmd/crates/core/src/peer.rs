@@ -191,7 +191,9 @@ fn is_app_executable(exe: &str) -> bool {
 /// environment. Same uid only — the socket admits no one else.
 pub fn gather(pid: u32) -> Facts {
     use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
-    let mut sys = System::new();
+    let Ok(mut sys) = System::new() else {
+        return Facts::default();
+    };
     // Parents for everyone (cheap), then argv/exe along the chain only.
     sys.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing());
     let mut pids = Vec::new();
@@ -291,7 +293,9 @@ pub fn hook_params(mut params: serde_json::Value, pid: Option<u32>) -> serde_jso
 /// read for each, one process at a time.
 fn ancestry(pid: u32, depth: usize) -> Vec<Proc> {
     use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
-    let mut sys = System::new();
+    let Ok(mut sys) = System::new() else {
+        return Vec::new();
+    };
     let kind = ProcessRefreshKind::nothing().with_cmd(UpdateKind::Always).with_exe(UpdateKind::Always);
     let mut chain = Vec::new();
     let mut at = Some(Pid::from_u32(pid));

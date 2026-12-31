@@ -32,7 +32,9 @@ impl Workspace {
         }
         self.row_menu = None;
         let root = self.fleet.find(&worktree).map(|i| i.worktree_path.clone());
-        let preview = root.as_deref().zip(e.word.as_deref()).and_then(|(root, word)| file_in(root, word));
+        let preview = root
+            .as_deref()
+            .and_then(|root| e.words.iter().find_map(|word| file_in(root, word)));
         self.pane_menu = Some(PaneMenu { worktree, leaf, at: e.at, link: e.link.clone(), preview, has_selection: e.has_selection });
         cx.notify();
     }
@@ -107,7 +109,7 @@ impl Workspace {
                 d.on_click(cx.listener(move |w, _: &ClickEvent, window, cx| {
                     w.close_pane_menu(cx);
                     if let Some(v) = &paste_view {
-                        window.focus(&v.focus_handle(cx));
+                        window.focus(&v.focus_handle(cx), cx);
                         v.update(cx, |v, cx| v.paste_clipboard(cx));
                     }
                 }))
@@ -151,12 +153,23 @@ impl Workspace {
 /// relative path is taken from the worktree, an absolute one must lie in it.
 fn file_in(root: &str, word: &str) -> Option<String> {
     let root = std::path::Path::new(root);
-    let path = std::path::Path::new(word.strip_prefix("./").unwrap_or(word));
+    let cleaned = word.strip_prefix("./").or_else(|| word.strip_prefix(".\\")).unwrap_or(word);
+    let path = std::path::Path::new(cleaned);
     let full = if path.is_absolute() { path.to_path_buf() } else { root.join(path) };
     if !full.is_file() {
         return None;
     }
-    full.strip_prefix(root).ok().map(|r| r.to_string_lossy().replace('\\', "/"))
+    if let Ok(rel) = full.strip_prefix(root) {
+        return Some(rel.to_string_lossy().replace('\\', "/"));
+    }
+    // Windows drive-letter casing or `/` vs `\` differences between `root` and
+    // an absolute path from terminal output.
+    let canon_root = std::fs::canonicalize(root).ok()?;
+    let canon_full = std::fs::canonicalize(&full).ok()?;
+    canon_full
+        .strip_prefix(&canon_root)
+        .ok()
+        .map(|r| r.to_string_lossy().replace('\\', "/"))
 }
 
 fn item(id: &'static str, label: &str, enabled: bool, shortcut: Option<Shortcut>) -> gpui::Stateful<gpui::Div> {

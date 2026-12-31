@@ -1,14 +1,16 @@
 //! The Browser column, right of the terminal, as the macOS app's: Fleet |
-//! Terminal | Browser, shown or hidden window-wide by the toggle at the
+//! Terminal | Browser, shown or hidden per worktree by the toggle at the
 //! window's top-right corner or ⇧⌘B (alt+shift+b elsewhere: ctrl+shift+b is
 //! the sidebar's there). Files opened from the left column, or from a pane's
 //! Preview, open in the worktree's Browser as editable tabs, drawn in the
 //! column's header: a new tab right of the one on screen, an open item reused
 //! (preserving unsaved edits while checking disk changes). Opening shows the
-//! Browser and hands it the keyboard; closing the last open tab automatically
-//! hides the Browser and hands keyboard focus back to the terminal pane (as
-//! macOS `BrowserPaneView.onLastTabClosed`). Opening the Browser manually via
-//! the header toggle when empty shows the recently opened items page.
+//! Browser for that worktree and hands it the keyboard; closing the last open
+//! tab automatically hides that worktree's Browser and hands keyboard focus
+//! back to the terminal pane (as macOS `BrowserPaneView.onLastTabClosed`).
+//! Switching to another worktree shows that worktree's own Browser state (open
+//! or closed). Opening the Browser manually via the header toggle when empty
+//! shows the recently opened items page.
 //!
 //! Room comes as on macOS (`BrowserFit`): Terminal gives way down to
 //! `MIN_TERMINAL`, then Browser down to `MIN_BROWSER`; Fleet never does.
@@ -22,8 +24,8 @@
 //! its sessions run on — and the fleet keeps its own toggle. Hiding the
 //! Browser or going compact ends it, and it is not kept across launches.
 //!
-//! `browser_visible` / `browser_width` are the macOS app's keys in
-//! config.json; each worktree's tabs are kept in `browser_store`.
+//! `browser_width` is kept in config.json; each worktree's tabs and
+//! `visible` state are kept in `browser_store`.
 
 use gpui::{
     div, prelude::*, px, svg, App, ClickEvent, Context, Entity, FocusHandle, Focusable, FontWeight,
@@ -34,6 +36,7 @@ use super::{caption_buttons, chrome_icon, drag_area, glyph, Workspace, HEADER_H}
 use crate::assets::icon;
 use crate::browser_store::{self, Record, State};
 use crate::code_editor::CodeEditor;
+use crate::file_preview::{self, FilePreview, LoadedPreview};
 use crate::side_panel::OpenItem;
 use crate::theme;
 use crate::tokens::{self, SYSTEM};
@@ -73,6 +76,7 @@ enum TabContent {
     Loading,
     Note(String),
     Editor(Entity<CodeEditor>),
+    Preview(Entity<FilePreview>),
 }
 
 impl TabContent {
@@ -144,6 +148,8 @@ pub struct Tabs {
     /// The tab on screen.
     active: usize,
     recent: Vec<Record>,
+    /// Whether this worktree's Browser column is currently shown.
+    visible: bool,
 }
 
 impl Tabs {
@@ -155,6 +161,7 @@ impl Tabs {
             tabs,
             active,
             recent: state.recent,
+            visible: state.visible,
         }
     }
 
@@ -163,6 +170,7 @@ impl Tabs {
             tabs: self.tabs.iter().map(|t| t.record.clone()).collect(),
             active: (!self.tabs.is_empty()).then_some(self.active),
             recent: self.recent.clone(),
+            visible: self.visible,
         }
     }
 
@@ -190,9 +198,26 @@ impl Tabs {
 }
 
 impl Workspace {
-    /// The Browser as a column beside the terminal (wide windows).
+    /// Whether `worktree`'s Browser column is open (either already loaded in
+    /// memory or persisted on disk).
+    fn browser_visible_for(&self, worktree: &str) -> bool {
+        if let Some(pane) = self.browsers.get(worktree) {
+            pane.visible
+        } else {
+            self.browser_saved.get(worktree).is_some_and(|s| s.visible)
+        }
+    }
+
+    fn current_browser_visible(&self) -> bool {
+        self.browser_worktree()
+            .as_deref()
+            .is_some_and(|wt| self.browser_visible_for(wt))
+    }
+
+    /// The Browser as a column beside the terminal (wide windows), scoped to
+    /// the currently selected worktree.
     pub(super) fn browser_docked(&self) -> bool {
-        self.browser_visible && !self.compact_active
+        !self.compact_active && self.current_browser_visible()
     }
 
     /// The compact drawer over the terminal.
@@ -311,7 +336,7 @@ impl Workspace {
         }
         crate::notify::log("browser.open", serde_json::json!({"tab": key}));
         self.load_browser_tab(&worktree, cx);
-        self.show_browser(cx);
+        self.show_browser_for(&worktree, cx);
         self.browser_wants_focus = true;
         self.save_browsers();
         cx.notify();
@@ -337,18 +362,41 @@ impl Workspace {
         cx.spawn(async move |this, cx| {
             let load_wt = record.worktree;
             let load_rel = record.path;
+            enum LoadResult {
+                Editable(wg::LoadedText),
+                Preview(std::path::PathBuf, LoadedPreview),
+                Note(String),
+            }
             let loaded = cx
                 .background_executor()
-                .spawn(async move { wg::load_file(&load_wt, &load_rel) })
+                .spawn(async move {
+                    let full = wg::join_rel(&load_wt, &load_rel);
+                    if file_preview::prefers_preview(&full) {
+                        return LoadResult::Preview(full.clone(), file_preview::load_preview(&full));
+                    }
+                    match wg::load_file(&load_wt, &load_rel) {
+                        LoadedFile::Editable(text) => LoadResult::Editable(text),
+                        LoadedFile::Note(note) => {
+                            if full.is_file() {
+                                LoadResult::Preview(full.clone(), file_preview::load_preview(&full))
+                            } else {
+                                LoadResult::Note(note)
+                            }
+                        }
+                    }
+                })
                 .await;
             let _ = this.update(cx, |w, cx| {
                 let next_content = match loaded {
-                    LoadedFile::Editable(text) => {
+                    LoadResult::Editable(text) => {
                         let wt = worktree.clone();
                         let rel = rel_path.clone();
                         TabContent::Editor(cx.new(|cx| CodeEditor::new(wt, rel, text, cx)))
                     }
-                    LoadedFile::Note(note) => TabContent::Note(note),
+                    LoadResult::Preview(path, preview) => {
+                        TabContent::Preview(cx.new(|cx| FilePreview::new(path, preview, cx)))
+                    }
+                    LoadResult::Note(note) => TabContent::Note(note),
                 };
                 let mut focus_loaded_editor = false;
                 if let Some(pane) = w.browsers.get_mut(&worktree) {
@@ -387,19 +435,32 @@ impl Workspace {
                 self.load_browser_tab(worktree, cx);
                 self.browser_wants_focus = true;
             }
-            self.save_browsers();
         }
         if became_empty {
-            self.hide_browser(cx);
+            self.hide_browser_for(worktree, cx);
+        } else {
+            self.save_browsers();
         }
         cx.notify();
     }
 
     fn open_tab_externally(worktree: &str, rel_path: &str, cx: &mut Context<Self>) {
         let path = wg::join_rel(worktree, rel_path);
-        if !wg::open_in_default_app(&path) {
-            cx.reveal_path(&path);
-        }
+        // Never run `ShellExecuteW` / `open` synchronously inside a GPUI input
+        // handler: on Windows, ShellExecuteW pumps COM/DDE messages on the UI
+        // thread, which re-enters GPUI's WndProc while `AppCell` is mutably
+        // borrowed (panicking or freezing the window into Not Responding).
+        cx.spawn(async move |_, cx| {
+            let p = path.clone();
+            let opened = cx
+                .background_executor()
+                .spawn(async move { wg::open_in_default_app(&p) })
+                .await;
+            if !opened {
+                cx.update(|cx| cx.reveal_path(&path));
+            }
+        })
+        .detach();
     }
 
     /// ⌘W with the keyboard in the Browser (and the Browser on screen) closes
@@ -426,60 +487,63 @@ impl Workspace {
         true
     }
 
-    /// Show the Browser for an item just opened: the column, or in compact
-    /// the drawer.
-    fn show_browser(&mut self, cx: &mut Context<Self>) {
+    /// Show `worktree`'s Browser for an item just opened: its column, or in
+    /// compact the drawer.
+    fn show_browser_for(&mut self, worktree: &str, cx: &mut Context<Self>) {
         if self.compact_active {
             self.browser_drawer_open = true;
-        } else if !self.browser_visible {
-            self.set_browser_visible(true, cx);
+        } else {
+            self.set_browser_visible_for(worktree, true, cx);
         }
     }
 
-    /// Hide the Browser automatically (e.g. when its last open tab closes) and
-    /// return keyboard focus to the active terminal pane.
-    fn hide_browser(&mut self, cx: &mut Context<Self>) {
+    /// Hide `worktree`'s Browser automatically (e.g. when its last open tab
+    /// closes) and return keyboard focus to the active terminal pane.
+    fn hide_browser_for(&mut self, worktree: &str, cx: &mut Context<Self>) {
         if self.compact_active {
             self.browser_drawer_open = false;
-        } else if self.browser_visible {
-            self.set_browser_visible(false, cx);
+        } else {
+            self.set_browser_visible_for(worktree, false, cx);
         }
         self.browser_wants_focus = false;
         self.needs_focus = true;
-        crate::notify::log("browser.auto_hide", serde_json::json!({}));
+        crate::notify::log("browser.auto_hide", serde_json::json!({"worktree": worktree}));
     }
 
-    fn set_browser_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
-        self.browser_visible = visible;
-        user_config::set_later("browser_visible", serde_json::json!(visible));
-        if !visible {
+    fn set_browser_visible_for(&mut self, worktree: &str, visible: bool, cx: &mut Context<Self>) {
+        let pane = self.browser_pane(worktree, cx);
+        pane.visible = visible;
+        if !visible && self.browser_worktree().as_deref() == Some(worktree) {
             self.browser_maximized = false;
         }
+        self.save_browsers();
         cx.notify();
     }
 
-    /// The toggle and ⇧⌘B: the column, or in compact the drawer. Hiding it
-    /// with the keyboard in it hands the keyboard to the focused pane.
+    /// The toggle and ⇧⌘B: toggles ONLY the selected worktree's Browser column
+    /// (or compact drawer). Hiding it with the keyboard in it hands the
+    /// keyboard to the focused pane.
     pub(super) fn toggle_browser(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(wt) = self.browser_worktree() else {
+            return;
+        };
         let had_keyboard = self
-            .browser_worktree()
-            .and_then(|wt| self.browsers.get(&wt))
+            .browsers
+            .get(&wt)
             .is_some_and(|p| p.focus.contains_focused(window, cx));
         if self.compact_active {
             self.browser_drawer_open = !self.browser_drawer_open;
         } else {
-            let visible = !self.browser_visible;
-            self.set_browser_visible(visible, cx);
+            let visible = !self.browser_visible_for(&wt);
+            self.set_browser_visible_for(&wt, visible, cx);
         }
         if self.browser_on_screen() {
-            if let Some(wt) = self.browser_worktree() {
-                self.browser_pane(&wt, cx);
-                self.load_browser_tab(&wt, cx);
-            }
+            self.browser_pane(&wt, cx);
+            self.load_browser_tab(&wt, cx);
         } else if had_keyboard {
             self.needs_focus = true;
         }
-        crate::notify::log("browser.toggle", serde_json::json!({"shown": self.browser_on_screen()}));
+        crate::notify::log("browser.toggle", serde_json::json!({"worktree": wt, "shown": self.browser_on_screen()}));
         cx.notify();
     }
 
@@ -498,7 +562,7 @@ impl Workspace {
             .and_then(|t| t.editor())
             .map(|e| e.read(cx).focus_handle(cx));
         let focus = editor_focus.unwrap_or_else(|| pane.focus.clone());
-        window.focus(&focus);
+        window.focus(&focus, cx);
         self.browser_wants_focus = false;
     }
 
@@ -774,6 +838,7 @@ impl Workspace {
             Some(TabContent::Unloaded | TabContent::Loading) => empty("Reading…").into_any_element(),
             Some(TabContent::Note(text)) => empty(text).into_any_element(),
             Some(TabContent::Editor(editor)) => editor.clone().into_any_element(),
+            Some(TabContent::Preview(preview)) => preview.clone().into_any_element(),
         };
 
         let toolbar = match (worktree.as_deref(), detail.as_deref()) {
@@ -798,10 +863,10 @@ impl Workspace {
                     if let Some(ed) = &focus_editor {
                         let fh = ed.read(cx).focus_handle(cx);
                         if !fh.is_focused(window) {
-                            window.focus(&fh);
+                            window.focus(&fh, cx);
                         }
                     } else if let Some(f) = &focus {
-                        window.focus(f);
+                        window.focus(f, cx);
                     }
                 }),
             )
@@ -935,6 +1000,7 @@ mod tests {
             tabs: vec![mk("a"), mk("b"), mk("c")],
             active: 2,
             recent: vec![],
+            visible: true,
         };
         assert!(!pane.close(0));
         assert_eq!(pane.active, 1, "c moved left and stays on screen");
@@ -954,11 +1020,18 @@ mod tests {
             tabs: vec![Record::file("/w", "a"), Record::file("/w", "b")],
             active: Some(9),
             recent: vec![],
+            visible: true,
         };
         let tabs = Tabs::restored(Some(&state));
         assert_eq!(tabs.active, 1);
+        assert!(tabs.visible, "per-worktree visible state restores from disk");
         assert!(tabs.tabs.iter().all(|t| t.content.is_unloaded()), "nothing is read until shown");
         assert_eq!(tabs.state().tabs, state.tabs);
+        assert!(tabs.state().visible);
+
+        // A worktree without saved browser state starts closed.
+        let fresh = Tabs::restored(None);
+        assert!(!fresh.visible);
     }
 
     #[test]

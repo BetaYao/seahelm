@@ -3,6 +3,7 @@
 //! (same role as the macOS `EmptyFleetAgentsView`).
 
 use std::collections::HashSet;
+#[cfg(not(windows))]
 use std::process::Command;
 
 use seahelm_core_types::AgentType;
@@ -20,6 +21,28 @@ impl AgentInfo {
 
     pub fn install_url(&self) -> Option<&'static str> {
         self.agent.install_url()
+    }
+
+    /// Wire identifier expected by `seahelm-core` (`worktree.create` /
+    /// `worktree.options`), matching `Agent::raw()` on the daemon side.
+    pub fn wire_id(&self) -> &'static str {
+        use AgentType::*;
+        match self.agent {
+            ClaudeCode => "claudeCode",
+            Codex => "codex",
+            OpenCode => "openCode",
+            Gemini => "gemini",
+            Cline => "cline",
+            Goose => "goose",
+            Amp => "amp",
+            Aider => "aider",
+            Cursor => "cursor",
+            Grok => "grok",
+            Kiro => "kiro",
+            Pi => "pi",
+            Antigravity => "antigravity",
+            _ => "claudeCode",
+        }
     }
 }
 
@@ -50,9 +73,10 @@ fn commands_on_path(bins: &[&str]) -> HashSet<String> {
         let Some(paths) = std::env::var_os("PATH") else {
             return found;
         };
+        let dirs: Vec<std::path::PathBuf> = std::env::split_paths(&paths).collect();
+        let exts = windows_pathext(std::env::var_os("PATHEXT").as_deref());
         for bin in bins {
-            let exe = format!("{bin}{}", std::env::consts::EXE_SUFFIX);
-            if std::env::split_paths(&paths).any(|d| d.join(&exe).is_file()) {
+            if windows_bin_in_dirs(bin, &dirs, &exts) {
                 found.insert((*bin).to_string());
             }
         }
@@ -80,6 +104,31 @@ fn commands_on_path(bins: &[&str]) -> HashSet<String> {
     }
 }
 
+#[cfg(any(windows, test))]
+fn windows_pathext(raw: Option<&std::ffi::OsStr>) -> Vec<String> {
+    let mut exts: Vec<String> = raw
+        .and_then(|v| v.to_str())
+        .into_iter()
+        .flat_map(|s| s.split(';'))
+        .map(str::trim)
+        .filter(|e| !e.is_empty())
+        .map(|e| if e.starts_with('.') { e.to_ascii_lowercase() } else { format!(".{}", e.to_ascii_lowercase()) })
+        .collect();
+    for required in [".exe", ".cmd", ".bat", ".com"] {
+        if !exts.iter().any(|e| e == required) {
+            exts.push(required.to_string());
+        }
+    }
+    exts
+}
+
+#[cfg(any(windows, test))]
+fn windows_bin_in_dirs(bin: &str, dirs: &[std::path::PathBuf], exts: &[String]) -> bool {
+    dirs.iter().any(|d| {
+        d.join(bin).is_file() || exts.iter().any(|ext| d.join(format!("{bin}{ext}")).is_file())
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -90,6 +139,22 @@ mod tests {
             assert!(agent.launch_bin().is_some(), "{agent:?}");
             let url = agent.install_url().expect("install_url");
             assert!(url.starts_with("https://"), "{agent:?}: {url}");
+            let info = AgentInfo { agent: *agent, detected: true };
+            assert!(!info.wire_id().is_empty());
         }
+    }
+
+    #[test]
+    fn windows_path_scan_finds_cmd_and_exe_shims() {
+        let dir = std::env::temp_dir().join(format!("gpui-agents-scan-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("pi.cmd"), b"@echo off").unwrap();
+        std::fs::write(dir.join("agy.exe"), b"").unwrap();
+        let exts = windows_pathext(Some(std::ffi::OsStr::new(".COM;.EXE;.BAT;.CMD")));
+        assert!(windows_bin_in_dirs("pi", std::slice::from_ref(&dir), &exts));
+        assert!(windows_bin_in_dirs("agy", std::slice::from_ref(&dir), &exts));
+        assert!(!windows_bin_in_dirs("missing-tool", std::slice::from_ref(&dir), &exts));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

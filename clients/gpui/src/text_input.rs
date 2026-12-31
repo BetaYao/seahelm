@@ -28,7 +28,8 @@ const CONTEXT: &str = "TextInput";
 
 /// The field's keys, in its own key context so the terminal keeps its own.
 pub fn bind_keys(cx: &mut App) {
-    let m = if crate::platform::MAC { "cmd" } else { "ctrl" };
+    let mac = crate::platform::MAC;
+    let m = |mac_key: &'static str, other_key: &'static str| if mac { mac_key } else { other_key };
     cx.bind_keys([
         KeyBinding::new("backspace", Backspace, Some(CONTEXT)),
         KeyBinding::new("delete", Delete, Some(CONTEXT)),
@@ -36,10 +37,10 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("right", Right, Some(CONTEXT)),
         KeyBinding::new("shift-left", SelectLeft, Some(CONTEXT)),
         KeyBinding::new("shift-right", SelectRight, Some(CONTEXT)),
-        KeyBinding::new(&format!("{m}-a"), SelectAll, Some(CONTEXT)),
-        KeyBinding::new(&format!("{m}-v"), Paste, Some(CONTEXT)),
-        KeyBinding::new(&format!("{m}-c"), Copy, Some(CONTEXT)),
-        KeyBinding::new(&format!("{m}-x"), Cut, Some(CONTEXT)),
+        KeyBinding::new(m("cmd-a", "ctrl-a"), SelectAll, Some(CONTEXT)),
+        KeyBinding::new(m("cmd-v", "ctrl-v"), Paste, Some(CONTEXT)),
+        KeyBinding::new(m("cmd-c", "ctrl-c"), Copy, Some(CONTEXT)),
+        KeyBinding::new(m("cmd-x", "ctrl-x"), Cut, Some(CONTEXT)),
         KeyBinding::new("home", Home, Some(CONTEXT)),
         KeyBinding::new("end", End, Some(CONTEXT)),
         KeyBinding::new("enter", Submit, Some(CONTEXT)),
@@ -54,6 +55,9 @@ pub fn bind_keys(cx: &mut App) {
 /// Enter was pressed in the field.
 pub struct Submitted;
 
+/// One or more images were pasted into a field with `set_accept_images(true)`.
+pub struct ImagesPasted(pub Vec<Vec<u8>>);
+
 pub struct TextInput {
     focus_handle: FocusHandle,
     content: SharedString,
@@ -67,6 +71,10 @@ pub struct TextInput {
     /// A secret (a bot token): drawn as one `MASK` per character, and never
     /// copied out.
     masked: bool,
+    /// Intercept clipboard images on paste and emit `ImagesPasted`.
+    accept_images: bool,
+    /// Omit the input's own outer frame when hosted inside a composite composer box.
+    borderless: bool,
     /// Wrapping and growing between these many rows; None is one line.
     multiline: Option<(usize, usize)>,
     /// The paragraphs as last drawn, multiline only.
@@ -86,6 +94,7 @@ struct Para {
 }
 
 impl EventEmitter<Submitted> for TextInput {}
+impl EventEmitter<ImagesPasted> for TextInput {}
 
 impl Focusable for TextInput {
     fn focus_handle(&self, _: &App) -> FocusHandle {
@@ -106,6 +115,8 @@ impl TextInput {
             last_bounds: None,
             is_selecting: false,
             masked: false,
+            accept_images: false,
+            borderless: false,
             multiline: None,
             last_paras: Vec::new(),
             last_line_height: px(16.),
@@ -117,6 +128,16 @@ impl TextInput {
     /// Shift+Enter starts a new line, Enter still submits.
     pub fn set_multiline(&mut self, min_rows: usize, max_rows: usize) {
         self.multiline = Some((min_rows.max(1), max_rows.max(min_rows.max(1))));
+    }
+
+    /// Emit `ImagesPasted` when pasting an image from the clipboard.
+    pub fn set_accept_images(&mut self, accept: bool) {
+        self.accept_images = accept;
+    }
+
+    /// Render without an outer box border/background (for composite composers).
+    pub fn set_borderless(&mut self, borderless: bool) {
+        self.borderless = borderless;
     }
 
     /// Where a byte offset is drawn, relative to the text's origin.
@@ -277,7 +298,7 @@ impl TextInput {
     }
 
     fn on_mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        window.focus(&self.focus_handle);
+        window.focus(&self.focus_handle, cx);
         self.is_selecting = true;
         if event.modifiers.shift {
             self.select_to(self.index_for_mouse_position(event.position), cx);
@@ -297,6 +318,12 @@ impl TextInput {
     }
 
     fn paste(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
+        if self.accept_images {
+            if let Some(pngs) = crate::image_paste::clipboard_images(cx) {
+                cx.emit(ImagesPasted(pngs));
+                return;
+            }
+        }
         if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
             let text = if self.multiline.is_some() { text.replace("\r\n", "\n").replace('\r', "\n") } else { text.replace(['\n', '\r'], " ") };
             self.replace_text_in_range(None, &text, window, cx);
@@ -512,14 +539,6 @@ struct PrepaintState {
     selection: Vec<PaintQuad>,
 }
 
-impl IntoElement for TextElement {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
-    }
-}
-
 impl Element for TextElement {
     type RequestLayoutState = ();
     type PrepaintState = PrepaintState;
@@ -651,7 +670,7 @@ impl Element for TextElement {
             return;
         }
         let Some(line) = prepaint.line.take() else { return };
-        let _ = line.paint(bounds.origin, window.line_height(), window, cx);
+        let _ = line.paint(bounds.origin, window.line_height(), TextAlign::Left, None, window, cx);
         if focus_handle.is_focused(window) {
             if let Some(cursor) = prepaint.cursor.take() {
                 window.paint_quad(cursor);
@@ -695,13 +714,16 @@ impl Render for TextInput {
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .w_full()
-            .when(self.multiline.is_none(), |d| d.h(px(28.)).items_center())
-            .when(self.multiline.is_some(), |d| d.py(px(6.)).items_start())
-            .px(px(8.))
-            .rounded(px(6.))
-            .border_1()
-            .border_color(if focused { tokens::alpha(tokens::accent(), 0.7) } else { tokens::hairline() })
-            .bg(tokens::alpha(tokens::ink(), 0.04))
+            .when(!self.borderless && self.multiline.is_none(), |d| d.h(px(28.)).items_center())
+            .when(!self.borderless && self.multiline.is_some(), |d| d.py(px(6.)).items_start())
+            .when(self.borderless, |d| d.items_start())
+            .when(!self.borderless, |d| {
+                d.px(px(8.))
+                    .rounded(px(6.))
+                    .border_1()
+                    .border_color(if focused { tokens::alpha(tokens::accent(), 0.7) } else { tokens::hairline() })
+                    .bg(tokens::alpha(tokens::ink(), 0.04))
+            })
             .text_size(px(12.))
             .line_height(px(16.))
             .text_color(tokens::ink())

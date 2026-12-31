@@ -85,6 +85,7 @@ fn menus() -> Vec<Menu> {
                 MenuItem::separator(),
                 MenuItem::action("Quit Seahelm", Quit),
             ],
+            disabled: false,
         },
         Menu {
             name: "File".into(),
@@ -94,6 +95,7 @@ fn menus() -> Vec<Menu> {
                 MenuItem::separator(),
                 MenuItem::action("Close Pane", ClosePane),
             ],
+            disabled: false,
         },
         // The text fields' own actions: in a terminal, which takes ⌘C / ⌘V as
         // keys itself, a click on these goes to `TerminalView`'s handlers.
@@ -105,6 +107,7 @@ fn menus() -> Vec<Menu> {
                 MenuItem::os_action("Paste", text_input::Paste, OsAction::Paste),
                 MenuItem::os_action("Select All", text_input::SelectAll, OsAction::SelectAll),
             ],
+            disabled: false,
         },
         Menu {
             name: "View".into(),
@@ -119,6 +122,7 @@ fn menus() -> Vec<Menu> {
                 // macOS appends Enter Full Screen (⌃⌘F) to a menu named View
                 // by itself; one of ours made two.
             ],
+            disabled: false,
         },
         Menu {
             name: "Pane".into(),
@@ -131,6 +135,7 @@ fn menus() -> Vec<Menu> {
                 MenuItem::separator(),
                 MenuItem::action("Close Pane", ClosePane),
             ],
+            disabled: false,
         },
         Menu {
             name: "Fleet".into(),
@@ -141,10 +146,12 @@ fn menus() -> Vec<Menu> {
                 MenuItem::action("Next Worktree", NextWorktree),
                 MenuItem::action("Previous Worktree", PrevWorktree),
             ],
+            disabled: false,
         },
         Menu {
             name: "Window".into(),
             items: vec![MenuItem::action("Minimize", Minimize), MenuItem::action("Zoom", ZoomWindow)],
+            disabled: false,
         },
         Menu {
             name: "Help".into(),
@@ -152,6 +159,7 @@ fn menus() -> Vec<Menu> {
                 MenuItem::action("Seahelm Documentation", OpenDocumentation),
                 MenuItem::action("Report an Issue...", ReportIssue),
             ],
+            disabled: false,
         },
     ]
 }

@@ -14,7 +14,7 @@ use gpui::{
     div, fill, outline, point, prelude::*, px, size, App, BorderStyle, Bounds, Context, CursorStyle, DispatchPhase,
     Element, ElementId, ElementInputHandler, EntityInputHandler, ExternalPaths, FocusHandle, Focusable, Font, FontStyle, FontWeight, GlobalElementId, Hitbox, HitboxBehavior,
     Hsla, InspectorElementId, KeyDownEvent, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    Pixels, ScrollWheelEvent, ShapedLine, SharedString, Style, TextRun, UTF16Selection, UnderlineStyle, Window,
+    Pixels, ScrollEvent, ShapedLine, SharedString, Style, TextAlign, TextRun, UTF16Selection, UnderlineStyle, Window,
 };
 use keep_vt::render::{Cell, CursorShape, Frame, Row, View, Width};
 use keep_vt::selection::{Autoscroll, Geometry, Pointer, Scroll, Scrollbar};
@@ -27,13 +27,17 @@ use keep_vt::Terminal;
 use crate::keys;
 use crate::session::Session;
 use crate::theme;
+use crate::tokens;
 
 /// Space between the pane's edge and the grid, as the macOS app's panes.
 pub const PADDING: f32 = 8.0;
 
 pub struct TerminalView {
     name: String,
+    cwd: Option<String>,
     session: Option<Arc<Session>>,
+    attaching: bool,
+    pending_size: Option<(u16, u16)>,
     attach_error: Option<String>,
     view: Option<View>,
     generation: u64,
@@ -68,13 +72,37 @@ pub struct TerminalView {
     /// The agent seahelm-core sees in the pane (`claudeCode`, …; empty for
     /// none), for what a drop does (`image_paste::supports`).
     agent: String,
+    /// Active `::seahelm-suggest::` card for this pane, drawn inline as
+    /// clickable underlined options (matching macOS `InlineSuggestions`).
+    suggestion: Option<InlineSuggestion>,
+    /// Hit boxes for the currently placed inline suggestion segments.
+    suggestion_rects: Vec<(Bounds<Pixels>, usize)>,
+    /// Option index under the pointer, for hover highlight + hand cursor.
+    suggestion_hovered: Option<usize>,
+    /// Left click landed on an inline suggestion: swallow the matching mouseUp.
+    suggestion_click_active: bool,
 }
+
+/// Active suggestion card to place onto the pane's `::seahelm-suggest::` line.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InlineSuggestion {
+    pub card_id: String,
+    pub options: Vec<String>,
+}
+
+/// The user clicked an inline `::seahelm-suggest::` option in the terminal.
+pub struct SuggestionPicked {
+    pub card_id: String,
+    pub index: usize,
+}
+
+impl gpui::EventEmitter<SuggestionPicked> for TerminalView {}
 
 /// The wheel's vertical travel. Windows turns Shift+wheel into a horizontal
 /// scroll (GPUI sends it as `x`, with `y` zero), but Shift is how a pane whose
 /// program tracks the mouse still scrolls its own history: with Shift held,
 /// horizontal travel counts as vertical, in the same direction.
-fn wheel_dy(event: &ScrollWheelEvent, row_h: Pixels) -> Pixels {
+fn wheel_dy(event: &ScrollEvent, row_h: Pixels) -> Pixels {
     let d = event.delta.pixel_delta(row_h);
     if event.modifiers.shift && d.y == px(0.) {
         d.x
@@ -89,8 +117,9 @@ pub struct ContextMenuRequested {
     pub at: gpui::Point<Pixels>,
     /// A URL under the pointer.
     pub link: Option<String>,
-    /// The path-like word under it, for Preview.
-    pub word: Option<String>,
+    /// Candidate path-like tokens under the pointer (longest wrapped span
+    /// first, down to the single-row token), for Preview.
+    pub words: Vec<String>,
     pub has_selection: bool,
 }
 
@@ -130,9 +159,16 @@ struct Stats {
 
 impl TerminalView {
     pub fn new(name: String, cx: &mut Context<Self>) -> Self {
+        Self::new_in(name, None, cx)
+    }
+
+    pub fn new_in(name: String, cwd: Option<String>, cx: &mut Context<Self>) -> Self {
         Self {
             name,
+            cwd,
             session: None,
+            attaching: false,
+            pending_size: None,
             attach_error: None,
             view: None,
             generation: u64::MAX,
@@ -154,7 +190,27 @@ impl TerminalView {
             mouse_encoder: MouseEncoder::new().ok(),
             reported_button: None,
             agent: String::new(),
+            suggestion: None,
+            suggestion_rects: Vec::new(),
+            suggestion_hovered: None,
+            suggestion_click_active: false,
         }
+    }
+
+    /// Update the active inline suggestion card for this pane.
+    pub fn set_suggestion(&mut self, next: Option<InlineSuggestion>, cx: &mut Context<Self>) {
+        if self.suggestion != next {
+            self.suggestion = next;
+            self.suggestion_rects.clear();
+            self.suggestion_hovered = None;
+            cx.notify();
+        }
+    }
+
+    fn suggestion_hit(&self, pos: gpui::Point<Pixels>) -> Option<(String, usize)> {
+        let s = self.suggestion.as_ref()?;
+        let index = self.suggestion_rects.iter().find(|(r, _)| r.contains(&pos)).map(|(_, i)| *i)?;
+        Some((s.card_id.clone(), index))
     }
 
     /// The agent the core sees in the pane (`PaneFacts::agent`).
@@ -173,7 +229,9 @@ impl TerminalView {
     }
 
     /// Attach on the first layout, when the size is known: a held session
-    /// starts at the pane's size rather than 80x24 and a reflow.
+    /// starts at the pane's size rather than 80x24 and a reflow. Runs off the
+    /// UI thread so spawning `seahelmd` or connecting over a named pipe never
+    /// stalls Windows' message pump.
     fn ensure_attached(&mut self, cols: u16, rows: u16, cx: &mut Context<Self>) {
         if let Some(session) = &self.session {
             session.resize(cols, rows);
@@ -182,27 +240,64 @@ impl TerminalView {
         if self.attach_error.is_some() {
             return;
         }
+        self.pending_size = Some((cols, rows));
+        if self.attaching {
+            return;
+        }
+        self.attaching = true;
+        let name = self.name.clone();
+        let cwd = self.cwd.clone();
         let (tx, mut rx) = futures::channel::mpsc::unbounded();
-        match Session::attach(&self.name, cols, rows, tx) {
-            Ok(session) => {
-                self.session = Some(session);
-                cx.spawn(async move |this, cx| {
-                    while rx.next().await.is_some() {
-                        let alive = this
-                            .update(cx, |v, cx| {
-                                v.flush_clipboard(cx);
-                                cx.notify();
-                            })
-                            .is_ok();
-                        if !alive {
-                            break;
+        cx.spawn(async move |this, cx| {
+            let attached = cx
+                .background_executor()
+                .spawn(async move {
+                    if let Some(cwd) = cwd {
+                        if let Err(e) = crate::session::ensure_in(&name, &[], Some(&cwd)) {
+                            eprintln!("seahelm-gpui: {e:#}");
+                        }
+                    }
+                    Session::attach(&name, cols, rows, tx)
+                })
+                .await;
+            let ok = this
+                .update(cx, |v, cx| {
+                    v.attaching = false;
+                    match attached {
+                        Ok(session) => {
+                            if let Some((pc, pr)) = v.pending_size.take() {
+                                if (pc, pr) != (cols, rows) {
+                                    session.resize(pc, pr);
+                                }
+                            }
+                            v.session = Some(session);
+                            cx.notify();
+                            true
+                        }
+                        Err(e) => {
+                            v.attach_error = Some(format!("{e:#}"));
+                            cx.notify();
+                            false
                         }
                     }
                 })
-                .detach();
+                .unwrap_or(false);
+            if !ok {
+                return;
             }
-            Err(e) => self.attach_error = Some(format!("{e:#}")),
-        }
+            while rx.next().await.is_some() {
+                let alive = this
+                    .update(cx, |v, cx| {
+                        v.flush_clipboard(cx);
+                        cx.notify();
+                    })
+                    .is_ok();
+                if !alive {
+                    break;
+                }
+            }
+        })
+        .detach();
     }
 
     /// Place any text a program wrote via OSC 52 onto the system clipboard.
@@ -388,7 +483,7 @@ impl TerminalView {
     /// then the user's clipboard comes back unless they copied meanwhile.
     /// Other files in the drop follow as paths.
     fn drop_paths(&mut self, paths: &ExternalPaths, window: &mut Window, cx: &mut Context<Self>) {
-        window.focus(&self.focus);
+        window.focus(&self.focus, cx);
         let paths = paths.paths().to_vec();
         if crate::image_paste::supports(&self.agent) && paths.iter().any(|p| crate::image_paste::is_image(p)) {
             self.attach_images(paths, cx);
@@ -405,7 +500,7 @@ impl TerminalView {
         use crate::image_paste::{self, PASTE_INTERVAL, RESTORE_AFTER};
         cx.spawn(async move |this, cx| {
             let (images, rest) = cx.background_executor().spawn(async move { image_paste::split(&paths) }).await;
-            let Ok(saved) = cx.update(|cx| cx.read_from_clipboard()) else { return };
+            let saved = cx.update(|cx| cx.read_from_clipboard());
             let mut ours = None;
             for png in images {
                 let item = gpui::ClipboardItem::new_image(&gpui::Image::from_bytes(gpui::ImageFormat::Png, png));
@@ -494,7 +589,7 @@ impl TerminalView {
     /// The wheel: history on the primary screen; arrow keys in a
     /// full-screen program (the alternate screen has no history), as most
     /// terminals do.
-    fn on_scroll(&mut self, event: &ScrollWheelEvent, window: &mut Window, cx: &mut Context<Self>) {
+    fn on_scroll(&mut self, event: &ScrollEvent, window: &mut Window, cx: &mut Context<Self>) {
         let Some(session) = self.session.clone() else { return };
         let row_h = self.geom.map(|g| g.cell.height).unwrap_or(window.line_height());
         let dy = wheel_dy(event, row_h);
@@ -590,7 +685,7 @@ impl TerminalView {
     }
 
     fn mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        window.focus(&self.focus);
+        window.focus(&self.focus, cx);
         if let Some(url) = self.link_at(event) {
             cx.open_url(&url);
             return;
@@ -599,13 +694,39 @@ impl TerminalView {
         // (shift gets the menu anyway, as it gets a selection).
         if event.button == MouseButton::Right && (event.modifiers.shift || !self.program_has_mouse()) {
             let has_selection = self.with_terminal(|t| t.selection_text()).flatten().is_some_and(|t| !t.is_empty());
-            let word = self.pointer(event.position).and_then(|at| {
-                let row = self.rows.get(at.row as usize)?;
-                let cells: Vec<String> = row.cells.iter().map(|c| c.text.clone()).collect();
-                crate::terminal_text::token_at(&cells, at.col as usize)
-            });
-            cx.emit(ContextMenuRequested { at: event.position, link: self.url_under(event.position), word, has_selection });
+            let words = self
+                .pointer(event.position)
+                .map(|at| {
+                    let row = at.row as usize;
+                    let start = row.saturating_sub(4);
+                    let end = (row + 5).min(self.rows.len());
+                    let slice: Vec<Vec<String>> = self.rows[start..end]
+                        .iter()
+                        .map(|r| r.cells.iter().map(|c| c.text.clone()).collect())
+                        .collect();
+                    crate::terminal_text::path_candidates_at(&slice, row - start, at.col as usize)
+                })
+                .unwrap_or_default();
+            cx.emit(ContextMenuRequested { at: event.position, link: self.url_under(event.position), words, has_selection });
             return;
+        }
+        if event.button == MouseButton::Left
+            && !event.modifiers.shift
+            && !event.modifiers.alt
+            && !event.modifiers.control
+            && !event.modifiers.platform
+        {
+            if let Some((card_id, index)) = self.suggestion_hit(event.position) {
+                self.suggestion_click_active = true;
+                // Clear before the core round-trips so a second click cannot
+                // answer the same card twice (matching macOS InlineSuggestions).
+                self.suggestion = None;
+                self.suggestion_rects.clear();
+                self.suggestion_hovered = None;
+                cx.emit(SuggestionPicked { card_id, index });
+                cx.notify();
+                return;
+            }
         }
         if !event.modifiers.shift && self.program_has_mouse() {
             if let Some(b) = vt_button(event.button) {
@@ -626,6 +747,19 @@ impl TerminalView {
     }
 
     fn mouse_move(&mut self, event: &MouseMoveEvent, hovered: bool, cx: &mut Context<Self>) {
+        // Track hover over inline `::seahelm-suggest::` pills when not selecting.
+        let next_hover = if hovered && self.selecting.is_none() && self.suggestion.is_some() {
+            self.suggestion_rects
+                .iter()
+                .find(|(r, _)| r.contains(&event.position))
+                .map(|(_, i)| *i)
+        } else {
+            None
+        };
+        if next_hover != self.suggestion_hovered {
+            self.suggestion_hovered = next_hover;
+            cx.notify();
+        }
         // Motion for the program: while a reported button is held (it may
         // leave the pane), or over the pane (any-event mode; the encoder
         // drops what the mode does not report).
@@ -654,6 +788,10 @@ impl TerminalView {
     }
 
     fn mouse_up(&mut self, event: &MouseUpEvent, cx: &mut Context<Self>) {
+        if self.suggestion_click_active && event.button == MouseButton::Left {
+            self.suggestion_click_active = false;
+            return;
+        }
         if let Some(b) = self.reported_button.filter(|b| Some(*b) == vt_button(event.button)) {
             self.reported_button = None;
             let bytes = self.encode_mouse(MouseAction::Release, Some(b), &event.modifiers, event.position, false);
@@ -752,7 +890,7 @@ impl Render for TerminalView {
             }))
             .on_action(cx.listener(|v, _: &crate::text_input::Paste, _, cx| v.paste_clipboard(cx)))
             .on_key_up(cx.listener(Self::on_key_up))
-            .on_scroll_wheel(cx.listener(Self::on_scroll))
+            .on_scroll(cx.listener(Self::on_scroll))
             .on_drop(cx.listener(Self::drop_paths))
             .drag_over::<ExternalPaths>(|style, _, _, _| style.border_2().border_color(crate::tokens::accent()))
             .size_full()
@@ -860,6 +998,10 @@ pub struct Layout {
     cell: gpui::Size<Pixels>,
     backgrounds: Vec<gpui::PaintQuad>,
     segments: Vec<Segment>,
+    /// Overlays drawn above terminal text for inline `::seahelm-suggest::`
+    /// (dimmed marker veil + accent underlines under each option).
+    suggestion_overlays: Vec<gpui::PaintQuad>,
+    cursor_pointing: bool,
     cursor: Option<gpui::PaintQuad>,
     /// Shown while the viewport is back in history: where it is.
     thumb: Option<gpui::PaintQuad>,
@@ -870,13 +1012,6 @@ pub struct Layout {
     bounds: Bounds<Pixels>,
     hitbox: Option<Hitbox>,
     started: Instant,
-}
-
-impl IntoElement for TerminalElement {
-    type Element = Self;
-    fn into_element(self) -> Self {
-        self
-    }
 }
 
 impl Element for TerminalElement {
@@ -946,6 +1081,8 @@ impl Element for TerminalElement {
             cell,
             backgrounds: Vec::new(),
             segments: Vec::new(),
+            suggestion_overlays: Vec::new(),
+            cursor_pointing: false,
             cursor: None,
             thumb: scroll_thumb(v.scrollbar, bounds),
             preedit: None,
@@ -1074,6 +1211,75 @@ impl Element for TerminalElement {
                 (true, CursorShape::Block) => fill(Bounds::new(at, size(w, cell_h)), colour),
             });
         }
+
+        // Inline `::seahelm-suggest::` placement (matching macOS GhosttyNSView+Suggestions):
+        // dim the marker with a background veil, underline each option in accent,
+        // and highlight all wrapped segments of the hovered option.
+        let mut next_rects: Vec<(Bounds<Pixels>, usize)> = Vec::new();
+        let hovered_idx = v.suggestion_hovered;
+        if let Some(ref sug) = v.suggestion {
+            let row_texts: Vec<crate::terminal_text::RowText> = v
+                .rows
+                .iter()
+                .map(|r| {
+                    crate::terminal_text::RowText::from_cells(r.cells.iter().map(|c| match c.width {
+                        Width::Tail | Width::Head => None,
+                        Width::Wide => Some((c.text.as_str(), true)),
+                        Width::Narrow => Some((c.text.as_str(), false)),
+                    }))
+                })
+                .collect();
+            if let Some((marker, option_segs)) =
+                crate::terminal_text::locate_suggestion_wrapped(&sug.options, &row_texts)
+            {
+                let span_rect = |sp: crate::terminal_text::Span| {
+                    Bounds::new(
+                        point(origin.x + cell_w * sp.col as f32, origin.y + cell_h * sp.row as f32),
+                        size(cell_w * sp.width as f32, cell_h),
+                    )
+                };
+                // Dim the `::seahelm-suggest::` marker with a translucent background veil.
+                let veil_color = tokens::alpha(theme::rgb(default_bg), 0.6);
+                layout.suggestion_overlays.push(fill(span_rect(marker), veil_color));
+
+                let accent = tokens::accent();
+                let hover_fill = tokens::alpha(accent, 0.16);
+                let underline_color = tokens::alpha(accent, 0.85);
+                let pad_x = cell_w * 0.45;
+                for (index, segs) in option_segs.into_iter().enumerate() {
+                    for sp in segs {
+                        let r = span_rect(sp);
+                        let hit = Bounds::new(
+                            point(r.origin.x - pad_x, r.origin.y),
+                            size(r.size.width + pad_x * 2.0, r.size.height),
+                        );
+                        if hovered_idx == Some(index) {
+                            let mut q = fill(
+                                Bounds::new(
+                                    point(hit.origin.x, hit.origin.y - px(1.)),
+                                    size(hit.size.width, hit.size.height + px(2.)),
+                                ),
+                                hover_fill,
+                            );
+                            q.corner_radii = gpui::Corners::all(px(4.));
+                            layout.backgrounds.push(q);
+                        }
+                        layout.suggestion_overlays.push(fill(
+                            Bounds::new(
+                                point(r.origin.x, r.origin.y + r.size.height - px(1.5)),
+                                size(r.size.width, px(1.5)),
+                            ),
+                            underline_color,
+                        ));
+                        next_rects.push((hit, index));
+                    }
+                }
+            }
+        }
+        layout.cursor_pointing = hovered_idx.is_some() && !next_rects.is_empty();
+        self.view.update(cx, |v, _| {
+            v.suggestion_rects = next_rects;
+        });
         layout
     }
 
@@ -1088,7 +1294,10 @@ impl Element for TerminalElement {
         cx: &mut App,
     ) {
         if let Some(hitbox) = layout.hitbox.take() {
-            window.set_cursor_style(CursorStyle::IBeam, &hitbox);
+            window.set_cursor_style(
+                if layout.cursor_pointing { CursorStyle::PointingHand } else { CursorStyle::IBeam },
+                &hitbox,
+            );
             // Window-wide, not the element's: a drag goes on outside the
             // pane, and autoscroll needs to hear it there.
             let view = self.view.clone();
@@ -1124,14 +1333,17 @@ impl Element for TerminalElement {
             }
         }
         for seg in &layout.segments {
-            let _ = seg.line.paint(seg.origin, layout.cell.height, window, cx);
+            let _ = seg.line.paint(seg.origin, layout.cell.height, TextAlign::Left, None, window, cx);
+        }
+        for quad in layout.suggestion_overlays.drain(..) {
+            window.paint_quad(quad);
         }
         if let Some(c) = layout.cursor.take() {
             window.paint_quad(c);
         }
         if let Some((bg, seg)) = layout.preedit.take() {
             window.paint_quad(bg);
-            let _ = seg.line.paint(seg.origin, layout.cell.height, window, cx);
+            let _ = seg.line.paint(seg.origin, layout.cell.height, TextAlign::Left, None, window, cx);
         }
         if let Some(t) = layout.thumb.take() {
             window.paint_quad(t);
@@ -1245,8 +1457,8 @@ mod wheel_tests {
     use super::*;
     use gpui::{Modifiers, ScrollDelta};
 
-    fn lines(x: f32, y: f32, shift: bool) -> ScrollWheelEvent {
-        ScrollWheelEvent {
+    fn lines(x: f32, y: f32, shift: bool) -> ScrollEvent {
+        ScrollEvent {
             delta: ScrollDelta::Lines(point(x, y)),
             modifiers: Modifiers { shift, ..Modifiers::default() },
             ..Default::default()
