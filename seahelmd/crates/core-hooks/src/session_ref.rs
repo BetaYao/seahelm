@@ -89,7 +89,8 @@ impl AgentSessionRef {
         argv.extend(extra_args.iter().map(|a| a.to_string()));
         let mut line = quote_all(&argv);
         if let Some(file) = prompt_file {
-            line += &format!(" \"$(f={}; cat \"$f\"; rm -f \"$f\")\"", single_quote(file));
+            let flag = if self.agent == "antigravity" { " -i" } else { "" };
+            line += &format!("{flag} \"$(f={}; cat \"$f\"; rm -f \"$f\")\"", single_quote(file));
         }
         Some(line)
     }
@@ -194,14 +195,16 @@ pub fn fork_argv(agent: &str, kind: Kind, value: &str) -> Option<Vec<String>> {
         ("claude", Kind::Id) => Some(vec!["claude".into(), "--resume".into(), value.into(), "--fork-session".into()]),
         ("grok", Kind::Id) => Some(vec!["grok".into(), "--resume".into(), value.into(), "--fork-session".into()]),
         ("cursor", Kind::Id) => Some(vec!["agent".into(), "--resume".into(), value.into()]),
+        ("antigravity", Kind::Id) => Some(vec!["agy".into(), "--conversation".into(), value.into()]),
         _ => None,
     }
 }
 
-/// Whether a fork of this agent's session needs its chat copied first
-/// (`agent.fork_chat`), its command then naming the copy.
+/// Whether a fork of this agent's session needs `agent.fork_chat` run first
+/// (Cursor copies its chat store; Antigravity runs native `/fork` in the
+/// origin pane so the original conversation id is detached for the destination).
 pub fn fork_copies_chat(agent: &str) -> bool {
-    agent == "cursor"
+    matches!(agent, "cursor" | "antigravity")
 }
 
 /// POSIX single quoting: `'` becomes `'\''`.
@@ -258,6 +261,17 @@ mod tests {
         assert_eq!(line("cursor"), format!("'agent' '--resume' '{UUID}'"));
         assert_eq!(line("antigravity"), format!("'agy' '--conversation' '{UUID}'"));
         assert_eq!(line("grok"), format!("'grok' '--resume' '{UUID}'"));
+    }
+
+    #[test]
+    fn test_an_antigravity_fork_uses_conversation_flag_and_interactive_prompt() {
+        let r = id("antigravity", UUID).unwrap();
+        assert!(r.supports_fork());
+        assert!(fork_copies_chat("antigravity"));
+        assert_eq!(
+            r.fork_command_line(&["--dangerously-skip-permissions"], Some("/tmp/p.txt")).unwrap(),
+            format!("'agy' '--conversation' '{UUID}' '--dangerously-skip-permissions' -i \"$(f='/tmp/p.txt'; cat \"$f\"; rm -f \"$f\")\"")
+        );
     }
 
     #[test]

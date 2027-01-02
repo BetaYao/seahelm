@@ -38,8 +38,12 @@ pub fn short_path(path: &str) -> String {
 fn detail(tool: &str, input: &Map) -> String {
     let get = |key: &str| input.get(key).and_then(Value::as_str);
     let found = match tool {
-        "Read" | "Write" | "Edit" | "MultiEdit" => get("file_path").map(short_path),
-        "Bash" => get("command").map(|c| truncate(c, 60)),
+        "Read" | "Write" | "Edit" | "MultiEdit" | "edit_file" | "write_file" | "create_file" | "str_replace_file" => {
+            get("file_path").or_else(|| get("path")).or_else(|| get("target_file")).map(short_path)
+        }
+        "Bash" | "Shell" | "shell" | "run_terminal_command" => {
+            get("command").or_else(|| get("cmd")).map(|c| truncate(c, 60))
+        }
         "Grep" => get("pattern").map(|p| format!("\"{p}\"")),
         "Glob" => get("pattern").map(str::to_string),
         "Agent" => get("prompt").map(|p| truncate(p, 40)),
@@ -55,7 +59,7 @@ fn is_error(ev: &WebhookEvent, tool: &str, result: Option<&str>) -> bool {
     if ev.event == WebhookEventType::ToolUseFailed {
         return true;
     }
-    if tool != "Bash" {
+    if !matches!(tool, "Bash" | "Shell" | "shell" | "run_terminal_command") {
         return false;
     }
     let Some(result) = result else { return false };

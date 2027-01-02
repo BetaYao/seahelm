@@ -199,19 +199,26 @@ struct AgentSessionRef: Codable, Equatable {
         case ("claude", .id): return ["claude", "--resume", value, "--fork-session"]
         case ("grok", .id): return ["grok", "--resume", value, "--fork-session"]
         case ("cursor", .id): return ["agent", "--resume", value]
+        case ("antigravity", .id): return ["agy", "--conversation", value]
         default: return nil
         }
     }
 
-    /// Whether a fork needs the chat copied first (`agent.fork_chat`), its
-    /// command then naming the copy.
-    var forkCopiesChat: Bool { agent == "cursor" }
+    /// Whether a fork needs `agent.fork_chat` run first (Cursor copies its chat
+    /// store; Antigravity issues native `/fork` in the origin pane so the
+    /// original conversation id is detached for the destination worktree).
+    var forkCopiesChat: Bool { agent == "cursor" || agent == "antigravity" }
+
+    /// Only Claude Code accepts `--name` on resume/fork; Grok, Cursor, and
+    /// Antigravity reject `--name`.
+    var forkSupportsName: Bool { agent == "claude" }
 
     /// The agent type whose flags (yolo) a fork's command takes.
     var forkAgentType: AgentType {
         switch agent {
         case "cursor": return .cursor
         case "grok": return .grok
+        case "antigravity": return .antigravity
         default: return .claudeCode
         }
     }
@@ -226,7 +233,8 @@ struct AgentSessionRef: Codable, Equatable {
         guard let argv = Self.forkArgv(agent: agent, kind: kind, value: sessionId) else { return nil }
         var line = (argv + extraArgs).map(ShellEscape.singleQuote).joined(separator: " ")
         if let promptFile {
-            line += " \"$(f=\(ShellEscape.singleQuote(promptFile)); cat \"$f\"; rm -f \"$f\")\""
+            let flag = agent == "antigravity" ? " -i" : ""
+            line += "\(flag) \"$(f=\(ShellEscape.singleQuote(promptFile)); cat \"$f\"; rm -f \"$f\")\""
         }
         return line
     }

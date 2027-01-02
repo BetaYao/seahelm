@@ -791,22 +791,34 @@ impl Core {
                 Ok(json!({"forgot": forgot}))
             }
             // A fork's conversation for an agent that cannot copy its own
-            // (Cursor: `session_ref::fork_copies_chat`): the chat copied into
-            // the destination, the copy's id back for `agent --resume`.
+            // via CLI flags (Cursor copies its chat store; Antigravity runs
+            // native `/fork` in the origin pane so `id` is detached for the
+            // destination worktree).
             "agent.fork_chat" => {
                 let (agent, id, dir) = (str_param(&p, "agent"), str_param(&p, "session_id"), str_param(&p, "worktree_path"));
                 let (Some(agent), Some(id), Some(dir)) = (agent, id, dir) else {
                     return Reply::Value(Err(RpcError::invalid_params("agent, session_id and worktree_path required")));
                 };
-                if agent != "cursor" {
-                    return Reply::Value(Err(RpcError::invalid_params(format!("{agent} copies its own sessions"))));
-                }
-                // As Cursor will see it: getcwd, symlinks resolved.
+                // As the agent will see it: getcwd, symlinks resolved.
                 let cwd = std::fs::canonicalize(&dir).map(|d| d.to_string_lossy().into_owned()).unwrap_or(dir);
-                let root = hooks::titles::cursor_chats_root(&hooks::home_dir());
-                hooks::cursor_store::fork_chat(&root, &id, &cwd)
-                    .map(|session_id| json!({"session_id": session_id}))
-                    .map_err(RpcError::internal)
+                match agent.as_str() {
+                    "cursor" => {
+                        let root = hooks::titles::cursor_chats_root(&hooks::home_dir());
+                        hooks::cursor_store::fork_chat(&root, &id, &cwd)
+                            .map(|session_id| json!({"session_id": session_id}))
+                            .map_err(RpcError::internal)
+                    }
+                    "antigravity" => {
+                        let Some(pane_hint) = str_param(&p, "pane_id").or_else(|| str_param(&p, "pane_session_key")) else {
+                            return Reply::Value(Err(RpcError::invalid_params("pane_id required to fork an Antigravity session")));
+                        };
+                        let pane = self.resolve_pane(&pane_hint).unwrap_or(pane_hint);
+                        fork_antigravity_pane(&self, &pane, &id, &cwd)
+                            .map(|session_id| json!({"session_id": session_id}))
+                            .map_err(RpcError::internal)
+                    }
+                    _ => Err(RpcError::invalid_params(format!("{agent} copies its own sessions"))),
+                }
             }
             // The slash commands the pane's agent takes, for a composer to
             // complete (agent_commands.rs). Read-only: sending one is
@@ -3047,6 +3059,75 @@ fn confirm_question_review(pane: String) {
         }
         eprintln!("seahelm-core: review page never appeared for {pane}; left for the user");
     });
+}
+
+/// Fork a live Antigravity CLI session by issuing its native `/fork` slash
+/// command inside the origin pane's TUI. `/fork` switches the origin TUI onto
+/// a brand-new clone of the conversation and prints
+/// `Forked conversation. ... /resume <origin_id>`, leaving `<origin_id>`
+/// detached and intact for the destination worktree pane to resume.
+fn fork_antigravity_pane(core: &Core, pane: &str, origin_id: &str, destination: &str) -> Result<String, String> {
+    // Pre-trust the destination worktree so the forked `agy` starts straight
+    // into the conversation instead of pausing on the trust prompt.
+    crate::antigravity_trust::trust(std::path::Path::new(destination));
+
+    // Wait for the Esc-interrupted turn to settle before sending `/fork`.
+    let idle_deadline = Instant::now() + Duration::from_secs(8);
+    while core.pane_status(pane) == Some(AgentStatus::Running) && Instant::now() < idle_deadline {
+        std::thread::sleep(Duration::from_millis(150));
+    }
+
+    let before = seahelmd_screen_text(pane).unwrap_or_default();
+    let send = |bytes: &[u8]| {
+        seahelmd::client::request(pane, &seahelmd::proto::Msg::Send(bytes.to_vec()))
+            .map(|_| ())
+            .map_err(|e| format!("send to {pane}: {e}"))
+    };
+    // Clear any half-typed composer text, then submit `/fork`.
+    send(b"\x15")?;
+    std::thread::sleep(Duration::from_millis(60));
+    send(b"/fork")?;
+    std::thread::sleep(Duration::from_millis(150));
+    send(b"\r")?;
+
+    let confirm_deadline = Instant::now() + Duration::from_secs(8);
+    while Instant::now() < confirm_deadline {
+        std::thread::sleep(Duration::from_millis(150));
+        if let Some(after) = seahelmd_screen_text(pane) {
+            if antigravity_fork_confirmed(&before, &after, origin_id) {
+                return Ok(origin_id.to_string());
+            }
+        }
+    }
+    Err("Antigravity /fork did not confirm within 8s".into())
+}
+
+fn seahelmd_screen_text(session: &str) -> Option<String> {
+    let history = match seahelmd::client::request(session, &seahelmd::proto::Msg::History) {
+        Ok(seahelmd::proto::Msg::Text(t)) => t,
+        _ => String::new(),
+    };
+    let viewport = match seahelmd::client::request(session, &seahelmd::proto::Msg::Snapshot) {
+        Ok(seahelmd::proto::Msg::Text(t)) => serde_json::from_str::<Value>(&t)
+            .ok()
+            .and_then(|v| v.get("viewport").and_then(Value::as_str).map(str::to_string))
+            .unwrap_or_default(),
+        _ => String::new(),
+    };
+    let combined = format!("{history}\n{viewport}");
+    (!combined.trim().is_empty()).then_some(combined)
+}
+
+/// True once the Antigravity TUI prints a new `Forked conversation.` line
+/// or references `/resume <origin_id>` that was not already on screen.
+fn antigravity_fork_confirmed(before: &str, after: &str, origin_id: &str) -> bool {
+    let before_count = before.matches("Forked conversation.").count();
+    let after_count = after.matches("Forked conversation.").count();
+    if after_count > before_count {
+        return true;
+    }
+    let marker = format!("/resume {origin_id}");
+    !before.contains(&marker) && after.contains(&marker)
 }
 
 /// What a hook's bridge should print back to its agent: the suggestion

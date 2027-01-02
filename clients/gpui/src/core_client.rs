@@ -737,9 +737,13 @@ pub fn rename_pane(session: &str, title: &str) -> Result<Option<String>, String>
 }
 
 /// A Cursor chat copied into `worktree` for a fork to resume
-/// (`agent.fork_chat`): the copy's id.
-pub fn fork_chat(agent: &str, session_id: &str, worktree: &str) -> Result<String, String> {
-    let r = call("agent.fork_chat", json!({"agent": agent, "session_id": session_id, "worktree_path": worktree}))?;
+/// (`agent.fork_chat`): the session id to resume in the destination worktree.
+pub fn fork_chat(agent: &str, session_id: &str, worktree: &str, pane_id: Option<&str>) -> Result<String, String> {
+    let mut params = json!({"agent": agent, "session_id": session_id, "worktree_path": worktree});
+    if let Some(p) = pane_id.filter(|s| !s.is_empty()) {
+        params["pane_id"] = json!(p);
+    }
+    let r = call("agent.fork_chat", params)?;
     r.get("session_id").and_then(Value::as_str).map(str::to_string).ok_or_else(|| "agent.fork_chat answered no session_id".into())
 }
 
@@ -773,7 +777,7 @@ pub fn pane_facts() -> std::collections::HashMap<String, PaneFacts> {
     if let Ok(v) = call("agent.sessions", json!({})) {
         for (key, r) in v.get("agent_sessions").and_then(Value::as_object).into_iter().flatten() {
             let agent = r.get("agent").and_then(Value::as_str).unwrap_or_default();
-            let forks = matches!(agent, "claude" | "cursor" | "grok") && r.get("kind").and_then(Value::as_str) == Some("id");
+            let forks = matches!(agent, "claude" | "cursor" | "grok" | "antigravity") && r.get("kind").and_then(Value::as_str) == Some("id");
             if let (true, Some(f), Some(id)) = (forks, out.get_mut(key), r.get("session_id").and_then(Value::as_str)) {
                 f.fork_session = Some(id.to_string());
                 f.fork_agent = agent.to_string();

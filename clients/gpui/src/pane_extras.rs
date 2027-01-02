@@ -88,6 +88,9 @@ pub fn fork_command(agent: &str, id: &str, branch: &str, yolo: bool, windows: bo
     if agent == "grok" {
         return format!("grok --resume {} --fork-session{}", q(id), if yolo { " --always-approve" } else { "" });
     }
+    if agent == "antigravity" {
+        return format!("agy --conversation {}{}", q(id), if yolo { " --dangerously-skip-permissions" } else { "" });
+    }
     let mut line = format!("claude --resume {} --fork-session", q(id));
     if !branch.is_empty() {
         line += &format!(" --name {}", q(branch));
@@ -102,10 +105,20 @@ pub fn fork_command(agent: &str, id: &str, branch: &str, yolo: bool, windows: bo
 /// Its transcript ends on the call that forked it, so it is told not to
 /// fork or move again.
 pub fn continue_prompt(destination: &str) -> String {
-    format!(
+    continue_prompt_for(destination, "claude")
+}
+
+pub fn continue_prompt_for(destination: &str, agent: &str) -> String {
+    let mut prompt = format!(
         "You have been forked into a new pane whose working directory is {destination}, the worktree you were working in. \
          Continue the task from where you left off, here. The fork is done: do not run `seahelm pane fork` or `seahelm pane move` again."
-    )
+    );
+    if agent == "antigravity" {
+        prompt.push_str(&format!(
+            " Note: your shell's default working directory may still point to the original checkout; always run commands and edit files inside {destination}."
+        ));
+    }
+    prompt
 }
 
 /// A fork to make: pane `leaf` of worktree `id` (fleet row ids), into
@@ -234,20 +247,21 @@ impl Workspace {
     fn fork_into(&mut self, fork: Fork, cx: &mut Context<Self>) {
         let Some(dest_item) = self.fleet.find(&fork.dest).cloned() else { return };
         // The original's turn stops; its session and transcript stay.
-        if let Some(view) = self.panes.get(&fork.id).and_then(|p| p.views.get(&fork.leaf)) {
-            view.read(cx).send_bytes(b"\x1b");
-        }
+        let origin_pane = self.panes.get(&fork.id).and_then(|p| p.views.get(&fork.leaf)).map(|v| {
+            v.read(cx).send_bytes(b"\x1b");
+            pane_session(&fork.id, fork.leaf)
+        });
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(FORK_SETTLE).await;
             let mut fork = fork;
-            // Cursor's chat is copied into the destination first, after the
-            // Esc has settled, and the fork resumes the copy.
-            if fork.agent == "cursor" {
-                let (agent, sid, dir) = (fork.agent.clone(), fork.session_id.clone(), dest_item.worktree_path.clone());
-                match cx.background_executor().spawn(async move { core_client::fork_chat(&agent, &sid, &dir) }).await {
+            // Cursor copies its chat into the destination; Antigravity issues
+            // native `/fork` in the origin pane once Esc has settled.
+            if fork.agent == "cursor" || fork.agent == "antigravity" {
+                let (agent, sid, dir, pane) = (fork.agent.clone(), fork.session_id.clone(), dest_item.worktree_path.clone(), origin_pane.clone());
+                match cx.background_executor().spawn(async move { core_client::fork_chat(&agent, &sid, &dir, pane.as_deref()) }).await {
                     Ok(copy) => fork.session_id = copy,
                     Err(e) => {
-                        eprintln!("seahelm-gpui: fork: copying the Cursor chat failed: {e}");
+                        eprintln!("seahelm-gpui: fork: preparing {} session failed: {e}", fork.agent);
                         return;
                     }
                 }
@@ -263,7 +277,8 @@ impl Workspace {
         let windows = cfg!(windows);
         let mut line = fork_command(agent, session_id, branch, crate::user_config::flag("agent_yolo"), windows);
         if carry_on {
-            line = format!("{line} {}", quote(&continue_prompt(&dest_item.worktree_path), windows));
+            let flag = if agent == "antigravity" { " -i" } else { "" };
+            line = format!("{line}{flag} {}", quote(&continue_prompt_for(&dest_item.worktree_path, agent), windows));
         }
         // A leaf whose session name is free: the destination's first if it
         // has no panes and nothing holds that name, else a new split.
@@ -555,5 +570,9 @@ mod tests {
         assert_eq!(fork_command("cursor", "copy-1", "task/x", true, false), "agent --resume 'copy-1' --yolo");
         assert_eq!(fork_command("grok", "abc-1", "task/x", false, false), "grok --resume 'abc-1' --fork-session");
         assert_eq!(fork_command("grok", "abc-1", "task/x", true, false), "grok --resume 'abc-1' --fork-session --always-approve");
+        assert_eq!(fork_command("antigravity", "abc-1", "task/x", false, false), "agy --conversation 'abc-1'");
+        assert_eq!(fork_command("antigravity", "abc-1", "task/x", true, false), "agy --conversation 'abc-1' --dangerously-skip-permissions");
+        assert!(continue_prompt_for("/w/wt", "antigravity").contains("always run commands and edit files inside /w/wt"));
+        assert!(!continue_prompt_for("/w/wt", "claude").contains("default working directory"));
     }
 }
