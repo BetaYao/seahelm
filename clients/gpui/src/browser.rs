@@ -258,8 +258,16 @@ impl Workspace {
         true
     }
 
-    fn browser_on_screen(&self) -> bool {
+    pub(super) fn browser_on_screen(&self) -> bool {
         self.browser_docked() || self.browser_drawer()
+    }
+
+    pub(super) fn browser_has_open_tabs(&self, worktree: &str) -> bool {
+        if let Some(pane) = self.browsers.get(worktree) {
+            !pane.tabs.is_empty()
+        } else {
+            self.browser_saved.get(worktree).is_some_and(|s| !s.tabs.is_empty())
+        }
     }
 
     /// The column's laid-out width in a window this wide.
@@ -268,12 +276,10 @@ impl Workspace {
         column_width(self.browser_width, window, fleet)
     }
 
-    /// The selected worktree's path, whose Browser the column shows.
+    /// The active worktree's path, whose Browser the column shows (or First
+    /// Mate's workspace dir while the full-window First Mate chat is open).
     fn browser_worktree(&self) -> Option<String> {
-        self.selected
-            .as_deref()
-            .and_then(|id| self.fleet.find(id))
-            .map(|i| i.worktree_path.clone())
+        self.active_context_worktree()
     }
 
     /// A worktree's Browser, put back from disk the first time it is asked for.

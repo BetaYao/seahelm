@@ -35,6 +35,8 @@ mod pane_menu;
 mod browser;
 #[path = "first_mate_panel.rs"]
 mod first_mate_panel;
+#[path = "first_mate_chat.rs"]
+mod first_mate_chat;
 pub use worktree_menu::CancelSheet;
 use worktree_menu::{NewWorktree, RowMenu};
 use crate::schedules_panel::{self, SchedulesPanel};
@@ -761,6 +763,17 @@ impl Workspace {
         self.selected.as_deref().and_then(|id| self.fleet.find(id)).map(|i| i.worktree_path.clone())
     }
 
+    /// The worktree context for the Files sidebar and right-hand Browser:
+    /// `~/.config/seahelm/first-mate` while First Mate's full conversation page
+    /// is open, otherwise the selected worktree.
+    pub(super) fn active_context_worktree(&self) -> Option<String> {
+        if self.first_mate_panel.full_page {
+            Some(first_mate_chat::ensure_first_mate_dir())
+        } else {
+            self.selected_worktree()
+        }
+    }
+
     fn answer_card(&mut self, id: String, index: usize, cx: &mut Context<Self>) {
         notify::log("card.answer", serde_json::json!({"id": id, "index": index}));
         self.submit_card(id.clone(), cx, move || core_client::answer_card(&id, index));
@@ -791,8 +804,14 @@ impl Workspace {
         .detach();
     }
 
-    /// A card's button took the click; typing goes back to the terminal.
+    /// A card's button took the click; typing goes back to the active surface
+    /// (First Mate composer when full-window chat is open, else the terminal).
     fn refocus_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.first_mate_panel.full_page {
+            let focus = self.first_mate_panel.composer.read(cx).focus_handle(cx);
+            window.focus(&focus, cx);
+            return;
+        }
         if let Some(id) = self.selected.clone() {
             self.focus_focused(&id, window, cx);
         }
@@ -919,7 +938,7 @@ impl Workspace {
 
     fn set_side(&mut self, tab: Option<SideTab>, cx: &mut Context<Self>) {
         self.side_tab = tab;
-        let wt = self.selected_worktree();
+        let wt = self.active_context_worktree();
         self.side_panel.update(cx, |p, cx| match tab {
             Some(SideTab::Files) => p.show(wt, cx),
             _ => p.hide(cx),
@@ -959,9 +978,11 @@ impl Workspace {
         if !self.first_mate_panel.pinned {
             self.first_mate_panel.open = false;
         }
+        let left_first_mate = self.first_mate_panel.full_page;
+        self.first_mate_panel.full_page = false;
         self.set_gateway_open(false, cx);
         self.settings_open = false;
-        if self.selected.as_deref() != Some(id.as_str()) {
+        if left_first_mate || self.selected.as_deref() != Some(id.as_str()) {
             self.browser_drawer_open = false;
             self.browser_maximized = false;
         }
@@ -972,9 +993,9 @@ impl Workspace {
         cx.notify();
     }
 
-    /// The panel follows the selected worktree.
+    /// The panel follows the active context (First Mate docs dir or selected worktree).
     fn side_follow(&mut self, cx: &mut Context<Self>) {
-        let wt = self.selected_worktree();
+        let wt = self.active_context_worktree();
         self.side_panel.update(cx, |p, cx| p.set_worktree(wt, cx));
     }
 
@@ -1138,9 +1159,11 @@ impl Workspace {
         if !self.first_mate_panel.pinned {
             self.first_mate_panel.open = false;
         }
+        let left_first_mate = self.first_mate_panel.full_page;
+        self.first_mate_panel.full_page = false;
         self.set_gateway_open(false, cx);
         self.settings_open = false;
-        if self.selected.as_deref() != Some(id.as_str()) {
+        if left_first_mate || self.selected.as_deref() != Some(id.as_str()) {
             self.browser_drawer_open = false;
             self.browser_maximized = false;
         }
@@ -1908,10 +1931,12 @@ impl Render for Workspace {
         let selected = self.selected.clone().filter(|id| self.fleet.find(id).is_some());
         let body = if self.settings_open {
             Some(self.settings_body(cx))
+        } else if self.first_mate_panel.full_page {
+            Some(self.render_first_mate_full_chat(cx))
         } else {
             selected.as_deref().map(|id| self.panes_body(id, window, cx))
         };
-        let pane_tabs = if self.settings_open {
+        let pane_tabs = if self.settings_open || self.first_mate_panel.full_page {
             None
         } else {
             selected.as_deref().and_then(|id| self.compact_pane_strip(id, cx))
@@ -1935,7 +1960,11 @@ impl Render for Workspace {
             }
         }
         if self.needs_focus && !self.settings_open && !self.first_mate_panel.open {
-            if let Some(id) = selected.as_deref() {
+            if self.first_mate_panel.full_page {
+                let focus = self.first_mate_panel.composer.read(cx).focus_handle(cx);
+                window.focus(&focus, cx);
+                self.needs_focus = false;
+            } else if let Some(id) = selected.as_deref() {
                 if self.focus_focused(id, window, cx) {
                     self.needs_focus = false;
                 }
@@ -1945,6 +1974,7 @@ impl Render for Workspace {
         self.focus_browser_if_asked(window, cx);
         let title: SharedString = match selected.as_deref().and_then(|id| self.fleet.find(id)) {
             _ if self.settings_open => "Settings".into(),
+            _ if self.first_mate_panel.full_page => "First Mate".into(),
             Some(item) => item.title.clone().into(),
             None => "Seahelm".into(),
         };
@@ -1981,7 +2011,7 @@ impl Render for Workspace {
                 w.flip_sidebar();
                 cx.notify();
             }))
-            .on_action(cx.listener(|w, _: &ToggleFirstMate, window, cx| w.toggle_first_mate_panel(window, cx)))
+            .on_action(cx.listener(|w, _: &ToggleFirstMate, window, cx| w.toggle_first_mate_chat(window, cx)))
             // The macOS app's cmd+p opens First Mate's floating panel and
             // focuses its composer (never closes it).
             .on_action(cx.listener(|w, _: &CommandPalette, window, cx| {
@@ -2249,7 +2279,7 @@ impl Workspace {
     }
 
     fn row(&self, item: &Item, now: f64, cx: &mut Context<Self>) -> impl IntoElement {
-        let selected = self.selected.as_deref() == Some(item.id.as_str());
+        let selected = !self.first_mate_panel.full_page && self.selected.as_deref() == Some(item.id.as_str());
         let menu_on = self.row_menu.as_ref().is_some_and(|m| m.is_on(&item.id));
         let panes = self.panes.get(&item.id).map_or(0, |p| p.views.len());
         let stats = self.git.get(&item.worktree_path);

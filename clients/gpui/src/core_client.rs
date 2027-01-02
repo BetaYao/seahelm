@@ -509,6 +509,25 @@ pub fn first_mate_messages() -> Vec<TimelineMessage> {
         .collect()
 }
 
+/// Earlier page of First Mate's conversation timeline (`message.history`).
+pub fn first_mate_history(before_seq: u64, limit: usize) -> (Vec<TimelineMessage>, bool) {
+    let Ok(v) = call(
+        "message.history",
+        json!({"pane_id": FIRST_MATE_SESSION, "before_seq": before_seq, "limit": limit}),
+    ) else {
+        return (Vec::new(), false);
+    };
+    let msgs = v
+        .get("messages")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(parse_timeline_message)
+        .collect();
+    let has_more = v.get("has_more").and_then(Value::as_bool).unwrap_or(false);
+    (msgs, has_more)
+}
+
 #[derive(Clone, Debug)]
 pub enum MessageStreamItem {
     Connected,
