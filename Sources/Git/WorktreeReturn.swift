@@ -304,9 +304,10 @@ enum WorktreeReturnAssessor {
             if let baseRef, facts.unshippedCommits != 0 {
                 facts.squashMergedIntoBase = isSquashMerged(worktreePath: worktreePath, base: baseRef)
             }
-            facts.branchIsTrunk = !branch.isEmpty && (branch == baseName || ["main", "master"].contains(branch))
+            facts.branchIsTrunk = !branch.isEmpty
+                && (branch == baseName || ProjectBaseBranchStore.shared.isTrunkBranch(branch, in: worktreePath))
         } else {
-            facts.branchIsTrunk = ["main", "master"].contains(branch)
+            facts.branchIsTrunk = ProjectBaseBranchStore.shared.isTrunkBranch(branch, in: worktreePath)
         }
 
         if let url = GitProcess.run(["remote", "get-url", "origin"], in: worktreePath),
@@ -358,9 +359,20 @@ enum WorktreeReturnAssessor {
         return output.split(separator: "\n").filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }.count
     }
 
-    /// `main` or `master`, whichever origin has (or the checkout knows).
+    /// Project's configured default base branch, else `origin/HEAD`, else
+    /// `main` or `master` (whichever origin or the checkout knows).
     static func defaultBaseName(worktreePath: String) -> String? {
-        for name in ["main", "master"]
+        var candidates: [String] = []
+        if let cfg = ProjectBaseBranchStore.shared.configuredBase(forRepoOrWorktree: worktreePath) {
+            candidates.append(cfg)
+        }
+        if let oh = ProjectBaseBranchStore.originHeadBranch(in: worktreePath), !candidates.contains(oh) {
+            candidates.append(oh)
+        }
+        for fallback in ["main", "master"] where !candidates.contains(fallback) {
+            candidates.append(fallback)
+        }
+        for name in candidates
         where refExists("origin/\(name)", worktreePath: worktreePath) || refExists(name, worktreePath: worktreePath) {
             return name
         }

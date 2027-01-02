@@ -34,7 +34,9 @@ pub const REGENERABLE: &[&str] = &[
 /// How many ignored names a card spells out.
 pub const IGNORED_NAMES_CAP: usize = 8;
 
-/// Bases a branch is compared against, first that exists.
+/// Fallback bases a branch is compared against when no project default or
+/// `origin/HEAD` is present (`project_base::candidate_base_refs`).
+#[allow(dead_code)]
 pub const BASES: &[&str] = &["origin/main", "origin/master", "main", "master"];
 
 /// Read back from the observation log by the habits, so every field has a default.
@@ -203,8 +205,12 @@ impl Facts {
         f.last_commit_at = git(worktree, &["log", "-1", "--format=%ct", "HEAD"]).and_then(|s| s.trim().parse().ok());
         let latest = [f.last_commit_at, f.last_pane_activity_at].into_iter().flatten().fold(None, |a: Option<f64>, t| Some(a.map_or(t, |a| a.max(t))));
         f.idle_days = latest.map(|t| days(ctx.now - t));
-        if let Some(base) = BASES.iter().find(|b| git(worktree, &["rev-parse", "--verify", "--quiet", &format!("{b}^{{commit}}")]).is_some()) {
-            f.base = Some(base.to_string());
+        let candidate_bases = crate::project_base::candidate_base_refs(worktree);
+        if let Some(base) = candidate_bases
+            .iter()
+            .find(|b| git(worktree, &["rev-parse", "--verify", "--quiet", &format!("{b}^{{commit}}")]).is_some())
+        {
+            f.base = Some(base.clone());
             f.identical_to_base = identical_to(worktree, base);
         }
         f
@@ -229,9 +235,11 @@ fn unpushed(worktree: &Path, pr: Option<&PrStatus>, fetch: bool) -> (Option<u32>
     // In a local-only repository the base is the durable copy. Unknown
     // remote configuration stays conservative.
     let local_base = if git(worktree, &["remote"]).is_some_and(|s| s.trim().is_empty()) {
-        ["main", "master"].into_iter().find(|base| has_commit(worktree, base))
+        crate::project_base::candidate_local_bases(worktree)
+            .into_iter()
+            .find(|base| has_commit(worktree, base))
     } else { None };
-    if let Some(base) = local_base { args.push(base); }
+    if let Some(ref base) = local_base { args.push(base.as_str()); }
     let mut checked = false;
     let head = pr.and_then(|p| p.head_oid.as_deref().map(|o| (p.number, o)));
     if let Some((number, oid)) = head {

@@ -62,6 +62,10 @@ struct Config: Codable {
     var notificationSound: String
     /// Ask before quitting. Cleared by the alert's "Don't ask again" checkbox.
     var confirmBeforeQuit: Bool
+    /// Per-project default base branch overrides, keyed by repo root path
+    /// (e.g. `"/path/to/teamclu": "dev"`). Omitted repos use `origin/HEAD`
+    /// falling back to `main` / `master`.
+    var projectBaseBranches: [String: String]
     /// Protect the machine from runaway Claude/Codex process trees.
     var agentMemoryGuard: AgentMemoryGuardConfig
     /// Reclaim the render cost of panes that have been off screen a while.
@@ -100,6 +104,7 @@ struct Config: Codable {
         case enabledHookAgents = "enabled_hook_agents"
         case notificationSound = "notification_sound"
         case confirmBeforeQuit = "confirm_before_quit"
+        case projectBaseBranches = "project_base_branches"
         case agentMemoryGuard = "agent_memory_guard"
         case autoSleep = "auto_sleep"
     }
@@ -137,6 +142,7 @@ struct Config: Codable {
         enabledHookAgents = []
         notificationSound = "default"
         confirmBeforeQuit = true
+        projectBaseBranches = [:]
         agentMemoryGuard = .default
         autoSleep = .default
     }
@@ -193,6 +199,7 @@ struct Config: Codable {
         enabledHookAgents = container.lenient([String].self, forKey: .enabledHookAgents) ?? []
         notificationSound = container.lenient(String.self, forKey: .notificationSound) ?? "default"
         confirmBeforeQuit = container.lenient(Bool.self, forKey: .confirmBeforeQuit) ?? true
+        projectBaseBranches = container.lenient([String: String].self, forKey: .projectBaseBranches) ?? [:]
         agentMemoryGuard = container.lenient(AgentMemoryGuardConfig.self, forKey: .agentMemoryGuard) ?? .default
         autoSleep = container.lenient(AutoSleepConfig.self, forKey: .autoSleep) ?? .default
     }

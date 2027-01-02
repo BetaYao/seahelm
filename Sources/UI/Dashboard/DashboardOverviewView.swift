@@ -49,6 +49,9 @@ final class DashboardOverviewView: NSView {
     /// Right-click "Close Project…" on a project group header. Untracks the repo
     /// and tears down its sessions; worktrees stay on disk.
     var onCloseProject: ((String) -> Void)?
+    /// Right-click "Default Base Branch" on a project group header. Args: the
+    /// repo root path and the chosen branch name (`nil` resets to Auto).
+    var onSetProjectBaseBranch: ((String, String?) -> Void)?
     var onGroupingChanged: (() -> Void)?
     /// The "+" on a project group header was clicked. Args: the project title,
     /// the button's rect in this view's coordinates, and this view (the popover's
@@ -138,7 +141,7 @@ final class DashboardOverviewView: NSView {
     /// rebuilt with the rows on every render.
     private var addWorktreeProjects: [String] = []
     /// Tag → project for the close-project buttons, rebuilt on every full render.
-    private var closeProjectProjects: [String] = []
+    private var projectMenuTargets: [(project: String, repoPath: String?)] = []
     /// Seam, so a test can describe a fleet with an integration checkout
     /// without writing into the user's real config directory. Existing
     /// checkouts are still recognised (sorted, left out of status / time
@@ -502,7 +505,7 @@ final class DashboardOverviewView: NSView {
         paneRowViewsByStationID = [:]
         renderedGroupTitles = []
         addWorktreeProjects = []
-        closeProjectProjects = []
+        projectMenuTargets = []
         revealedRowID = nil
 
         for (groupIndex, group) in groups.enumerated() {
@@ -594,7 +597,14 @@ final class DashboardOverviewView: NSView {
                 }
                 return "\(item.id){\(paneIDs.joined(separator: ","))}"
             }
-            return "\(String(describing: group.id))|\(group.title)|\(rows.joined(separator: ";"))"
+            let baseTag: String
+            if case .repository = group.id,
+               let mainPath = group.items.first(where: \.isMainWorktree)?.path {
+                baseTag = ProjectBaseBranchStore.shared.configuredBase(forMainRepo: mainPath) ?? ""
+            } else {
+                baseTag = ""
+            }
+            return "\(String(describing: group.id))|\(group.title)|\(baseTag)|\(rows.joined(separator: ";"))"
         }.joined(separator: "||")
     }
 
@@ -746,10 +756,10 @@ final class DashboardOverviewView: NSView {
         stack.arrangedSubviews
             .compactMap { ($0 as? GroupHeaderView)?.projectNameForTesting }
     }
-    /// Project titles behind the rendered "close project" buttons, in group order.
+    /// Project titles behind the rendered project-more buttons, in group order.
     var closeProjectButtonsForTesting: [String] {
         headerButtons(matching: Self.closeProjectButtonIdentifier)
-            .compactMap { closeProjectProjects[safeIndex: $0.tag] }
+            .compactMap { projectMenuTargets[safeIndex: $0.tag]?.project }
     }
     func simulateCloseProjectForTesting(_ project: String) {
         onCloseProject?(project)
@@ -836,51 +846,136 @@ final class DashboardOverviewView: NSView {
             title.font = AppFont.mono(size: 11, weight: .semibold)
             title.textColor = Self.inkDim
             title.lineBreakMode = .byTruncatingTail
+            title.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
             views.append(title)
         }
 
         // Project groups (Group by Project / Expand All Panes) carry a trailing
-        // "+" that opens the helm prefilled with `/worktree @<project>`.
+        // "+" that opens the helm prefilled with `/worktree @<project>`, and
+        // show a subtle base-branch tag when explicitly overridden (e.g. `dev`).
         var trailingButtons: [NSButton] = []
+        let projectName: String?
+        let repoPath: String?
         if case .repository = group.id {
+            projectName = group.title
+            let mainPath = group.items.first(where: \.isMainWorktree)?.path
+            let resolvedRepo = mainPath ?? group.items.first.map { ProjectBaseBranchStore.mainRepoPath(for: $0.path) }
+            repoPath = resolvedRepo
+            if let resolvedRepo, let configured = ProjectBaseBranchStore.shared.configuredBase(forMainRepo: resolvedRepo) {
+                let badge = NSTextField(labelWithString: configured)
+                badge.font = AppFont.mono(size: 10)
+                badge.textColor = Self.inkFaint
+                badge.lineBreakMode = .byTruncatingTail
+                badge.setContentHuggingPriority(.required, for: .horizontal)
+                views.append(badge)
+            }
             let spacer = NSView()
+            spacer.translatesAutoresizingMaskIntoConstraints = false
+            spacer.heightAnchor.constraint(equalToConstant: 1).isActive = true
             spacer.setContentHuggingPriority(.defaultLow - 1, for: .horizontal)
+            spacer.setContentCompressionResistancePriority(.init(1), for: .horizontal)
             views.append(spacer)
             trailingButtons.append(makeAddWorktreeButton(project: group.title))
-            trailingButtons.append(makeCloseProjectButton(project: group.title))
+            trailingButtons.append(makeProjectMoreButton(project: group.title, repoPath: resolvedRepo))
             views.append(contentsOf: trailingButtons)
+        } else {
+            projectName = nil
+            repoPath = nil
         }
 
         let row = NSStackView(views: views)
         row.orientation = .horizontal
-        row.spacing = 7
+        row.spacing = 4
         row.alignment = .centerY
-        row.edgeInsets = NSEdgeInsets(top: topGap, left: 0, bottom: 7, right: 0)
+        row.edgeInsets = NSEdgeInsets(top: topGap, left: 0, bottom: 5, right: 0)
         for button in trailingButtons {
+            button.translatesAutoresizingMaskIntoConstraints = false
+            button.widthAnchor.constraint(equalToConstant: 20).isActive = true
+            button.heightAnchor.constraint(equalToConstant: 20).isActive = true
             button.setContentHuggingPriority(.required, for: .horizontal)
             button.setContentCompressionResistancePriority(.required, for: .horizontal)
         }
 
-        let projectName: String?
-        if case .repository = group.id {
-            projectName = group.title
-        } else {
-            projectName = nil
+        let header = GroupHeaderView(contentRow: row, projectName: projectName, repoPath: repoPath)
+        header.menuProvider = { [weak self] project, repo in
+            self?.buildProjectMenu(project: project, repoPath: repo)
         }
-        let header = GroupHeaderView(contentRow: row, projectName: projectName)
-        header.onCloseProject = { [weak self] project in self?.onCloseProject?(project) }
         return header
     }
 
-    /// Project group header — carries a context menu to close/untrack the repo.
+    /// Builds the project menu shared by the trailing `⋯` button and header
+    /// right-click: Default Base Branch picker + Close Project….
+    private func buildProjectMenu(project: String, repoPath: String?) -> NSMenu {
+        let menu = NSMenu()
+        if let repoPath, !repoPath.isEmpty {
+            let current = ProjectBaseBranchStore.shared.configuredBase(forRepoOrWorktree: repoPath)
+            let detected = ProjectBaseBranchStore.originHeadBranch(in: repoPath)
+            let branches = ProjectBaseBranchStore.orderedBranchesForMenu(
+                WorktreeCreator.listBranches(repoPath: repoPath)
+            )
+
+            let baseMenu = NSMenu()
+            let autoTitle = detected.map { "Auto (\($0))" } ?? "Auto (origin/HEAD)"
+            let autoItem = NSMenuItem(title: autoTitle, action: #selector(selectProjectBaseBranchMenuItem(_:)), keyEquivalent: "")
+            autoItem.target = self
+            autoItem.representedObject = ProjectBaseBranchChoice(repoPath: repoPath, branch: nil)
+            autoItem.state = current == nil ? .on : .off
+            baseMenu.addItem(autoItem)
+
+            if !branches.isEmpty {
+                baseMenu.addItem(.separator())
+                for branch in branches {
+                    let branchItem = NSMenuItem(title: branch, action: #selector(selectProjectBaseBranchMenuItem(_:)), keyEquivalent: "")
+                    branchItem.target = self
+                    branchItem.representedObject = ProjectBaseBranchChoice(repoPath: repoPath, branch: branch)
+                    branchItem.state = current == branch ? .on : .off
+                    baseMenu.addItem(branchItem)
+                }
+            }
+
+            let submenuTitle = current.map { "Default Base Branch (\($0))" } ?? "Default Base Branch"
+            let parentItem = NSMenuItem(title: submenuTitle, action: nil, keyEquivalent: "")
+            parentItem.submenu = baseMenu
+            menu.addItem(parentItem)
+            menu.addItem(.separator())
+        }
+        let closeItem = NSMenuItem(title: "Close Project…", action: #selector(closeProjectMenuItem(_:)), keyEquivalent: "")
+        closeItem.target = self
+        closeItem.representedObject = project
+        menu.addItem(closeItem)
+        return menu
+    }
+
+    private final class ProjectBaseBranchChoice: NSObject {
+        let repoPath: String
+        let branch: String?
+        init(repoPath: String, branch: String?) {
+            self.repoPath = repoPath
+            self.branch = branch
+        }
+    }
+
+    @objc private func selectProjectBaseBranchMenuItem(_ sender: NSMenuItem) {
+        guard let choice = sender.representedObject as? ProjectBaseBranchChoice else { return }
+        onSetProjectBaseBranch?(choice.repoPath, choice.branch)
+    }
+
+    @objc private func closeProjectMenuItem(_ sender: NSMenuItem) {
+        guard let project = sender.representedObject as? String else { return }
+        onCloseProject?(project)
+    }
+
+    /// Project group header — also exposes the project menu on right-click.
     private final class GroupHeaderView: NSView {
-        var onCloseProject: ((String) -> Void)?
+        var menuProvider: ((String, String?) -> NSMenu?)?
         private let projectName: String?
+        private let repoPath: String?
         private let contentRow: NSStackView
 
-        init(contentRow: NSStackView, projectName: String?) {
+        init(contentRow: NSStackView, projectName: String?, repoPath: String?) {
             self.contentRow = contentRow
             self.projectName = projectName
+            self.repoPath = repoPath
             super.init(frame: .zero)
             addSubview(contentRow)
             contentRow.translatesAutoresizingMaskIntoConstraints = false
@@ -901,23 +996,14 @@ final class DashboardOverviewView: NSView {
 
         override func menu(for event: NSEvent) -> NSMenu? {
             guard let projectName else { return nil }
-            let menu = NSMenu()
-            let item = NSMenuItem(title: "Close Project…", action: #selector(closeProjectAction), keyEquivalent: "")
-            item.target = self
-            menu.addItem(item)
-            return menu
-        }
-
-        @objc private func closeProjectAction() {
-            guard let projectName else { return }
-            onCloseProject?(projectName)
+            return menuProvider?(projectName, repoPath)
         }
     }
 
     /// Trailing "add worktree" affordance on a project group header. Equivalent
     /// to typing `/worktree @<project>` in the helm.
     private func makeAddWorktreeButton(project: String) -> NSButton {
-        let button = NSButton()
+        let button = HeaderIconButton()
         button.isBordered = false
         button.bezelStyle = .inline
         button.refusesFirstResponder = true
@@ -926,6 +1012,7 @@ final class DashboardOverviewView: NSView {
             button.image = image
             button.title = ""
             button.imagePosition = .imageOnly
+            button.imageScaling = .scaleNone
         } else {
             button.title = "+"
             button.font = AppFont.mono(size: 12)
@@ -950,37 +1037,82 @@ final class DashboardOverviewView: NSView {
         onAddWorktree?(project, sender.convert(sender.bounds, to: self), self)
     }
 
-    /// Trailing "close project" affordance on a project group header. Equivalent
-    /// to `/return @<project>` — untracks the repo and tears down its sessions.
-    private func makeCloseProjectButton(project: String) -> NSButton {
-        let button = NSButton()
+    /// Trailing "more" (`⋯`) affordance on a project group header: opens the
+    /// project menu (Default Base Branch + Close Project…).
+    private func makeProjectMoreButton(project: String, repoPath: String?) -> NSButton {
+        let button = HeaderIconButton()
         button.isBordered = false
         button.bezelStyle = .inline
         button.refusesFirstResponder = true
-        if let image = NSImage(systemSymbolName: "xmark", accessibilityDescription: nil)?
-            .withSymbolConfiguration(.init(pointSize: 11, weight: .medium)) {
+        if let image = NSImage(systemSymbolName: "ellipsis", accessibilityDescription: nil)?
+            .withSymbolConfiguration(.init(pointSize: 12, weight: .medium)) {
             button.image = image
             button.title = ""
             button.imagePosition = .imageOnly
+            button.imageScaling = .scaleNone
         } else {
-            button.title = "×"
+            button.title = "⋯"
             button.font = AppFont.mono(size: 12)
         }
         button.contentTintColor = Self.inkFaint
-        let description = "Close project \(project)"
+        let description = "More options for \(project)"
         button.toolTip = description
         button.setAccessibilityLabel(description)
         button.identifier = Self.closeProjectButtonIdentifier
         button.target = self
-        button.action = #selector(closeProjectClicked(_:))
-        button.tag = closeProjectProjects.count
-        closeProjectProjects.append(project)
+        button.action = #selector(projectMoreClicked(_:))
+        button.tag = projectMenuTargets.count
+        projectMenuTargets.append((project, repoPath))
         return button
     }
 
-    @objc private func closeProjectClicked(_ sender: NSButton) {
-        guard let project = closeProjectProjects[safeIndex: sender.tag] else { return }
-        onCloseProject?(project)
+    /// Fixed-size rounded-hover icon button for project group header actions
+    /// (`+` and `⋯`) so thin glyphs like `ellipsis` always have a reliable
+    /// 20×20pt hit target and clear hover feedback across every project row.
+    private final class HeaderIconButton: NSButton {
+        private var tracking: NSTrackingArea?
+        private var hovered = false { didSet { updateAppearance() } }
+
+        override init(frame frameRect: NSRect) {
+            super.init(frame: frameRect)
+            wantsLayer = true
+            layer?.cornerRadius = 5
+        }
+        required init?(coder: NSCoder) { fatalError() }
+
+        override func updateTrackingAreas() {
+            super.updateTrackingAreas()
+            if let tracking { removeTrackingArea(tracking) }
+            let area = NSTrackingArea(
+                rect: bounds,
+                options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+                owner: self,
+                userInfo: nil
+            )
+            addTrackingArea(area)
+            tracking = area
+        }
+
+        override func mouseEntered(with event: NSEvent) {
+            hovered = true
+        }
+
+        override func mouseExited(with event: NSEvent) {
+            hovered = false
+        }
+
+        private func updateAppearance() {
+            layer?.backgroundColor = hovered
+                ? NSColor.labelColor.withAlphaComponent(0.08).cgColor
+                : NSColor.clear.cgColor
+            contentTintColor = hovered ? DashboardOverviewView.ink : DashboardOverviewView.inkFaint
+        }
+    }
+
+    @objc private func projectMoreClicked(_ sender: NSButton) {
+        guard let target = projectMenuTargets[safeIndex: sender.tag] else { return }
+        let menu = buildProjectMenu(project: target.project, repoPath: target.repoPath)
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: sender.bounds.maxY + 2), in: sender)
     }
 
     // MARK: - Fleet row

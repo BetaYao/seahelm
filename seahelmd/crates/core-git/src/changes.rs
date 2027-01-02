@@ -126,20 +126,58 @@ pub fn freshest_trunk(wt: &str, name: &str) -> Option<String> {
     }
 }
 
+/// The branch `origin/HEAD` points to (`"dev"` for `origin/dev`), if set.
+pub fn origin_head_branch(wt: &str) -> Option<String> {
+    let raw = run::line(wt, &["symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"])?;
+    let name = raw.trim().strip_prefix("origin/").unwrap_or(raw.trim());
+    (!name.is_empty() && name != "HEAD").then(|| name.to_string())
+}
+
 /// What seahelm recorded when it made the worktree beats guessing at a
 /// trunk name (a worktree stacked on another branch has a base no trunk
 /// name can name), except that a recorded local trunk is whichever of its
 /// two refs is fresher. A recorded base that no longer resolves falls
-/// through to the trunk guess.
+/// through to the project default, `origin/HEAD`, then `main`/`master`.
 pub fn resolve_base_ref(wt: &str, recorded: Option<&str>) -> Option<String> {
+    resolve_base_ref_with_default(wt, recorded, None)
+}
+
+pub fn resolve_base_ref_with_default(
+    wt: &str,
+    recorded: Option<&str>,
+    project_default: Option<&str>,
+) -> Option<String> {
+    let project_clean = project_default
+        .map(|s| branch_name(s.trim()))
+        .filter(|s| !s.is_empty());
+    let origin_head = origin_head_branch(wt);
+
+    let is_trunk = |name: &str| {
+        name == "main"
+            || name == "master"
+            || project_clean == Some(name)
+            || origin_head.as_deref() == Some(name)
+    };
+
     if let Some(recorded) = recorded.map(str::trim).filter(|r| !r.is_empty()) {
-        if recorded == "main" || recorded == "master" {
-            if let Some(t) = freshest_trunk(wt, recorded) {
+        let bare = branch_name(recorded);
+        if is_trunk(bare) {
+            if let Some(t) = freshest_trunk(wt, bare) {
                 return Some(t);
             }
         }
         if ref_exists(wt, recorded) {
             return Some(recorded.to_string());
+        }
+    }
+    if let Some(name) = project_clean {
+        if let Some(t) = freshest_trunk(wt, name) {
+            return Some(t);
+        }
+    }
+    if let Some(name) = origin_head.as_deref() {
+        if let Some(t) = freshest_trunk(wt, name) {
+            return Some(t);
         }
     }
     ["main", "master"]
@@ -298,6 +336,16 @@ pub fn branch_changes(
     recorded_base: Option<&str>,
     merged: MergedProvider,
 ) -> BranchChanges {
+    branch_changes_with_default(wt, limit, recorded_base, None, merged)
+}
+
+pub fn branch_changes_with_default(
+    wt: &str,
+    limit: usize,
+    recorded_base: Option<&str>,
+    project_default: Option<&str>,
+    merged: MergedProvider,
+) -> BranchChanges {
     let uncommitted = uncommitted(wt);
     let mut basis = Basis::WorkingTree;
     let mut committed = Vec::new();
@@ -305,7 +353,7 @@ pub fn branch_changes(
     let mut anchor = None;
     let mut fetched_at = None;
 
-    if let Some(base_ref) = resolve_base_ref(wt, recorded_base) {
+    if let Some(base_ref) = resolve_base_ref_with_default(wt, recorded_base, project_default) {
         if let Some(mb) = merge_base(wt, &base_ref) {
             fetched_at = last_fetch(wt, &base_ref);
             if let Some(pr) = merged_head(wt, &base_ref, merged) {
@@ -383,7 +431,18 @@ pub fn snapshot(
     recorded_base: Option<&str>,
     merged: MergedProvider,
 ) -> Snapshot {
-    let branch = branch_changes(wt, limit, recorded_base, merged);
+    snapshot_with_default(wt, limit, selected, recorded_base, None, merged)
+}
+
+pub fn snapshot_with_default(
+    wt: &str,
+    limit: usize,
+    selected: Option<&str>,
+    recorded_base: Option<&str>,
+    project_default: Option<&str>,
+    merged: MergedProvider,
+) -> Snapshot {
+    let branch = branch_changes_with_default(wt, limit, recorded_base, project_default, merged);
     let files: Vec<ChangedFile> = match selected {
         Some(sel) => branch
             .files
@@ -676,7 +735,15 @@ pub fn uncommitted_stats(wt: &str) -> Stats {
 /// HEAD's and the base's commits, the key a committed-lines answer holds
 /// for. None without a base.
 pub fn committed_key(wt: &str, recorded_base: Option<&str>) -> Option<(String, String)> {
-    let base_ref = resolve_base_ref(wt, recorded_base)?;
+    committed_key_with_default(wt, recorded_base, None)
+}
+
+pub fn committed_key_with_default(
+    wt: &str,
+    recorded_base: Option<&str>,
+    project_default: Option<&str>,
+) -> Option<(String, String)> {
+    let base_ref = resolve_base_ref_with_default(wt, recorded_base, project_default)?;
     let shas = run::text(wt, &["rev-parse", "HEAD", &base_ref])?
         .split_whitespace()
         .collect::<Vec<_>>()

@@ -38,7 +38,7 @@ mod first_mate_panel;
 #[path = "first_mate_chat.rs"]
 mod first_mate_chat;
 pub use worktree_menu::CancelSheet;
-use worktree_menu::{NewWorktree, RowMenu};
+use worktree_menu::{GroupMenu, NewWorktree, RowMenu};
 use crate::schedules_panel::{self, SchedulesPanel};
 use crate::side_panel::{self, SidePanel};
 
@@ -227,6 +227,10 @@ pub struct Workspace {
     new_worktree: Option<NewWorktree>,
     /// A row's right-click menu, while open.
     row_menu: Option<RowMenu>,
+    /// A project group header's right-click menu, while open.
+    group_menu: Option<GroupMenu>,
+    /// Per-project default base branch overrides (`project_base_branches` in `config.json`).
+    project_base_branches: HashMap<String, String>,
     /// The "Rename pane" sheet, while open.
     rename_pane: Option<pane_extras::RenamePane>,
     /// Settings is in the main area.
@@ -349,6 +353,8 @@ impl Workspace {
             _side_closed: side_closed,
             new_worktree: None,
             row_menu: None,
+            group_menu: None,
+            project_base_branches: crate::user_config::project_base_branches(),
             rename_pane: None,
             settings_open: false,
             settings_section: SettingsSection::General,
@@ -2268,7 +2274,17 @@ impl Workspace {
         let now = fleet::now();
         for (gi, group) in self.display_groups(now).iter().enumerate() {
             let project = (!group.path.is_empty()).then(|| (group.path.clone(), group.title.clone()));
-            list = list.child(group_header(&group.title, gi == 0, group.items.len() >= 3, project, cx));
+            let base_override = (!group.path.is_empty())
+                .then(|| crate::user_config::lookup_project_base(&self.project_base_branches, &group.path))
+                .flatten();
+            list = list.child(group_header(
+                &group.title,
+                gi == 0,
+                group.items.len() >= 3,
+                project,
+                base_override,
+                cx,
+            ));
             let mut rows = div().flex().flex_col().gap(px(4.));
             for item in &group.items {
                 rows = rows.child(self.row(item, now, cx));
@@ -3070,26 +3086,53 @@ fn chrome_icon(name: &str, active: bool) -> gpui::Div {
 
 /// `project` is the group's (main checkout, name) when the group is one
 /// project: then `+` makes a worktree in it and `×` takes it off the list.
-fn group_header(title: &str, first: bool, can_integrate: bool, project: Option<(String, String)>, cx: &mut Context<Workspace>) -> impl IntoElement {
+fn group_header(
+    title: &str,
+    first: bool,
+    can_integrate: bool,
+    project: Option<(String, String)>,
+    base_override: Option<String>,
+    cx: &mut Context<Workspace>,
+) -> impl IntoElement {
+    let right_click_project = project.clone();
     let buttons = project.map(|(path, name)| {
         let (p2, n2) = (path.clone(), name.clone());
         div()
             .flex()
             .flex_row()
-            .gap(px(7.))
+            .items_center()
+            .gap(px(2.))
             .child(
                 div()
                     .id(SharedString::from(format!("new-wt-{path}")))
+                    .size(px(20.))
+                    .rounded(px(4.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
                     .cursor_pointer()
+                    .hover(|s| s.bg(tokens::row_hover()))
                     .on_click(cx.listener(move |w, _: &ClickEvent, window, cx| w.open_new_worktree(path.clone(), name.clone(), window, cx)))
                     .child(glyph("plus", 11., tokens::ink_faint())),
             )
             .child(
                 div()
-                    .id(SharedString::from(format!("rm-project-{p2}")))
+                    .id(SharedString::from(format!("more-project-{p2}")))
+                    .size(px(20.))
+                    .rounded(px(4.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
                     .cursor_pointer()
-                    .on_click(cx.listener(move |w, _: &ClickEvent, window, cx| w.remove_project(p2.clone(), n2.clone(), window, cx)))
-                    .child(glyph("x", 11., tokens::ink_faint())),
+                    .hover(|s| s.bg(tokens::row_hover()))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |w, e: &MouseDownEvent, _, cx| {
+                            cx.stop_propagation();
+                            w.open_group_menu(p2.clone(), n2.clone(), e, cx);
+                        }),
+                    )
+                    .child(glyph("ellipsis", 12., tokens::ink_faint())),
             )
     });
     div()
@@ -3101,7 +3144,25 @@ fn group_header(title: &str, first: bool, can_integrate: bool, project: Option<(
         .flex_row()
         .items_center()
         .gap(px(7.))
+        .when_some(right_click_project, |d, (path, name)| {
+            d.on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |w, e: &MouseDownEvent, _, cx| {
+                    w.open_group_menu(path.clone(), name.clone(), e, cx);
+                }),
+            )
+        })
         .child(div().text_size(px(11.)).line_height(px(15.)).font_weight(FontWeight::SEMIBOLD).text_color(tokens::ink_dim()).child(title.to_string()))
+        .when_some(base_override, |d, b| {
+            d.child(
+                div()
+                    .font_family(MONO)
+                    .text_size(px(10.))
+                    .line_height(px(14.))
+                    .text_color(tokens::ink_faint())
+                    .child(b),
+            )
+        })
         .child(div().flex_1())
         .when(can_integrate, |d| d.child(glyph("merge", 11., tokens::ink_faint())))
         .when_some(buttons, |d, b| d.child(b))

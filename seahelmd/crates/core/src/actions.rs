@@ -419,7 +419,7 @@ fn worktree_create_with_hint(core: &Core, p: &Value, allow_hint: bool) -> RpcRes
         .map(|b| b.trim().trim_start_matches("origin/").to_string())
         .filter(|b| !b.is_empty() && !b.contains("HEAD"))
         .collect();
-    let base = ["main", "master"].into_iter().find(|b| branches.iter().any(|x| x == b)).map(str::to_string).or_else(|| branches.first().cloned()).unwrap_or_else(|| "main".into());
+    let (base_name, start_ref) = crate::project_base::resolve_creation_base(&repo, &branches);
     let issue = if allow_hint && !s(p,"branch_hint").is_empty() { None } else {
         crate::first_mate::routing::linked_issue(&s(p,"prompt"), &crate::first_mate::routing::remotes(&main_repo))
     };
@@ -450,12 +450,13 @@ fn worktree_create_with_hint(core: &Core, p: &Value, allow_hint: bool) -> RpcRes
         .arg(&repo)
         .args(["worktree", "add", "-b", &branch])
         .arg(&path)
-        .arg(&base)
+        .arg(&start_ref)
         .output()
         .map_err(|e| RpcError::internal(e.to_string()))?;
     if !out.status.success() {
         return Err(RpcError::internal(format!("git worktree add: {}", String::from_utf8_lossy(&out.stderr).trim())));
     }
+    crate::project_base::record_worktree_base(&path.to_string_lossy(), &base_name);
     if agent == AgentType::Antigravity {
         crate::antigravity_trust::trust(&path);
     } else {

@@ -70,6 +70,15 @@ impl RowMenu {
     }
 }
 
+pub struct GroupMenu {
+    project: String,
+    project_name: String,
+    branches: Vec<String>,
+    current: Option<String>,
+    auto_branch: Option<String>,
+    at: Point<Pixels>,
+}
+
 impl Workspace {
     /// The project a worktree belongs to: its group's main checkout.
     pub(super) fn project_of(&self, item: &str) -> Option<(String, String)> {
@@ -83,6 +92,7 @@ impl Workspace {
 
     pub(super) fn open_new_worktree(&mut self, project: String, project_name: String, window: &mut Window, cx: &mut Context<Self>) {
         self.row_menu = None;
+        self.group_menu = None;
         Self::refresh_agents(cx);
         let available: Vec<&AgentInfo> = self.agents.iter().filter(|a| a.detected).collect();
         let config_default = user_config::read()
@@ -293,6 +303,7 @@ impl Workspace {
     }
 
     pub(super) fn open_row_menu(&mut self, item: String, e: &MouseDownEvent, cx: &mut Context<Self>) {
+        self.group_menu = None;
         self.row_menu = Some(RowMenu { item, at: e.position });
         cx.notify();
     }
@@ -301,6 +312,87 @@ impl Workspace {
         if self.row_menu.take().is_some() {
             cx.notify();
         }
+    }
+
+    pub(super) fn open_group_menu(
+        &mut self,
+        project: String,
+        project_name: String,
+        e: &MouseDownEvent,
+        cx: &mut Context<Self>,
+    ) {
+        self.row_menu = None;
+        let current = user_config::lookup_project_base(&self.project_base_branches, &project);
+        let at = e.position;
+        self.group_menu = Some(GroupMenu {
+            project: project.clone(),
+            project_name,
+            branches: Vec::new(),
+            current,
+            auto_branch: None,
+            at,
+        });
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let repo = project.clone();
+            let (branches, auto_branch) = cx
+                .background_executor()
+                .spawn(async move { (fleet::list_branches(&repo), fleet::origin_head_branch(&repo)) })
+                .await;
+            let _ = this.update(cx, |w, cx| {
+                if let Some(m) = w.group_menu.as_mut().filter(|m| m.project == project) {
+                    m.branches = branches;
+                    m.auto_branch = auto_branch;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn close_group_menu(&mut self, cx: &mut Context<Self>) {
+        if self.group_menu.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    fn set_project_base_branch(&mut self, project: String, branch: Option<String>, cx: &mut Context<Self>) {
+        let clean = branch
+            .as_deref()
+            .map(user_config::strip_origin)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        match &clean {
+            Some(b) => {
+                self.project_base_branches.insert(project.clone(), b.clone());
+            }
+            None => {
+                self.project_base_branches.remove(&project);
+            }
+        }
+        user_config::set_project_base_branch_later(project.clone(), clean.clone());
+        notify::log(
+            "project.base_branch",
+            serde_json::json!({"project": project, "branch": clean}),
+        );
+        self.close_group_menu(cx);
+        // Update the main checkout row's subtitle immediately so switching
+        // default base branch is reflected without waiting for the next poll.
+        for group in &mut self.fleet.groups {
+            if group.path == project {
+                for item in &mut group.items {
+                    if item.is_main {
+                        item.subtitle = clean
+                            .clone()
+                            .or_else(|| (!item.branch.is_empty() && item.branch != "detached").then(|| item.branch.clone()))
+                            .unwrap_or_else(|| "main".to_string());
+                    }
+                }
+            }
+        }
+        // Clear cached git stats so the next poll recomputes against the new base.
+        self.git.clear();
+        cx.notify();
     }
 
     /// Asked first, with what the worktree holds: git refuses to remove one
@@ -409,6 +501,9 @@ impl Workspace {
         }
         if let Some(menu) = self.pane_menu_view(cx) {
             return Some(menu);
+        }
+        if let Some(menu) = self.group_menu.as_ref() {
+            return Some(self.group_menu_view(menu, cx).into_any_element());
         }
         self.row_menu.as_ref().map(|m| self.row_menu_view(m, cx).into_any_element())
     }
@@ -800,6 +895,97 @@ impl Workspace {
         )
         .with_priority(1)
     }
+
+    fn group_menu_view(&self, m: &GroupMenu, cx: &mut Context<Self>) -> impl IntoElement {
+        let mut menu = div()
+            .min_w(px(220.))
+            .max_w(px(280.))
+            .py(px(5.))
+            .rounded(px(8.))
+            .bg(tokens::sidebar_tint())
+            .border_1()
+            .border_color(tokens::separator())
+            .shadow_lg()
+            .flex()
+            .flex_col()
+            .font_family(SYSTEM)
+            .text_size(px(12.5))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+
+        menu = menu.child(
+            div()
+                .px(px(14.))
+                .py(px(4.))
+                .text_size(px(10.5))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(tokens::ink_faint())
+                .child("Default Base Branch"),
+        );
+
+        let auto_label = match &m.auto_branch {
+            Some(b) => format!("Auto ({b})"),
+            None => "Auto (origin/HEAD)".into(),
+        };
+        let proj_auto = m.project.clone();
+        menu = menu.child(
+            menu_item("gmenu-base-auto", &auto_label, false)
+                .child(div().flex_1())
+                .when(m.current.is_none(), |d| d.child(glyph("check", 11., tokens::accent())))
+                .on_click(cx.listener(move |w, _: &ClickEvent, _, cx| {
+                    w.set_project_base_branch(proj_auto.clone(), None, cx);
+                })),
+        );
+
+        if !m.branches.is_empty() {
+            let mut branch_list = div()
+                .id("gmenu-branches")
+                .max_h(px(210.))
+                .overflow_y_scroll()
+                .flex()
+                .flex_col();
+            for (bi, branch) in m.branches.iter().enumerate() {
+                let is_selected = m.current.as_deref() == Some(branch.as_str());
+                let proj = m.project.clone();
+                let b_val = branch.clone();
+                branch_list = branch_list.child(
+                    menu_item(SharedString::from(format!("gmenu-base-{bi}")), branch, false)
+                        .font_family(MONO)
+                        .text_size(px(11.5))
+                        .child(div().flex_1())
+                        .when(is_selected, |d| d.child(glyph("check", 11., tokens::accent())))
+                        .on_click(cx.listener(move |w, _: &ClickEvent, _, cx| {
+                            w.set_project_base_branch(proj.clone(), Some(b_val.clone()), cx);
+                        })),
+                );
+            }
+            menu = menu
+                .child(div().my(px(4.)).h(px(1.)).bg(tokens::hairline()))
+                .child(branch_list);
+        }
+
+        let proj_rm = m.project.clone();
+        let name_rm = m.project_name.clone();
+        menu = menu
+            .child(div().my(px(4.)).h(px(1.)).bg(tokens::hairline()))
+            .child(menu_item("gmenu-remove", "Close Project…", true).on_click(cx.listener(
+                move |w, _: &ClickEvent, window, cx| {
+                    w.close_group_menu(cx);
+                    w.remove_project(proj_rm.clone(), name_rm.clone(), window, cx);
+                },
+            )));
+
+        deferred(
+            div()
+                .id("group-menu-backdrop")
+                .occlude()
+                .absolute()
+                .inset_0()
+                .on_mouse_down(MouseButton::Left, cx.listener(|w, _, _, cx| w.close_group_menu(cx)))
+                .on_mouse_down(MouseButton::Right, cx.listener(|w, _, _, cx| w.close_group_menu(cx)))
+                .child(anchored().position(point(m.at.x, m.at.y)).snap_to_window().child(menu)),
+        )
+        .with_priority(1)
+    }
 }
 
 impl Workspace {
@@ -903,7 +1089,7 @@ fn reveal_label() -> &'static str {
     }
 }
 
-fn menu_item(id: &'static str, label: &str, danger: bool) -> gpui::Stateful<gpui::Div> {
+fn menu_item(id: impl Into<gpui::ElementId>, label: &str, danger: bool) -> gpui::Stateful<gpui::Div> {
     div()
         .id(id)
         .mx(px(5.))

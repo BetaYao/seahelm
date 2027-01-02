@@ -1098,7 +1098,10 @@ dashboard.stationManager = terminalCoordinator.stationManager
                 return
             }
             let branches = WorktreeCreator.listBranches(repoPath: repoPath)
-            let base = branches.contains("main") ? "main" : (branches.contains("master") ? "master" : (branches.first ?? "main"))
+            let base = ProjectBaseBranchStore.shared.defaultBaseBranch(
+                forRepoOrWorktree: repoPath,
+                branches: branches
+            )
             do {
                 let branchName = WorktreeCreator.branchName(fromTaskDescription: task, existingBranches: branches)
                 let info = try WorktreeCreator.createWorktree(repoPath: repoPath, branchName: branchName, baseBranch: base)
@@ -2023,6 +2026,24 @@ extension MainWindowController: DashboardDelegate {
 
     func dashboardDidRequestCloseRepo(_ project: String) {
         tabCoordinator.showCloseProjectModal(project, window: window)
+    }
+
+    func dashboardDidSetProjectBaseBranch(repoPath: String, branch: String?) {
+        let key = ProjectBaseBranchStore.mainRepoPath(for: repoPath)
+        if let branch, !branch.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            let clean = ProjectBaseBranchStore.stripOrigin(branch)
+            config.projectBaseBranches[key] = clean
+            tabCoordinator.config.projectBaseBranches[key] = clean
+        } else {
+            config.projectBaseBranches.removeValue(forKey: key)
+            tabCoordinator.config.projectBaseBranches.removeValue(forKey: key)
+        }
+        saveConfig()
+        ProjectBaseBranchStore.shared.invalidateCache()
+        for entry in tabCoordinator.allWorktrees where ProjectBaseBranchStore.mainRepoPath(for: entry.info.path) == key {
+            WorktreeGitStatsProvider.evictCommitted(worktreePath: entry.info.path)
+        }
+        dashboardVC?.updatePanes(tabCoordinator.buildWorktreeRowInfos())
     }
 
     func dashboardDidRequestDeleteWorktree(path: String) {

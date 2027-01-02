@@ -4,6 +4,7 @@
 //! Settings page offers; every other key is kept exactly as found, since
 //! the app keeps much more in the same file.
 
+use std::collections::HashMap;
 use std::sync::mpsc::{channel, Sender};
 use std::sync::{Mutex, OnceLock};
 
@@ -38,6 +39,74 @@ pub fn set_later(key: &'static str, value: Value) {
     later(move || {
         if let Err(e) = set(key, value) {
             eprintln!("seahelm-gpui: {key}: {e}");
+        }
+    });
+}
+
+/// Per-project default base branch overrides (`project_base_branches` in
+/// `config.json`), keyed by repo root path.
+pub fn project_base_branches() -> HashMap<String, String> {
+    let mut out = HashMap::new();
+    if let Some(obj) = read().get("project_base_branches").and_then(Value::as_object) {
+        for (k, v) in obj {
+            if let Some(b) = v.as_str().map(strip_origin).filter(|s| !s.is_empty()) {
+                out.insert(k.clone(), b.to_string());
+            }
+        }
+    }
+    out
+}
+
+pub fn strip_origin(branch: &str) -> &str {
+    branch.trim().strip_prefix("origin/").unwrap_or(branch.trim())
+}
+
+fn normalize_path_key(raw: &str) -> String {
+    let trimmed = raw
+        .trim()
+        .trim_start_matches(r"\\?\")
+        .replace('\\', "/");
+    let stripped = if trimmed.len() > 1 {
+        trimmed.trim_end_matches('/')
+    } else {
+        trimmed.as_str()
+    };
+    if cfg!(windows) {
+        stripped.to_ascii_lowercase()
+    } else {
+        stripped.to_string()
+    }
+}
+
+/// Look up an explicitly configured base branch for `repo_path` from `map`.
+pub fn lookup_project_base(map: &HashMap<String, String>, repo_path: &str) -> Option<String> {
+    let want = normalize_path_key(repo_path);
+    if want.is_empty() {
+        return None;
+    }
+    for (k, v) in map {
+        let clean = strip_origin(v);
+        if !clean.is_empty() && normalize_path_key(k) == want {
+            return Some(clean.to_string());
+        }
+    }
+    None
+}
+
+/// Read the explicitly configured default base branch for `repo_path` from `config.json`.
+pub fn project_base_branch(repo_path: &str) -> Option<String> {
+    lookup_project_base(&project_base_branches(), repo_path)
+}
+
+/// Persist (or clear, when `None`) a project's default base branch in `config.json`.
+pub fn set_project_base_branch_later(repo_path: String, branch: Option<String>) {
+    later(move || {
+        let val = match branch.as_deref().map(strip_origin).filter(|s| !s.is_empty()) {
+            Some(b) => Value::String(b.to_string()),
+            None => Value::Null,
+        };
+        if let Err(e) = set_in("project_base_branches", &repo_path, val) {
+            eprintln!("seahelm-gpui: project_base_branches[{repo_path}]: {e}");
         }
     });
 }

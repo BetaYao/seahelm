@@ -48,6 +48,7 @@ enum WorktreeGitStatsProvider {
         return stats(
             worktreePath: worktreePath,
             recordedBase: WorktreeBaseBranchStore.shared.baseBranch(forWorktree: worktreePath),
+            projectDefault: ProjectBaseBranchStore.shared.configuredBase(forRepoOrWorktree: worktreePath),
             mergedPRs: MergedPRLookup.shared.mergedPRs
         )
     }
@@ -56,6 +57,7 @@ enum WorktreeGitStatsProvider {
     static func stats(
         worktreePath: String,
         recordedBase: String?,
+        projectDefault: String? = nil,
         mergedPRs: MergedPRProvider = { _, _, _ in [] }
     ) -> WorktreeGitStats {
         var result = WorktreeGitStats()
@@ -75,7 +77,11 @@ enum WorktreeGitStatsProvider {
 
         // Committed work the base does not have yet.
         let committed = committedOutstandingLines(
-            worktreePath: worktreePath, recordedBase: recordedBase, mergedPRs: mergedPRs)
+            worktreePath: worktreePath,
+            recordedBase: recordedBase,
+            projectDefault: projectDefault,
+            mergedPRs: mergedPRs
+        )
         result.added += committed.added
         result.removed += committed.removed
 
@@ -108,9 +114,14 @@ enum WorktreeGitStatsProvider {
     static func committedOutstandingLines(
         worktreePath: String,
         recordedBase: String?,
+        projectDefault: String? = nil,
         mergedPRs: MergedPRProvider
     ) -> (added: Int, removed: Int) {
-        guard let baseRef = GitDiff.resolveBaseRef(worktreePath: worktreePath, recordedBase: recordedBase),
+        guard let baseRef = GitDiff.resolveBaseRef(
+            worktreePath: worktreePath,
+            recordedBase: recordedBase,
+            projectDefault: projectDefault
+        ),
               let shas = runGit(["rev-parse", "HEAD", baseRef], at: worktreePath)?
                 .trimmingCharacters(in: .whitespacesAndNewlines), !shas.isEmpty else { return (0, 0) }
         // A merge the core has just seen changes the answer before HEAD or the

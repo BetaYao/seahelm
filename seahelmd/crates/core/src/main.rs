@@ -32,6 +32,7 @@ mod pane_title;
 mod peer;
 mod poller;
 mod pr;
+mod project_base;
 mod rpc;
 mod statusline;
 mod usage;

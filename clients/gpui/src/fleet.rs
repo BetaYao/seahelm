@@ -264,21 +264,28 @@ pub fn read() -> Snapshot {
         let own = dunce_canonical(std::path::Path::new(&project));
         let folder = !listed.iter().any(|(p, _)| own.is_some() && dunce_canonical(std::path::Path::new(p)) == own);
         let listed = if folder { vec![(project.clone(), String::new())] } else { listed };
+        let configured_base = crate::user_config::project_base_branch(&project);
         let items: Vec<Item> = listed
             .into_iter()
             .enumerate()
-            .map(|(i, (path, branch))| Item {
-                id: path.clone(),
-                // The app's rows: a session title from the core wins, else the
-                // branch; the second line is the worktree's name, "main" for
-                // the main checkout.
-                title: if branch.is_empty() || branch == "detached" { base_name(&path) } else { branch.clone() },
-                subtitle: if i == 0 { "main".to_string() } else { base_name(&path) },
-                branch: branch.clone(),
-                repository: name.clone(),
-                worktree_path: path,
-                is_main: i == 0,
-                ..Item::default()
+            .map(|(i, (path, branch))| {
+                let main_label = configured_base
+                    .clone()
+                    .or_else(|| (!branch.is_empty() && branch != "detached").then(|| branch.clone()))
+                    .unwrap_or_else(|| "main".to_string());
+                Item {
+                    id: path.clone(),
+                    // The app's rows: a session title from the core wins, else the
+                    // branch; the second line is the worktree's name, or the
+                    // configured base / checked-out branch for the main checkout.
+                    title: if branch.is_empty() || branch == "detached" { base_name(&path) } else { branch.clone() },
+                    subtitle: if i == 0 { main_label } else { base_name(&path) },
+                    branch: branch.clone(),
+                    repository: name.clone(),
+                    worktree_path: path,
+                    is_main: i == 0,
+                    ..Item::default()
+                }
             })
             .collect();
         let items = by_creation(items);
@@ -352,10 +359,86 @@ fn git(path: &str, args: &[&str]) -> Option<String> {
     out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 
+/// Branch that `origin/HEAD` points to (`"dev"` for `origin/dev`), if set.
+pub fn origin_head_branch(path: &str) -> Option<String> {
+    let raw = git(path, &["symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"])?;
+    let name = crate::user_config::strip_origin(&raw);
+    (!name.is_empty() && name != "HEAD").then(|| name.to_string())
+}
+
+/// Resolve a worktree path back to its main repository checkout root.
+pub fn main_repo_path(path: &str) -> String {
+    if let Some(common) = git(path, &["rev-parse", "--path-format=absolute", "--git-common-dir"]) {
+        let p = std::path::Path::new(&common);
+        if p.file_name().and_then(|n| n.to_str()) == Some(".git") {
+            if let Some(parent) = p.parent() {
+                return parent.to_string_lossy().into_owned();
+            }
+        }
+    }
+    path.to_string()
+}
+
+/// Deduplicated branch list for a repo, placing common trunk names (`dev`,
+/// `develop`, `main`, `master`) at the top.
+pub fn list_branches(repo_path: &str) -> Vec<String> {
+    let raw = git(repo_path, &["branch", "-a", "--format=%(refname:short)"]).unwrap_or_default();
+    order_branches_for_menu(raw.lines())
+}
+
+pub fn order_branches_for_menu<'a>(raw: impl IntoIterator<Item = &'a str>) -> Vec<String> {
+    const PRIORITY: &[&str] = &["dev", "develop", "main", "master"];
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for line in raw {
+        let name = crate::user_config::strip_origin(line);
+        if name.is_empty() || name.contains("HEAD") || !seen.insert(name.to_string()) {
+            continue;
+        }
+        out.push(name.to_string());
+    }
+    out.sort_by(|a, b| {
+        let ia = PRIORITY.iter().position(|p| p == a);
+        let ib = PRIORITY.iter().position(|p| p == b);
+        match (ia, ib) {
+            (Some(x), Some(y)) => x.cmp(&y),
+            (Some(_), None) => std::cmp::Ordering::Less,
+            (None, Some(_)) => std::cmp::Ordering::Greater,
+            (None, None) => a.to_ascii_lowercase().cmp(&b.to_ascii_lowercase()),
+        }
+    });
+    out
+}
+
+fn resolve_git_stats_base(path: &str) -> String {
+    let ref_ok = |r: &str| git(path, &["rev-parse", "--verify", "--quiet", r]).is_some();
+    let configured = crate::user_config::project_base_branch(path)
+        .or_else(|| {
+            let root = main_repo_path(path);
+            (root != path).then(|| crate::user_config::project_base_branch(&root)).flatten()
+        });
+    let candidates = [
+        configured,
+        origin_head_branch(path),
+        Some("main".to_string()),
+        Some("master".to_string()),
+    ];
+    for name in candidates.into_iter().flatten() {
+        let remote = format!("origin/{name}");
+        if ref_ok(&remote) {
+            return remote;
+        }
+        if ref_ok(&name) {
+            return name;
+        }
+    }
+    "main".into()
+}
+
 /// What this worktree changes against where it branched from (the default
 /// branch), uncommitted work included; and where it stands to its upstream.
 pub fn git_stats(path: &str) -> Option<GitStats> {
-    let base = git(path, &["rev-parse", "--abbrev-ref", "origin/HEAD"]).unwrap_or_else(|| "main".into());
+    let base = resolve_git_stats_base(path);
     let fork = git(path, &["merge-base", "HEAD", &base]).unwrap_or_else(|| "HEAD".into());
     let short = git(path, &["diff", "--shortstat", &fork])?;
     let mut stats = GitStats::default();
@@ -379,6 +462,38 @@ pub fn git_stats(path: &str) -> Option<GitStats> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn orders_branches_with_common_trunks_first_and_dedupes_origin() {
+        let raw = [
+            "origin/HEAD -> origin/main",
+            "feat/login",
+            "origin/dev",
+            "main",
+            "origin/main",
+            "dev",
+            "bug/fix-1",
+            "master",
+        ];
+        assert_eq!(
+            order_branches_for_menu(raw),
+            vec!["dev", "main", "master", "bug/fix-1", "feat/login"]
+        );
+    }
+
+    #[test]
+    fn lookup_project_base_matches_normalized_path_and_strips_origin() {
+        let mut map = std::collections::HashMap::new();
+        map.insert("/Users/me/workspace/teamclu/".to_string(), "origin/dev".to_string());
+        assert_eq!(
+            crate::user_config::lookup_project_base(&map, "/Users/me/workspace/teamclu"),
+            Some("dev".to_string())
+        );
+        assert_eq!(
+            crate::user_config::lookup_project_base(&map, "/Users/me/workspace/other"),
+            None
+        );
+    }
 
     /// In a submodule `git worktree list` names the main worktree by its git
     /// dir; the row is the submodule's checkout.
