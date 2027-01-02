@@ -471,7 +471,7 @@ impl Core {
         let caller = fm_policy::caller(&p);
         let params = matches!(method, "worktree.create" | "worktree.delete").then(|| p.clone());
         let reply = self.clone().dispatch(method, p, now);
-        if let (Some(params), Reply::Value(Ok(r))) = (params, &reply) {
+        if let (Some(p_ref), Reply::Value(Ok(r))) = (&params, &reply) {
             use first_mate::observations::By;
             let (by, pane) = match caller {
                 _ if gated => (By::FirstMate, None),
@@ -481,14 +481,21 @@ impl Core {
                 Some(c) => (By::User, Some(c)),
                 None => (By::User, None),
             };
-            self.note_performed(method, &params, r, by, gated.then_some("auto"), None, pane.as_deref());
+            self.note_performed(method, p_ref, r, by, gated.then_some("auto"), None, pane.as_deref());
         }
         if gated && method == "worktree.create" && matches!(&reply, Reply::Value(Err(_))) {
-            if let Some(fm) = self.first_mate.get() { fm.send(first_mate::Msg::CreateFailed); }
+            let repo = params.as_ref().and_then(|p| p.get("repo_path")).and_then(Value::as_str).unwrap_or_default().to_string();
+            if let Some(fm) = self.first_mate.get() { fm.send(first_mate::Msg::CreateFailed { repo }); }
         }
         if gated {
             if let (Some(fm), Reply::Value(Ok(r))) = (self.first_mate.get(), &reply) {
-                fm.send(first_mate::Msg::DidRun { method: method.into(), result: r.clone() });
+                let mut res = r.clone();
+                if method == "worktree.create" && res.get("repo_path").is_none() {
+                    if let Some(rp) = params.as_ref().and_then(|p| p.get("repo_path")).cloned() {
+                        res["repo_path"] = rp;
+                    }
+                }
+                fm.send(first_mate::Msg::DidRun { method: method.into(), result: res });
             }
         }
         reply
@@ -2724,7 +2731,11 @@ impl State {
         if hooks::sink::drops_suggest(&event, self.registry.is_background_busy(&event.cwd)) {
             return;
         }
+        let is_first_mate = event.pane_id.as_deref() == Some(fm_policy::SESSION);
         for ev in hooks::sink::expand(event) {
+            if is_first_mate && ev.event == hooks::event::WebhookEventType::Suggest {
+                continue;
+            }
             // Late prose for a suggestion whose summary is tool chrome.
             if ev.event == hooks::event::WebhookEventType::AssistantResponse {
                 if let (Some(text), Some(pane)) =
@@ -3051,7 +3062,10 @@ fn hook_stdout(method: &str, p: &Value) -> Option<String> {
     if event != "SessionStart" && event != "sessionStart" {
         return None;
     }
-    str_param(p, "seahelm_pane_id").filter(|s| !s.is_empty())?;
+    let pane = str_param(p, "seahelm_pane_id").filter(|s| !s.is_empty())?;
+    if pane == fm_policy::SESSION {
+        return None;
+    }
     hooks::suggest::session_start_output(p.get("seahelm_source").and_then(Value::as_str)?)
 }
 
@@ -3225,6 +3239,47 @@ mod hook_stdout_tests {
         assert_eq!(hook_stdout("hook", &json!({"hook_event_name": "SessionStart", "seahelm_pane_id": "p", "seahelm_source": "opencode"})), None);
         assert_eq!(hook_stdout("hook", &json!({"hook_event_name": "SessionStart", "seahelm_pane_id": "p"})), None);
         assert_eq!(hook_stdout("suggest", &json!({"hook_event_name": "SessionStart", "seahelm_pane_id": "p", "seahelm_source": "claude-code"})), None);
+        // First Mate has its own instructions and does not use `::seahelm-suggest::`.
+        assert_eq!(
+            hook_stdout("hook", &json!({"hook_event_name": "SessionStart", "seahelm_pane_id": fm_policy::SESSION, "seahelm_source": "claude-code"})),
+            None
+        );
+        assert_eq!(
+            hook_stdout("hook", &json!({"hookEventName": "SessionStart", "seahelm_pane_id": fm_policy::SESSION, "seahelm_source": "antigravity"})),
+            None
+        );
+    }
+
+    #[test]
+    fn first_mate_never_raises_suggestion_cards() {
+        let tmp = tempfile::tempdir().unwrap();
+        let core = Core::for_test(tmp.path());
+        core.ensure_first_mate_pane(&tmp.path().to_string_lossy());
+        let stop = json!({
+            "hook_event_name": "Stop",
+            "seahelm_pane_id": fm_policy::SESSION,
+            "seahelm_source": "claude-code",
+            "session_id": "fm-1",
+            "cwd": tmp.path(),
+            "last_assistant_message": "All done.\n::seahelm-suggest:: run tests | open PR"
+        });
+        let _ = core.clone().dispatch("hook", stop, 10.0);
+        let Reply::Value(Ok(res)) = core.clone().dispatch("cards.list", json!({}), 11.0) else { panic!() };
+        let cards = res["cards"].as_array().unwrap();
+        assert!(cards.is_empty(), "First Mate must not emit suggestion cards: {cards:?}");
+    }
+
+    #[test]
+    fn antigravity_fork_confirmation_detects_new_fork_output() {
+        let origin = "6808e78c-b744-4db1-9835-2a2e567f7eae";
+        let before = "> OMEGA\n  OMEGA\n";
+        let after = "> OMEGA\n  OMEGA\n> /fork\n  ⎿  Forked conversation.\n     To go back, use: /resume 6808e78c-b744-4db1-9835-2a2e567f7eae\n";
+        assert!(!antigravity_fork_confirmed(before, before, origin));
+        assert!(antigravity_fork_confirmed(before, after, origin));
+        // A second fork in the same pane still confirms when the count grows.
+        let after_second = format!("{after}> /fork\n  ⎿  Forked conversation.\n     To go back, use: /resume other-id\n");
+        assert!(!antigravity_fork_confirmed(after, after, origin));
+        assert!(antigravity_fork_confirmed(after, &after_second, "other-id"));
     }
 }
 

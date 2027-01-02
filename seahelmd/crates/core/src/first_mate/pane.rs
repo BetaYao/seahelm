@@ -158,9 +158,16 @@ pub fn permissions() -> serde_json::Value {
             "Bash(gh issue view:*)", "Bash(gh issue list:*)",
             "Bash(git -C:*)", "Bash(git status:*)", "Bash(git log:*)", "Bash(git diff:*)",
             "Read", "Grep", "Glob",
-            "Edit(standing-orders.md)", "Write(standing-orders.md)",
+            "Edit(*.md)", "Write(*.md)", "Edit(**/*.md)", "Write(**/*.md)",
         ],
-        "deny": ["Bash(gh pr merge:*)", "Bash(git push:*)", "Bash(git worktree remove:*)", "Bash(rm:*)"],
+        "deny": [
+            "Bash(gh pr merge:*)", "Bash(git push:*)", "Bash(git worktree remove:*)", "Bash(rm:*)",
+            "Edit(CLAUDE.md)", "Write(CLAUDE.md)",
+            "Edit(AGENTS.md)", "Write(AGENTS.md)",
+            "Edit(GEMINI.md)", "Write(GEMINI.md)",
+            "Edit(memory/**)", "Write(memory/**)",
+            "Edit(habits/**)", "Write(habits/**)",
+        ],
     }})
 }
 
@@ -307,5 +314,20 @@ mod tests {
         // Switching to English rewrites them.
         provision(d.path(), Path::new("/opt/seahelm-core"), Lang::En);
         assert!(std::fs::read_to_string(d.path().join("CLAUDE.md")).unwrap().contains("in English"));
+    }
+
+    #[test]
+    fn permissions_allow_workspace_markdown_and_protect_managed_files() {
+        let p = permissions();
+        let allow: Vec<&str> = p["permissions"]["allow"].as_array().unwrap().iter().filter_map(|v| v.as_str()).collect();
+        let deny: Vec<&str> = p["permissions"]["deny"].as_array().unwrap().iter().filter_map(|v| v.as_str()).collect();
+        assert!(allow.contains(&"Edit(*.md)") && allow.contains(&"Write(*.md)"));
+        assert!(allow.contains(&"Edit(**/*.md)") && allow.contains(&"Write(**/*.md)"));
+        for protected in ["CLAUDE.md", "AGENTS.md", "GEMINI.md"] {
+            assert!(deny.contains(&format!("Edit({protected})").as_str()));
+            assert!(deny.contains(&format!("Write({protected})").as_str()));
+        }
+        assert!(deny.contains(&"Edit(memory/**)") && deny.contains(&"Write(memory/**)"));
+        assert!(deny.contains(&"Edit(habits/**)") && deny.contains(&"Write(habits/**)"));
     }
 }

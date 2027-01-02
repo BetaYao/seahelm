@@ -166,13 +166,15 @@ impl FirstMate {
         if !self.user_spoke || self.level(Action::StartAgent) == Level::Deny {
             return None;
         }
-        if self.route_used || self.route_pending {
-            let summary = super::lang::route_once();
-            return Some(self.route_card(params, &summary, now));
-        }
         let repo = main_repo(params["repo_path"].as_str().unwrap_or_default());
         if !self.all_repos().iter().any(|r| super::same_path(r, &repo)) {
             return Some(Gate::Deny(super::lang::route_unknown().get(self.config.language).into()));
+        }
+        if self.route_used_repos.iter().any(|r| super::same_path(r, &repo))
+            || self.route_pending_repos.iter().any(|r| super::same_path(r, &repo))
+        {
+            let summary = super::lang::route_once();
+            return Some(self.route_card(params, &summary, now));
         }
         // User defaults and repo rules remain hard deny boundaries.
         if self.config_for(&repo).is_err() {
@@ -219,7 +221,7 @@ impl FirstMate {
             if repo_cap == Some(Level::Ask) {
                 return Some(self.route_card(params, &super::lang::route_confirm(), now));
             }
-            self.route_pending = true;
+            self.route_pending_repos.insert(repo);
             return Some(Gate::Allow);
         }
         let projects = self.project_list();
@@ -499,14 +501,41 @@ mod gate_tests {
         let (mut fm, repo) = fixture(tmp.path(), "project");
         let p = json!({"repo_path":repo,"prompt":"fix login"});
         assert_eq!(fm.route_gate(&p, 1.), Some(Gate::Allow));
-        assert!(!fm.route_used);
-        fm.handle(Msg::CreateFailed);
-        assert!(!fm.route_pending);
+        assert!(fm.route_used_repos.is_empty());
+        fm.handle(Msg::CreateFailed { repo: repo.clone() });
+        assert!(fm.route_pending_repos.is_empty());
         assert_eq!(fm.route_gate(&p, 2.), Some(Gate::Allow));
-        fm.did_run("worktree.create", &json!({"worktree_path":"/scratch/new"}));
-        assert!(fm.route_used);
+        fm.did_run("worktree.create", &json!({"worktree_path":"/scratch/new", "repo_path": repo}), None);
+        assert!(fm.route_used_repos.iter().any(|r| super::super::same_path(r, &repo)));
         let Some(Gate::Queued(card)) = fm.route_gate(&p, 3.) else { panic!() };
         assert!(fm.proposals.contains_key(&card));
+    }
+    #[test]
+    fn multi_repo_turn_allows_one_start_per_named_repo_and_blocks_unnamed_or_duplicate() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (mut fm, api) = fixture(tmp.path(), "api-server");
+        let web_dir = tmp.path().join("web-app");
+        let ios_dir = tmp.path().join("ios-app");
+        for d in [&web_dir, &ios_dir] {
+            std::fs::create_dir_all(d).unwrap();
+            git(d, &["init", "-b", "main"]);
+            git(d, &["-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "--allow-empty", "-m", "init"]);
+        }
+        let web = web_dir.to_string_lossy().into_owned();
+        let ios = ios_dir.to_string_lossy().into_owned();
+        fm.test_repos = Some(vec![api.clone(), web.clone(), ios.clone()]);
+        fm.route_text = "在 api-server 和 web-app 同时改造登录接口".into();
+
+        // Both named repos get one mandate each in the same turn.
+        assert_eq!(fm.route_gate(&json!({"repo_path": api, "prompt": "add endpoint"}), 1.), Some(Gate::Allow));
+        fm.did_run("worktree.create", &json!({"worktree_path": "/scratch/api-wt", "repo_path": api}), None);
+        assert_eq!(fm.route_gate(&json!({"repo_path": web, "prompt": "wire frontend"}), 2.), Some(Gate::Allow));
+        fm.did_run("worktree.create", &json!({"worktree_path": "/scratch/web-wt", "repo_path": web}), None);
+
+        // A second start in an already-started repo still asks.
+        assert!(matches!(fm.route_gate(&json!({"repo_path": api, "prompt": "another api task"}), 3.), Some(Gate::Queued(_))));
+        // An unnamed third repo still asks.
+        assert!(matches!(fm.route_gate(&json!({"repo_path": ios, "prompt": "ios task"}), 4.), Some(Gate::Queued(_))));
     }
     #[test]
     fn repo_ask_success_also_consumes_the_turn_and_candidates_keep_requested_repo() {
@@ -517,9 +546,9 @@ mod gate_tests {
         let p = json!({"repo_path":repo,"prompt":"fix login"});
         // The repo's ask cap produces a regular approval, whose successful result spends the mandate.
         assert!(matches!(fm.route_gate(&p, 1.), Some(Gate::Queued(_))));
-        fm.did_run("worktree.create", &json!({"worktree_path":"/scratch/approved"}));
+        fm.did_run("worktree.create", &json!({"worktree_path":"/scratch/approved", "repo_path": repo}), None);
         assert!(matches!(fm.route_gate(&p, 2.), Some(Gate::Queued(_))));
-        fm.route_used = false;
+        fm.route_used_repos.clear();
         fm.route_text = "unmapped request".into();
         fm.test_repos = Some(vec!["/nonexistent/a".into(), "/nonexistent/b".into(), "/nonexistent/c".into(), repo.clone()]);
         let Some(Gate::Queued(card)) = fm.route_gate(&p, 3.) else { panic!() };
@@ -534,7 +563,7 @@ mod gate_tests {
         fm.route_text = "https://github.com/org/repo/issues/42".into();
         let p = json!({"repo_path":repo,"prompt":fm.route_text});
         assert_eq!(fm.route_gate(&p, 1.), Some(Gate::Allow));
-        fm.handle(Msg::CreateFailed);
+        fm.handle(Msg::CreateFailed { repo: repo.clone() });
         git(Path::new(&repo), &["branch", "fix/42-login"]);
         assert!(matches!(fm.route_gate(&p, 2.), Some(Gate::Deny(_))));
         fm.route_text = "path-42 https://github.com/other/repo/issues/42".into();

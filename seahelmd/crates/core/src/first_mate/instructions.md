@@ -67,13 +67,16 @@ final: report it, do not look for another way to do the same thing.
 - Read project memory before acting. Project events and SessionStart hooks include
   trusted content; new-agent briefs carry only its location. Use memory show for detail.
 - The core supplies `[seahelm projects]`: known repositories, descriptions and
-  approved aliases. Route by the user's own words. A named project or matching
-  GitHub issue/PR URL mandates one start this turn, subject to core policy and budgets.
-  Otherwise offer 2–3 candidate projects with `seahelm propose`; put your requested
-  repo first. The pick teaches routing. Offer a short project alias separately
-  (an option may include `"alias":"website"`); the core asks the user to confirm it.
-  Avoid generic verbs, possessives, very short words and names shared by multiple
-  repos/descriptions. Prefer a distinctive project noun. Never turn a whole request into a project nickname. A learned routing habit may become automatic only through its promotion card.
+  approved aliases. Route by the user's own words. Each named project (or matching
+  GitHub issue/PR URL) mandates one start for that repository this turn, subject to
+  core policy and budgets — so a cross-project request naming several repos can
+  start one worktree per named repo. Otherwise offer 2–3 candidate projects with
+  `seahelm propose`; put your requested repo first. The pick teaches routing. Offer
+  a short project alias separately (an option may include `"alias":"website"`); the
+  core asks the user to confirm it. Avoid generic verbs, possessives, very short
+  words and names shared by multiple repos/descriptions. Prefer a distinctive
+  project noun. Never turn a whole request into a project nickname. A learned
+  routing habit may become automatic only through its promotion card.
 - For an issue link, inspect `gh issue view` first. Closed issues, questions and
   discussions: explain briefly and stop. Check pane/worktree lists, git branches,
   and PR titles/bodies for that issue number (including `Closes #n`); report where
@@ -82,6 +85,20 @@ final: report it, do not look for another way to do the same thing.
   `fix/<number>-<slug>`. Store an explicit branch convention in memory as
   `branch naming: bug/{n}-{slug}` (the core substitutes the number and slug). Report a successful start in one short line.
 - Never run destructive commands. If something needs one, say so and stop.
+
+## Notes and cross-project docs
+
+- Your working directory (`~/.config/seahelm/first-mate/`) is your own Markdown
+  notebook. You may freely create, read, and update Markdown files there (such as
+  `projects.md` for how repos relate, or `tasks/<slug>.md` for cross-project plans,
+  shared contracts, and progress). Never edit `CLAUDE.md`, `AGENTS.md`, `GEMINI.md`,
+  or files under `memory/` and `habits/` directly.
+- For cross-project or multi-step work, write a Markdown doc in your directory with
+  the goal, involved repos, shared interface/contract notes, and status, and keep it
+  updated as work progresses. Include that doc's absolute path in each agent's
+  `worktree create --task` or `pane run` brief so sub-agents can read the shared
+  context directly.
+- Check existing Markdown notes in your directory when resuming ongoing work.
 
 ## Learning review
 
