@@ -225,6 +225,12 @@ class DashboardViewController: NSViewController {
     private var centerOverlay: CenterOverlayView?
     private var centerOverlayOnDismiss: (() -> Void)?
 
+    // First Mate full-window conversation mode (center column + dedicated
+    // Browser/Files context rooted at `~/.config/seahelm/first-mate`).
+    private(set) var isShowingFirstMateChat = false
+    private var firstMateChatVC: FirstMateChatViewController?
+    var onFirstMateChatModeChange: ((Bool) -> Void)?
+
     // MARK: - Browser
 
     /// The Browser column's content slot (chrome hosts it, as it does
@@ -272,12 +278,17 @@ class DashboardViewController: NSViewController {
     func setBrowserVisible(_ visible: Bool) {
         guard isBrowserVisible != visible else { return }
         isBrowserVisible = visible
+        firstMateChatVC?.setDocsOpen(visible)
         refreshCompactPresentationIfNeeded()
         // A Browser leaving the screen takes nothing with it: keys typed into
         // a hidden page, and ⌘W closing a tab nobody sees, go to the terminal.
         if !visible, let responder = view.window?.firstResponder as? NSView,
            responder.isDescendant(of: browserHostView) {
-            focusActiveTerminal()
+            if isShowingFirstMateChat {
+                firstMateChatVC?.focusComposer()
+            } else {
+                focusActiveTerminal()
+            }
         }
     }
 
@@ -289,7 +300,7 @@ class DashboardViewController: NSViewController {
     func setBrowserMaximized(_ maximized: Bool) {
         guard isBrowserMaximized != maximized else { return }
         isBrowserMaximized = maximized
-        if maximized, !keyboardIsInBrowser, let wt = currentWorktreePath {
+        if maximized, !keyboardIsInBrowser, let wt = activeContextPath {
             browserPane(for: wt).focusContent()
         }
     }
@@ -332,6 +343,12 @@ class DashboardViewController: NSViewController {
 
     private var currentWorktreePath: String? {
         (agents.first(where: { $0.id == selectedWorktreeId }) ?? agents.first)?.worktreePath
+    }
+
+    /// Workspace path driving the Browser and Files columns: First Mate's
+    /// directory while its conversation page is shown, otherwise the selected worktree.
+    var activeContextPath: String? {
+        isShowingFirstMateChat ? FirstMatePane.directory : currentWorktreePath
     }
 
     // `?` keyboard cheat-sheet overlay. The command line itself is the Island's
@@ -521,11 +538,13 @@ class DashboardViewController: NSViewController {
         // a selected worktree's terminal.
         if showEmptyFleet {
             emptyStateView.reload()
-            emptyStateView.isHidden = false
-            terminalHostView.addSubview(emptyStateView) // keep above focus panel
+            emptyStateView.isHidden = isShowingFirstMateChat
+            if !isShowingFirstMateChat {
+                terminalHostView.addSubview(emptyStateView) // keep above focus panel
+            }
             leftRightContainer.isHidden = true
             leftRightFocusPanel.isHidden = true
-            sidePanelVC.setWorktree(nil)
+            sidePanelVC.setWorktree(isShowingFirstMateChat ? FirstMatePane.directory : nil)
             return
         } else {
             emptyStateView.isHidden = true
@@ -553,8 +572,7 @@ class DashboardViewController: NSViewController {
     }
 
     private func syncSidePanelToSelection() {
-        let path = agents.first(where: { $0.id == selectedWorktreeId })?.worktreePath
-        sidePanelVC.setWorktree(path)
+        sidePanelVC.setWorktree(activeContextPath)
         syncBrowserToSelection()
     }
 
@@ -596,6 +614,9 @@ class DashboardViewController: NSViewController {
 
     func selectPane(byWorktreePath path: String, focusTerminal: Bool = true) {
         guard let agent = agents.first(where: { $0.worktreePath == path }) else { return }
+        if isShowingFirstMateChat {
+            setFirstMateChatVisible(false, restoreTerminalFocus: false)
+        }
         let changed = agent.id != selectedWorktreeId
         if changed {
             dismissCenterOverlay()
@@ -1091,6 +1112,10 @@ class DashboardViewController: NSViewController {
     }
 
     private func syncHoistedStrips() {
+        if isShowingFirstMateChat {
+            onHoistedStripsChange?(.none)
+            return
+        }
         onHoistedStripsChange?(CompactMode.headerStripMode(compactActive: isCompactActive,
                                                            showsPaneTabs: wantsPaneTabFocus))
     }
@@ -1101,12 +1126,13 @@ class DashboardViewController: NSViewController {
         // The Browser fills the window: the terminal is out of sight, so the
         // keyboard goes to the worktree's Browser instead.
         if isBrowserMaximized {
-            if let wt = currentWorktreePath {
+            if let wt = activeContextPath {
                 let pane = browserPane(for: wt)
                 DispatchQueue.main.async { pane.focusContent() }
             }
             return
         }
+        guard !isShowingFirstMateChat else { return }
         guard let tree = tree ?? activeSplitContainer?.tree else { return }
         let leafToFocus = tree.allLeaves.first(where: { $0.id == tree.focusedId }) ?? tree.allLeaves.first
         if let leaf = leafToFocus,
@@ -1562,7 +1588,7 @@ extension DashboardViewController {
     /// one on screen, or the one it already has — showing the Browser if it
     /// was off screen, and handing it the keyboard.
     func openInBrowser(_ item: BrowserPaneView.Item) {
-        guard let wt = currentWorktreePath else { return }
+        guard let wt = activeContextPath else { return }
         dismissCenterOverlay()
         let pane = browserPane(for: wt)
         syncBrowserToSelection()
@@ -1595,11 +1621,11 @@ extension DashboardViewController {
     /// A web page from the terminal (a local link) in the selected worktree's
     /// Browser — the panes on screen are that worktree's. False with no
     /// worktree selected: the system browser takes it.
-    var canOpenWebInBrowser: Bool { currentWorktreePath != nil }
+    var canOpenWebInBrowser: Bool { activeContextPath != nil }
 
     @discardableResult
     func openWebInBrowser(_ url: URL) -> Bool {
-        guard currentWorktreePath != nil else { return false }
+        guard activeContextPath != nil else { return false }
         openInBrowser(.web(url))
         return true
     }
@@ -1626,7 +1652,7 @@ extension DashboardViewController {
     /// Put the selected worktree's Browser in the column and its tabs in the
     /// header.
     func syncBrowserToSelection() {
-        let path = currentWorktreePath
+        let path = activeContextPath
         let worktreeChanged = path != shownBrowserPath
         if worktreeChanged || browserHostView.subviews.isEmpty {
             shownBrowserPath = path
@@ -1650,12 +1676,12 @@ extension DashboardViewController {
     /// Whether the Browser column is shown for the selected worktree — each
     /// worktree keeps its own; one never toggled has it hidden.
     var selectedBrowserVisible: Bool {
-        currentWorktreePath.map(browserTabStore.isVisible) ?? false
+        activeContextPath.map(browserTabStore.isVisible) ?? false
     }
 
     /// The user showed or hid the docked column: the selected worktree keeps it.
     func recordBrowserVisible(_ visible: Bool) {
-        guard let wt = currentWorktreePath else { return }
+        guard let wt = activeContextPath else { return }
         browserTabStore.setVisible(visible, for: wt)
     }
 
@@ -1665,7 +1691,7 @@ extension DashboardViewController {
         // Only a worktree gone from disk loses its Browser. One that merely
         // left the list — its last pane closed, the fleet still loading —
         // keeps it, unsaved edits and open pages included.
-        for path in browserPanes.keys where !live.contains(path) && BrowserTabStore.isGone(path) {
+        for path in browserPanes.keys where path != FirstMatePane.directory && !live.contains(path) && BrowserTabStore.isGone(path) {
             browserPanes.removeValue(forKey: path)
             if shownBrowserPath == path {
                 shownBrowserPath = nil
@@ -1687,7 +1713,7 @@ extension DashboardViewController {
                 self?.shownBrowserPane?.close(key)
             }
             header.onNewTab = { [weak self] in
-                guard let self, let wt = self.currentWorktreePath else { return }
+                guard let self, let wt = self.activeContextPath else { return }
                 self.syncBrowserToSelection()
                 self.browserPane(for: wt).openNewTab()
             }
@@ -1809,6 +1835,104 @@ extension DashboardViewController: WorktreeSidePanelDelegate {
     /// by the terminal pane's "Preview" context-menu action.
     func openFile(path: String) {
         openInBrowser(.file(path: path))
+    }
+
+    // MARK: - First Mate Full Conversation Page
+
+    func configureFirstMateChat(islandModel: IslandModel) {
+        guard firstMateChatVC == nil else { return }
+        let vc = FirstMateChatViewController(islandModel: islandModel)
+        vc.onOpenFile = { [weak self] path in
+            self?.openFirstMateFile(path: path)
+        }
+        vc.onToggleDocs = { [weak self] in
+            self?.toggleFirstMateDocs()
+        }
+        vc.onClose = { [weak self] in
+            self?.setFirstMateChatVisible(false)
+        }
+        vc.setDocsOpen(isBrowserVisible)
+        firstMateChatVC = vc
+    }
+
+    func setFirstMateChatVisible(_ visible: Bool, restoreTerminalFocus: Bool = true) {
+        if visible {
+            guard let vc = firstMateChatVC else { return }
+            if isShowingFirstMateChat {
+                vc.focusComposer()
+                return
+            }
+            dismissCenterOverlay()
+            try? FileManager.default.createDirectory(
+                atPath: FirstMatePane.directory,
+                withIntermediateDirectories: true
+            )
+            isShowingFirstMateChat = true
+            emptyStateView.isHidden = true
+            let chatView = vc.view
+            chatView.translatesAutoresizingMaskIntoConstraints = false
+            if chatView.superview !== terminalHostView {
+                terminalHostView.addSubview(chatView)
+                NSLayoutConstraint.activate([
+                    chatView.topAnchor.constraint(equalTo: terminalHostView.topAnchor),
+                    chatView.leadingAnchor.constraint(equalTo: terminalHostView.leadingAnchor),
+                    chatView.trailingAnchor.constraint(equalTo: terminalHostView.trailingAnchor),
+                    chatView.bottomAnchor.constraint(equalTo: terminalHostView.bottomAnchor),
+                ])
+            }
+            syncSidePanelToSelection()
+            syncHoistedStrips()
+            vc.setDocsOpen(isBrowserVisible)
+            vc.didShow()
+            onFirstMateChatModeChange?(true)
+        } else {
+            guard isShowingFirstMateChat else { return }
+            isShowingFirstMateChat = false
+            firstMateChatVC?.view.removeFromSuperview()
+            if agents.isEmpty {
+                emptyStateView.isHidden = false
+                terminalHostView.addSubview(emptyStateView)
+            }
+            syncSidePanelToSelection()
+            syncHoistedStrips()
+            onFirstMateChatModeChange?(false)
+            if restoreTerminalFocus {
+                focusActiveTerminal()
+            }
+        }
+    }
+
+    func focusFirstMateChatComposer() {
+        firstMateChatVC?.focusComposer()
+    }
+
+    private func openFirstMateFile(path: String) {
+        let dir = FirstMatePane.directory
+        try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+        let pane = browserPane(for: dir)
+        syncBrowserToSelection()
+        pane.open(.file(path: path))
+        onRequestShowBrowser?()
+    }
+
+    private func toggleFirstMateDocs() {
+        if isBrowserVisible {
+            onRequestHideBrowser?()
+            return
+        }
+        let dir = FirstMatePane.directory
+        try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+        let pane = browserPane(for: dir)
+        if pane.stripItems.isEmpty {
+            let docs = FirstMateMarkdownFiles.list(in: dir)
+            if let first = docs.first {
+                pane.open(.file(path: (dir as NSString).appendingPathComponent(first)))
+            } else if FileManager.default.fileExists(atPath: FirstMatePane.standingOrdersPath) {
+                pane.open(.file(path: FirstMatePane.standingOrdersPath))
+            }
+        }
+        syncBrowserToSelection()
+        onRequestShowBrowser?()
     }
 
 }

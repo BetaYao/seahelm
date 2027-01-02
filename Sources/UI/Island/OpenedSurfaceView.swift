@@ -137,6 +137,17 @@ struct OpenedSurfaceView: View {
             if model.mateBusy {
                 pill(model.language.stop, systemImage: "stop.fill", tint: .white.opacity(0.75)) { model.stopFirstMate() }
             }
+            if model.onOpenFullPage != nil {
+                Image(systemName: "arrow.up.right.square")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(.white.opacity(0.65))
+                    .frame(width: 22, height: 22)
+                    .background(Circle().fill(Color.white.opacity(0.08)))
+                    .contentShape(Circle())
+                    .help(model.language.isChinese ? "在主窗口打开完整对话 (⌘J)" : "Open full conversation in main window (⌘J)")
+                    .onTapGesture { model.onOpenFullPage?() }
+                    .accessibilityIdentifier("island.firstMate.openFullPage")
+            }
             // Keep the count visible even when no decisions are waiting.
             filterPill {
                 let turningOn = !model.isFilteringTimeline

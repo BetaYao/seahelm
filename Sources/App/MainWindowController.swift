@@ -759,7 +759,8 @@ class MainWindowController: NSWindowController {
     }
 
     private func refreshChromeWorktreeContextEnabled() {
-        let hasSelection = tabCoordinator.selectedPane != nil
+        let hasSelection = (dashboardVC?.isShowingFirstMateChat == true)
+            || tabCoordinator.selectedPane != nil
             || !(dashboardVC?.selectedWorktreeId.isEmpty ?? true)
         windowChrome?.setWorktreeContextEnabled(hasSelection)
     }
@@ -973,6 +974,17 @@ dashboard.stationManager = terminalCoordinator.stationManager
             guard let self else { return }
             self.windowChrome?.setOverlayTitle(title)
             self.updateTitleBar()
+        }
+        dashboard.configureFirstMateChat(islandModel: islandController.model)
+        dashboard.onFirstMateChatModeChange = { [weak self] on in
+            guard let self else { return }
+            self.windowChrome?.setFirstMateMode(on)
+            self.updateTitleBar()
+            self.refreshChromeWorktreeContextEnabled()
+            if on {
+                self.refreshIslandFirstMate()
+                self.refreshIslandConversation()
+            }
         }
         // The compact pane tab strip lives on the chrome header row.
         dashboard.paneStripProvider = { [weak self] in self?.windowChrome?.paneStrip }
@@ -2152,7 +2164,6 @@ extension MainWindowController: WorktreeStatusDelegate {
 
 extension MainWindowController {
     private func setupIsland() {
-        guard config.islandEnabled else { return }
         // Live test hosts must not float an overlay over the desktop.
         guard NSClassFromString("XCTestCase") == nil else { return }
 
@@ -2175,8 +2186,11 @@ extension MainWindowController {
         model.commandMenuProvider = { [weak self] trigger, query in
             self?.helmMenuItems(trigger: trigger, query: query) ?? []
         }
-        // First Mate lives in the island: its conversation, Stop, and a
-        // `/command` typed there running as one.
+        model.onOpenFullPage = { [weak self] in
+            self?.openFirstMateChat()
+        }
+        // First Mate's conversation, Stop, and `/command` routing are shared
+        // between the Dynamic Island and the main window's full conversation page.
         model.onSendToFirstMate = { [weak self] text in
             guard let self else { return false }
             if text.hasPrefix("/") {
@@ -2203,8 +2217,11 @@ extension MainWindowController {
         model.onTurnOnFirstMate = { [weak self] in
             self?.tabCoordinator.firstMate.turnOn()
         }
-        islandController.install()
-        // The opened island reads First Mate's timeline while it shows.
+        if config.islandEnabled {
+            islandController.install()
+        }
+        // Poll First Mate's timeline while either the Island or the main-window
+        // conversation page is visible (fallback alongside the live stream).
         islandMateTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
             self?.refreshIslandConversation()
         }
@@ -2284,9 +2301,9 @@ extension MainWindowController {
         refreshIsland()
     }
 
-    /// First Mate's state on the island's conversation title.
+    /// First Mate's state shared by the island and the main-window conversation page.
     func refreshIslandFirstMate() {
-        guard config.islandEnabled else { return }
+        guard config.islandEnabled || dashboardVC?.isShowingFirstMateChat == true else { return }
         let model = islandController.model
         let firstMate = tabCoordinator.firstMate
         // The core's reading first: it follows the user when config.json sets
@@ -2302,10 +2319,12 @@ extension MainWindowController {
         if model.mateBusy != busy { model.mateBusy = busy }
     }
 
-    /// While the opened island is on screen: First Mate's timeline, read off main.
+    /// While either the opened island or the main-window conversation page is
+    /// visible: First Mate's timeline, read off main.
     fileprivate func refreshIslandConversation() {
         let model = islandController.model
-        guard config.islandEnabled, model.isOpened, !islandMateFetching else { return }
+        let chatVisible = dashboardVC?.isShowingFirstMateChat == true
+        guard (config.islandEnabled && model.isOpened) || chatVisible, !islandMateFetching else { return }
         islandMateFetching = true
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let messages = FirstMateLink.timeline()
@@ -2318,7 +2337,7 @@ extension MainWindowController {
     }
 
     fileprivate func refreshIsland() {
-        guard config.islandEnabled else { return }
+        guard config.islandEnabled || dashboardVC?.isShowingFirstMateChat == true else { return }
         let model = islandController.model
         refreshIslandFirstMate()
 
@@ -2404,15 +2423,16 @@ extension MainWindowController {
         // sidebar only for a card that sidebar is actually showing — a
         // suggestion raised in a worktree that isn't on screen pops here.
         let fresh = islandSeenSuggestions.absorb(orders)
-        if IslandModel.shouldOpen(for: fresh), !model.isOpened {
-            let targetVisible = fresh.allSatisfy {
-                tabCoordinator.isWorktreeVisible($0.worktreePath)
+        if config.islandEnabled {
+            if IslandModel.shouldOpen(for: fresh), !model.isOpened {
+                let targetVisible = (dashboardVC?.isShowingFirstMateChat == true && NSApp.isActive)
+                    || fresh.allSatisfy { tabCoordinator.isWorktreeVisible($0.worktreePath) }
+                if let target = fresh.first(where: IslandModel.isActionable) {
+                    islandController.openForEvent(targetVisible: targetVisible, targetCardID: target.id)
+                }
             }
-            if let target = fresh.first(where: IslandModel.isActionable) {
-                islandController.openForEvent(targetVisible: targetVisible, targetCardID: target.id)
-            }
+            islandController.updateVisibility()
         }
-        islandController.updateVisibility()
     }
 
     private static func notificationPriorityScoreForIsland(_ status: AgentStatus) -> Int {
@@ -2761,14 +2781,31 @@ extension MainWindowController {
         tabCoordinator.config.autopilotAgent = agent
     }
 
-    /// ⌘J, ⌃⌃ and Fleet ▸ First Mate: First Mate's conversation in the island,
-    /// or shut it when that is what is showing.
+    /// Open First Mate's full conversation page in the main window (closing the
+    /// floating Island popover if it was open).
+    func openFirstMateChat() {
+        if islandController.isCommandBarOpen {
+            islandController.closeCommandBar()
+        }
+        tabCoordinator.switchToTab(0)
+        window?.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+        dashboardVC?.setFirstMateChatVisible(true)
+        refreshIsland()
+    }
+
+    /// ⌘J and Fleet ▸ First Mate: toggle First Mate's full conversation page
+    /// in the main window.
     @objc func toggleFirstMate() {
-        islandController.toggleFirstMate()
+        if dashboardVC?.isShowingFirstMateChat == true, window?.isKeyWindow == true {
+            dashboardVC?.setFirstMateChatVisible(false)
+        } else {
+            openFirstMateChat()
+        }
     }
 
     func settingsOpenFirstMate(_ settings: SettingsViewController) {
-        islandController.openFirstMate()
+        openFirstMateChat()
     }
 
     fileprivate func setAutopilot(enabled: Bool, paused: Bool) {
