@@ -14,8 +14,13 @@ protocol DashboardDelegate: AnyObject {
     /// The row's Return: the same thing as `/return @worktree`.
     func dashboardDidRequestReturnWorktree(path: String)
     func dashboardDidRequestCloseRepo(_ project: String)
+    func dashboardDidSetProjectBaseBranch(repoPath: String, branch: String?)
     func dashboardDidChangeSelection(_ dashboard: DashboardViewController)
     func dashboardDidRequestBrowseFiles(worktreePath: String)
+}
+
+extension DashboardDelegate {
+    func dashboardDidSetProjectBaseBranch(repoPath: String, branch: String?) {}
 }
 
 // MARK: - PaneDisplayInfo
@@ -437,6 +442,9 @@ class DashboardViewController: NSViewController {
         }
         overviewView.onCloseProject = { [weak self] project in
             self?.dashboardDelegate?.dashboardDidRequestCloseRepo(project)
+        }
+        overviewView.onSetProjectBaseBranch = { [weak self] repoPath, branch in
+            self?.dashboardDelegate?.dashboardDidSetProjectBaseBranch(repoPath: repoPath, branch: branch)
         }
         overviewView.onGroupingChanged = { [weak self] in
             guard let self else { return }

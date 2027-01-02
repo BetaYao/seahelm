@@ -111,6 +111,62 @@ final class StackedWorktreeBaseTests: XCTestCase {
         XCTAssertEqual(Set(stacked.files.map(\.path)), ["ui.html", "draft.txt"])
     }
 
+    /// A project whose default base branch is `dev` resolves `dev` (and
+    /// prefers `origin/dev` when present) even when `main` also exists.
+    func testProjectDefaultBaseBranchOverridesMainAndPrefersOriginTip() throws {
+        let repo = try makeStackedRepo()
+        runGit(["branch", "dev", "main"], in: repo.root)
+
+        XCTAssertEqual(
+            GitDiff.resolveBaseRef(worktreePath: repo.uiWorktree, recordedBase: nil, projectDefault: "dev"),
+            "dev"
+        )
+
+        runGit(["update-ref", "refs/remotes/origin/dev", "dev"], in: repo.root)
+        XCTAssertEqual(
+            GitDiff.resolveBaseRef(worktreePath: repo.uiWorktree, recordedBase: "dev", projectDefault: "dev"),
+            "origin/dev"
+        )
+        XCTAssertEqual(
+            GitDiff.resolveBaseRef(worktreePath: repo.uiWorktree, recordedBase: nil, projectDefault: "dev"),
+            "origin/dev"
+        )
+    }
+
+    func testProjectBaseBranchResolutionAndMenuOrdering() throws {
+        XCTAssertEqual(
+            ProjectBaseBranchStore.configuredBase(
+                from: ["/tmp/teamclu/": "origin/dev"],
+                forRepo: "/tmp/teamclu"
+            ),
+            "dev"
+        )
+        XCTAssertEqual(
+            ProjectBaseBranchStore.resolveDefaultBase(
+                branches: ["feat/a", "main", "dev"],
+                configured: "dev",
+                originHead: "main"
+            ),
+            "dev"
+        )
+        XCTAssertEqual(
+            ProjectBaseBranchStore.resolveDefaultBase(
+                branches: ["feat/a", "main", "dev"],
+                configured: nil,
+                originHead: "dev"
+            ),
+            "dev"
+        )
+        XCTAssertEqual(
+            ProjectBaseBranchStore.orderedBranchesForMenu(["feat/z", "origin/dev", "main", "dev", "bug/a", "master"]),
+            ["dev", "main", "master", "bug/a", "feat/z"]
+        )
+
+        let json = #"{"project_base_branches":{"/repo/teamclu":"dev"}}"#.data(using: .utf8)!
+        let decoded = try JSONDecoder().decode(Config.self, from: json)
+        XCTAssertEqual(decoded.projectBaseBranches, ["/repo/teamclu": "dev"])
+    }
+
     // MARK: - helpers
 
     private struct StackedRepo {

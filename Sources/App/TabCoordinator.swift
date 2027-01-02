@@ -444,11 +444,24 @@ class TabCoordinator {
 
             let isMain = worktreeInfoByPath[agent.worktreePath]?.isMainWorktree ?? false
             // Card label is the worktree's own name — its directory's last path
-            // component — not the branch (the branch is visible inside the
-            // terminal). The main worktree always reads as "main".
-            let worktreeName = isMain
-                ? "main"
-                : URL(fileURLWithPath: agent.worktreePath).lastPathComponent
+            // component — for secondary worktrees. For the main checkout, show
+            // the project's configured default base branch (e.g. `dev`), else
+            // its checked-out branch, else `"main"`.
+            let worktreeName: String
+            if isMain {
+                let configured = ProjectBaseBranchStore.shared.configuredBase(forMainRepo: agent.worktreePath)
+                let currentBranch = worktreeInfoByPath[agent.worktreePath]?.branch
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                if let configured, !configured.isEmpty {
+                    worktreeName = configured
+                } else if let currentBranch, !currentBranch.isEmpty {
+                    worktreeName = currentBranch
+                } else {
+                    worktreeName = "main"
+                }
+            } else {
+                worktreeName = URL(fileURLWithPath: agent.worktreePath).lastPathComponent
+            }
 
             // "Last activity" age: seconds since the aggregator last saw a real
             // status/message change for this worktree (persisted across launches),

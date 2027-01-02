@@ -296,15 +296,16 @@ class NewBranchDialog: NSViewController {
         baseBranchPopup.removeAllItems()
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let branches = WorktreeCreator.listBranches(repoPath: repoPath)
+            let defaultBase = ProjectBaseBranchStore.shared.defaultBaseBranch(
+                forRepoOrWorktree: repoPath,
+                branches: branches
+            )
             DispatchQueue.main.async {
                 guard let self, self.branchLoadGeneration == generation else { return }
                 self.baseBranchPopup.removeAllItems()
                 self.baseBranchPopup.addItems(withTitles: branches)
-                // Select "main" if available
-                if let mainIndex = branches.firstIndex(of: "main") {
-                    self.baseBranchPopup.selectItem(at: mainIndex)
-                } else if let masterIndex = branches.firstIndex(of: "master") {
-                    self.baseBranchPopup.selectItem(at: masterIndex)
+                if let defaultIndex = branches.firstIndex(of: defaultBase) {
+                    self.baseBranchPopup.selectItem(at: defaultIndex)
                 }
             }
         }

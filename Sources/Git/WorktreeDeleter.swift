@@ -185,7 +185,11 @@ enum WorktreeDeleter {
             losses.append(WorktreeDeleteAssessment.uncommittedLoss)
         }
 
-        var trunk = GitDiff.resolveBaseRef(worktreePath: worktreePath, recordedBase: recordedBase)
+        var trunk = GitDiff.resolveBaseRef(
+            worktreePath: worktreePath,
+            recordedBase: recordedBase,
+            projectDefault: ProjectBaseBranchStore.shared.configuredBase(forRepoOrWorktree: repoPath)
+        )
         if refreshBase,
            let base = recordedBase.map(WorktreeReturnAssessor.stripOrigin)
             ?? WorktreeReturnAssessor.defaultBaseName(worktreePath: worktreePath),

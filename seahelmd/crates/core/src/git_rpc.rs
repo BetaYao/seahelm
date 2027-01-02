@@ -46,8 +46,15 @@ pub fn call(core: &Core, method: &str, p: &Value) -> RpcResult {
             let wt = worktree(core, p)?;
             let limit = limit(p);
             let base = recorded_base(&wt);
+            let project_default = crate::project_base::configured_base(&wt);
             let merged = merged_provider(core, &wt);
-            let b = changes::branch_changes(&wt, limit, base.as_deref(), &merged);
+            let b = changes::branch_changes_with_default(
+                &wt,
+                limit,
+                base.as_deref(),
+                project_default.as_deref(),
+                &merged,
+            );
             let mut v = serde_json::to_value(&b).map_err(|e| RpcError::internal(e.to_string()))?;
             if p.get("line_counts")
                 .and_then(Value::as_bool)
@@ -65,12 +72,20 @@ pub fn call(core: &Core, method: &str, p: &Value) -> RpcResult {
         "git.diff" => {
             let wt = worktree(core, p)?;
             let base = recorded_base(&wt);
+            let project_default = crate::project_base::configured_base(&wt);
             let merged = merged_provider(core, &wt);
             let selected = p
                 .get("path")
                 .and_then(Value::as_str)
                 .filter(|s| !s.is_empty());
-            let s = changes::snapshot(&wt, limit(p), selected, base.as_deref(), &merged);
+            let s = changes::snapshot_with_default(
+                &wt,
+                limit(p),
+                selected,
+                base.as_deref(),
+                project_default.as_deref(),
+                &merged,
+            );
             serde_json::to_value(&s).map_err(|e| RpcError::internal(e.to_string()))
         }
         "git.stats" => {
@@ -334,7 +349,10 @@ fn committed_cache() -> &'static Mutex<HashMap<String, Committed>> {
 fn stats(core: &Core, wt: &str) -> changes::Stats {
     let mut s = changes::uncommitted_stats(wt);
     let base = recorded_base(wt);
-    let Some((base_ref, shas)) = changes::committed_key(wt, base.as_deref()) else {
+    let project_default = crate::project_base::configured_base(wt);
+    let Some((base_ref, shas)) =
+        changes::committed_key_with_default(wt, base.as_deref(), project_default.as_deref())
+    else {
         return s;
     };
     let merged = merged_provider(core, wt);

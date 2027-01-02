@@ -16,7 +16,7 @@ const ICONS: &[(&str, &[u8])] = icons![
     "contrast", "sailboat", "folder", "clock", "panel-left", "folder-plus", "group", "plus", "x",
     "git-merge", "ship-wheel", "chevron-right", "pause", "play", "share", "columns-2", "git-branch",
     "trash-2", "spinner-arc", "merge", "chevron-down", "chevron-left", "refresh-cw", "settings", "send", "qr-code", "caption-min", "caption-max", "caption-restore", "caption-close", "panel-right", "maximize-2", "minimize-2", "file-text",
-    "pin", "list-filter", "power", "square", "check",
+    "pin", "list-filter", "power", "square", "check", "ellipsis",
     "save", "eye", "pencil", "external-link",
 ];
 

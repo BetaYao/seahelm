@@ -317,16 +317,18 @@ enum GitDiff {
             worktreePath: worktreePath,
             limit: limit,
             recordedBase: WorktreeBaseBranchStore.shared.baseBranch(forWorktree: worktreePath),
+            projectDefault: ProjectBaseBranchStore.shared.configuredBase(forRepoOrWorktree: worktreePath),
             mergedPRs: MergedPRLookup.shared.mergedPRs
         )
     }
 
-    /// Seam for tests — see `resolveBaseRef(worktreePath:recordedBase:)`. No
+    /// Seam for tests — see `resolveBaseRef(worktreePath:recordedBase:projectDefault:)`. No
     /// merged-PR lookup happens unless a provider is passed.
     static func branchChangedFiles(
         worktreePath: String,
         limit: Int = maxListedChangedFiles,
         recordedBase: String?,
+        projectDefault: String? = nil,
         mergedPRs: MergedPRProvider = { _, _, _ in [] }
     ) -> GitBranchChanges {
         let uncommitted = uncommittedChanges(worktreePath: worktreePath)
@@ -337,7 +339,11 @@ enum GitDiff {
         var anchor: String?
         var fetchedAt: Date?
 
-        if let baseRef = resolveBaseRef(worktreePath: worktreePath, recordedBase: recordedBase),
+        if let baseRef = resolveBaseRef(
+            worktreePath: worktreePath,
+            recordedBase: recordedBase,
+            projectDefault: projectDefault
+        ),
            let mergeBase = mergeBase(with: baseRef, worktreePath: worktreePath) {
             fetchedAt = lastFetchDate(for: baseRef, worktreePath: worktreePath)
             if let pr = mergedPRHead(worktreePath: worktreePath, baseRef: baseRef, mergedPRs: mergedPRs) {
@@ -530,7 +536,8 @@ enum GitDiff {
     static func resolveBaseRef(worktreePath: String) -> String? {
         resolveBaseRef(
             worktreePath: worktreePath,
-            recordedBase: WorktreeBaseBranchStore.shared.baseBranch(forWorktree: worktreePath)
+            recordedBase: WorktreeBaseBranchStore.shared.baseBranch(forWorktree: worktreePath),
+            projectDefault: ProjectBaseBranchStore.shared.configuredBase(forRepoOrWorktree: worktreePath)
         )
     }
 
@@ -544,18 +551,34 @@ enum GitDiff {
     /// local trunk: use its remote-tracking ref when present, otherwise a root
     /// checkout that has not pulled makes already-merged files look outstanding.
     /// A recorded base that no longer resolves — merged and pruned, or renamed
-    /// — falls through to the trunk guess rather than leaving the panel baseless.
+    /// — falls through to the project default, `origin/HEAD`, then `main`/`master`.
     /// Either way a trunk is whichever of its two refs is fresher (`freshestTrunk`).
-    static func resolveBaseRef(worktreePath: String, recordedBase: String?) -> String? {
+    static func resolveBaseRef(
+        worktreePath: String,
+        recordedBase: String?,
+        projectDefault: String? = nil
+    ) -> String? {
+        let projectClean = projectDefault.map(ProjectBaseBranchStore.stripOrigin).flatMap { $0.isEmpty ? nil : $0 }
+        let originHead = ProjectBaseBranchStore.originHeadBranch(in: worktreePath)
+        let isTrunk: (String) -> Bool = { name in
+            name == "main" || name == "master" || name == projectClean || name == originHead
+        }
+
         if let recordedBase {
             let trimmed = recordedBase.trimmingCharacters(in: .whitespacesAndNewlines)
-            if trimmed == "main" || trimmed == "master",
-               let trunk = freshestTrunk(trimmed, worktreePath: worktreePath) {
+            let bare = ProjectBaseBranchStore.stripOrigin(trimmed)
+            if isTrunk(bare), let trunk = freshestTrunk(bare, worktreePath: worktreePath) {
                 return trunk
             }
             if !trimmed.isEmpty, refExists(trimmed, worktreePath: worktreePath) {
                 return trimmed
             }
+        }
+        if let projectClean, let trunk = freshestTrunk(projectClean, worktreePath: worktreePath) {
+            return trunk
+        }
+        if let originHead, let trunk = freshestTrunk(originHead, worktreePath: worktreePath) {
+            return trunk
         }
         for name in ["main", "master"] {
             if let trunk = freshestTrunk(name, worktreePath: worktreePath) { return trunk }

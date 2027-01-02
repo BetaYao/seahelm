@@ -538,7 +538,7 @@ impl PrStore {
         if let Some(p) = entry.by_branch.get(branch) {
             return ours(p);
         }
-        if NOT_LOOKED_UP.contains(&branch.as_str()) {
+        if NOT_LOOKED_UP.contains(&branch.as_str()) || crate::project_base::is_default_branch(worktree, branch) {
             return Some(None);
         }
         let looked = inner.branch_prs.get(&(repo.clone(), branch.clone()))?;
@@ -689,9 +689,12 @@ impl PrStore {
         let wanted: Vec<(String, Vec<String>)> = {
             let mut inner = self.lock();
             let mut live: HashSet<(String, String)> = HashSet::new();
+            let mut branch_wt: HashMap<(String, String), String> = HashMap::new();
             for w in worktrees {
                 if let (Some(Some(repo)), Some(branch)) = (inner.remotes.get(w), inner.branches.get(w)) {
-                    live.insert((repo.clone(), branch.clone()));
+                    let key = (repo.clone(), branch.clone());
+                    branch_wt.entry(key.clone()).or_insert_with(|| w.clone());
+                    live.insert(key);
                 }
             }
             // A branch no worktree has any more is forgotten, so a name
@@ -699,7 +702,10 @@ impl PrStore {
             inner.branch_prs.retain(|k, _| live.contains(k));
             let mut by_repo: HashMap<String, Vec<String>> = HashMap::new();
             for (repo, branch) in live {
-                if NOT_LOOKED_UP.contains(&branch.as_str()) {
+                let wt_for_check = branch_wt.get(&(repo.clone(), branch.clone())).map(String::as_str).unwrap_or("");
+                if NOT_LOOKED_UP.contains(&branch.as_str())
+                    || (!wt_for_check.is_empty() && crate::project_base::is_default_branch(wt_for_check, &branch))
+                {
                     continue;
                 }
                 let Some(entry) = inner.repos.get(&repo).filter(|e| e.ok) else { continue };
