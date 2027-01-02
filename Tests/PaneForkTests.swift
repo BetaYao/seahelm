@@ -114,9 +114,34 @@ final class PaneForkTests: XCTestCase {
         XCTAssertFalse(PaneFork.forkIsReady(agentType: .claudeCode, status: .unknown, handle: 4))
         XCTAssertTrue(PaneFork.forkIsReady(agentType: .cursor, status: .idle, handle: 4))
         XCTAssertTrue(PaneFork.forkIsReady(agentType: .grok, status: .idle, handle: 4))
+        XCTAssertTrue(PaneFork.forkIsReady(agentType: .antigravity, status: .idle, handle: 4))
         XCTAssertFalse(PaneFork.forkIsReady(agentType: .codex, status: .idle, handle: 4))
         XCTAssertFalse(PaneFork.forkIsReady(agentType: .unknown, status: .idle, handle: 4))
         XCTAssertFalse(PaneFork.forkIsReady(agentType: nil, status: nil, handle: nil))
+    }
+
+    func testAntigravityAndGrokForkCommandCapabilities() throws {
+        let uuid = "6808e78c-b744-4db1-9835-2a2e567f7eae"
+        let agy = try XCTUnwrap(AgentSessionRef(agent: "antigravity", kind: .id, sessionId: uuid))
+        XCTAssertTrue(agy.supportsFork)
+        XCTAssertTrue(agy.forkCopiesChat)
+        XCTAssertFalse(agy.forkSupportsName)
+        XCTAssertEqual(agy.forkAgentType, .antigravity)
+        let agyCmd = try XCTUnwrap(agy.forkCommandLine(extraArgs: ["--dangerously-skip-permissions"], promptFile: "/tmp/p.txt"))
+        XCTAssertTrue(agyCmd.contains("'agy' '--conversation' '\(uuid)' '--dangerously-skip-permissions' -i "), agyCmd)
+        XCTAssertTrue(PaneFork.continuePrompt(destination: "/w/wt", agent: "antigravity").contains("always run commands and edit files inside /w/wt"))
+
+        let grok = try XCTUnwrap(AgentSessionRef(agent: "grok", kind: .id, sessionId: uuid))
+        XCTAssertTrue(grok.supportsFork)
+        XCTAssertFalse(grok.forkCopiesChat)
+        XCTAssertFalse(grok.forkSupportsName)
+        XCTAssertEqual(grok.forkAgentType, .grok)
+        let grokCmd = try XCTUnwrap(grok.forkCommandLine(extraArgs: ["--always-approve"], promptFile: "/tmp/p.txt"))
+        XCTAssertTrue(grokCmd.contains("'grok' '--resume' '\(uuid)' '--fork-session' '--always-approve' "), grokCmd)
+        XCTAssertFalse(grokCmd.contains("--name"), grokCmd)
+
+        let claude = try XCTUnwrap(AgentSessionRef(agent: "claude", kind: .id, sessionId: uuid))
+        XCTAssertTrue(claude.forkSupportsName)
     }
 
     func testHeaderShowsForkedBadgeOnlyWhileSet() {

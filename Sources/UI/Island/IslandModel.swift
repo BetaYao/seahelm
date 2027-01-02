@@ -146,6 +146,8 @@ final class IslandModel {
     /// Stop First Mate's turn (Esc into its session).
     var onInterruptFirstMate: (() -> Void)?
     var onTurnOnFirstMate: (() -> Void)?
+    /// Open First Mate's full conversation page in the main window.
+    var onOpenFullPage: (() -> Void)?
     /// What is wrong that the user has to hear (`IslandWarning`): the core not
     /// answering, or the control channel held by another instance.
     var warning: IslandWarning?

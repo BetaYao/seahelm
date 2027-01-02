@@ -34,10 +34,14 @@ enum PaneFork {
     /// What a fork that carries on (automatic, or `--continue`) is told. Its
     /// transcript ends on the call that forked it, so it is told not to fork
     /// or move again.
-    static func continuePrompt(destination: String) -> String {
-        "You have been forked into a new pane whose working directory is \(destination), "
+    static func continuePrompt(destination: String, agent: String = "claude") -> String {
+        var prompt = "You have been forked into a new pane whose working directory is \(destination), "
             + "the worktree you were working in. Continue the task from where you left off, here. "
             + "The fork is done: do not run `seahelm pane fork` or `seahelm pane move` again."
+        if agent == "antigravity" {
+            prompt += " Note: your shell's default working directory may still point to the original checkout; always run commands and edit files inside \(destination)."
+        }
+        return prompt
     }
 
     /// The fork's own session name (claude `--name`): the destination's branch,
@@ -117,7 +121,8 @@ enum PaneFork {
     /// so a notice written before that lands in the fork's own history too,
     /// telling the pane that carries on the task not to.
     static func forkIsReady(agentType: AgentType?, status: AgentStatus?, handle: Int?) -> Bool {
-        guard agentType == .claudeCode || agentType == .cursor || agentType == .grok, handle != nil, let status else { return false }
+        guard agentType == .claudeCode || agentType == .cursor || agentType == .grok || agentType == .antigravity,
+              handle != nil, let status else { return false }
         return status != .unknown
     }
 
@@ -163,7 +168,7 @@ enum PaneForkError: Error, Equatable {
         case .sameWorktree: return "the pane is already in that worktree"
         case .noPersistentBackend: return "forking needs the seahelmd backend"
         case .launchFailed: return "the forked session didn't start"
-        case .chatCopyFailed(let why): return "couldn't copy the Cursor chat: \(why)"
+        case .chatCopyFailed(let why): return "couldn't fork the session: \(why)"
         }
     }
 

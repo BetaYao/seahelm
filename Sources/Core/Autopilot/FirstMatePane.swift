@@ -140,10 +140,15 @@ enum FirstMatePane {
                 "Bash(gh issue view:*)", "Bash(gh issue list:*)",
                 "Bash(git -C:*)", "Bash(git status:*)", "Bash(git log:*)", "Bash(git diff:*)",
                 "Read", "Grep", "Glob",
-                "Edit(standing-orders.md)", "Write(standing-orders.md)",
+                "Edit(*.md)", "Write(*.md)", "Edit(**/*.md)", "Write(**/*.md)",
             ],
             "deny": [
                 "Bash(gh pr merge:*)", "Bash(git push:*)", "Bash(git worktree remove:*)", "Bash(rm:*)",
+                "Edit(CLAUDE.md)", "Write(CLAUDE.md)",
+                "Edit(AGENTS.md)", "Write(AGENTS.md)",
+                "Edit(GEMINI.md)", "Write(GEMINI.md)",
+                "Edit(memory/**)", "Write(memory/**)",
+                "Edit(habits/**)", "Write(habits/**)",
             ],
         ],
     ]

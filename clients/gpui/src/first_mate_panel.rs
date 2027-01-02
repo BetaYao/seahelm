@@ -88,31 +88,31 @@ impl Lang {
         self == Self::Zh
     }
 
-    fn stop(self) -> &'static str {
+    pub(super) fn stop(self) -> &'static str {
         if self.is_zh() { "停止" } else { "Stop" }
     }
 
-    fn turn_on(self) -> &'static str {
+    pub(super) fn turn_on(self) -> &'static str {
         if self.is_zh() { "开启" } else { "Turn on" }
     }
 
-    fn retry(self) -> &'static str {
+    pub(super) fn retry(self) -> &'static str {
         if self.is_zh() { "重试" } else { "Retry" }
     }
 
-    fn more(self) -> &'static str {
+    pub(super) fn more(self) -> &'static str {
         if self.is_zh() { "更多" } else { "More" }
     }
 
-    fn less(self) -> &'static str {
+    pub(super) fn less(self) -> &'static str {
         if self.is_zh() { "收起" } else { "Less" }
     }
 
-    fn collapse(self) -> &'static str {
+    pub(super) fn collapse(self) -> &'static str {
         if self.is_zh() { "收起" } else { "Collapse" }
     }
 
-    fn placeholder(self) -> &'static str {
+    pub(super) fn placeholder(self) -> &'static str {
         if self.is_zh() {
             "问问 First Mate — 输入 / 查看命令"
         } else {
@@ -120,7 +120,7 @@ impl Lang {
         }
     }
 
-    fn nothing_said(self) -> &'static str {
+    pub(super) fn nothing_said(self) -> &'static str {
         if self.is_zh() {
             "还没有消息。可以问 First Mate 任何问题，`/命令` 会直接运行。"
         } else {
@@ -128,7 +128,7 @@ impl Lang {
         }
     }
 
-    fn first_mate_off(self) -> &'static str {
+    pub(super) fn first_mate_off(self) -> &'static str {
         if self.is_zh() {
             "First Mate 尚未启用。点击上方「开启」或在 设置 ▸ First Mate 中打开。"
         } else {
@@ -136,7 +136,7 @@ impl Lang {
         }
     }
 
-    fn no_todos(self) -> &'static str {
+    pub(super) fn no_todos(self) -> &'static str {
         if self.is_zh() {
             "当前没有待处理的卡片。"
         } else {
@@ -144,7 +144,7 @@ impl Lang {
         }
     }
 
-    fn send_failed(self) -> &'static str {
+    pub(super) fn send_failed(self) -> &'static str {
         if self.is_zh() {
             "First Mate 未收到消息——确认它正在运行。"
         } else {
@@ -152,23 +152,23 @@ impl Lang {
         }
     }
 
-    fn command_failed(self) -> &'static str {
+    pub(super) fn command_failed(self) -> &'static str {
         if self.is_zh() { "命令未能运行。" } else { "That command did not run." }
     }
 
-    fn stopped_with_error(self) -> &'static str {
+    pub(super) fn stopped_with_error(self) -> &'static str {
         if self.is_zh() { "因错误而停止" } else { "Stopped with an error" }
     }
 
-    fn open_page(self) -> &'static str {
+    pub(super) fn open_page(self) -> &'static str {
         if self.is_zh() { "打开页面 ↗" } else { "Open page ↗" }
     }
 
-    fn todo_count(self, n: usize) -> String {
+    pub(super) fn todo_count(self, n: usize) -> String {
         if self.is_zh() { format!("待办 {n}") } else { format!("To-do {n}") }
     }
 
-    fn more_suggestions(self, n: usize) -> String {
+    pub(super) fn more_suggestions(self, n: usize) -> String {
         if self.is_zh() { format!("更多建议（{n}）") } else { format!("More suggestions ({n})") }
     }
 }
@@ -189,10 +189,17 @@ pub struct CommandReplyBox {
 
 pub struct FirstMatePanel {
     pub open: bool,
+    pub full_page: bool,
     pub pinned: bool,
     pub filtering_todos: bool,
     pub messages: Vec<TimelineMessage>,
+    pub older_messages: Vec<TimelineMessage>,
+    pub has_more_history: bool,
+    pub loading_history: bool,
     pub expanded: HashSet<String>,
+    pub expanded_tool_groups: HashSet<u64>,
+    pub expanded_thinking: HashSet<String>,
+    pub copied_code_key: Option<String>,
     pub composer: Entity<TextInput>,
     pub menu_items: Vec<MenuEntry>,
     pub menu_sel: usize,
@@ -202,6 +209,8 @@ pub struct FirstMatePanel {
     pub sending: bool,
     pub scroll: ScrollHandle,
     pub scroll_to_bottom_next: bool,
+    pub full_scroll: ScrollHandle,
+    pub full_scroll_bottom_next: bool,
     _subs: [Subscription; 2],
 }
 
@@ -217,10 +226,17 @@ impl FirstMatePanel {
         });
         Self {
             open: false,
+            full_page: false,
             pinned: false,
             filtering_todos: false,
             messages: Vec::new(),
+            older_messages: Vec::new(),
+            has_more_history: true,
+            loading_history: false,
             expanded: HashSet::new(),
+            expanded_tool_groups: HashSet::new(),
+            expanded_thinking: HashSet::new(),
+            copied_code_key: None,
             composer,
             menu_items: Vec::new(),
             menu_sel: 0,
@@ -230,6 +246,8 @@ impl FirstMatePanel {
             sending: false,
             scroll: ScrollHandle::new(),
             scroll_to_bottom_next: false,
+            full_scroll: ScrollHandle::new(),
+            full_scroll_bottom_next: false,
             _subs: [sub_submit, sub_change],
         }
     }
@@ -241,6 +259,15 @@ impl FirstMatePanel {
         }
         let cur_y = -f32::from(self.scroll.offset().y);
         cur_y + 28.0 >= max_h
+    }
+
+    pub fn is_full_near_bottom(&self) -> bool {
+        let max_h = f32::from(self.full_scroll.max_offset().y);
+        if max_h <= 1.0 {
+            return true;
+        }
+        let cur_y = -f32::from(self.full_scroll.offset().y);
+        cur_y + 40.0 >= max_h
     }
 }
 
@@ -873,9 +900,13 @@ impl Workspace {
                         let alive = this
                             .update(cx, |w, cx| {
                                 let was_bottom = w.first_mate_panel.is_near_bottom();
+                                let was_full_bottom = w.first_mate_panel.is_full_near_bottom();
                                 w.first_mate_panel.messages = msgs;
                                 if w.first_mate_panel.open && was_bottom {
                                     w.first_mate_panel.scroll_to_bottom_next = true;
+                                }
+                                if w.first_mate_panel.full_page && was_full_bottom {
+                                    w.first_mate_panel.full_scroll_bottom_next = true;
                                 }
                                 cx.notify();
                             })
@@ -888,6 +919,7 @@ impl Workspace {
                         let alive = this
                             .update(cx, |w, cx| {
                                 let was_bottom = w.first_mate_panel.is_near_bottom();
+                                let was_full_bottom = w.first_mate_panel.is_full_near_bottom();
                                 if let Some(existing) = w.first_mate_panel.messages.iter_mut().find(|m| m.seq == msg.seq) {
                                     *existing = msg;
                                 } else {
@@ -895,6 +927,9 @@ impl Workspace {
                                 }
                                 if w.first_mate_panel.open && was_bottom {
                                     w.first_mate_panel.scroll_to_bottom_next = true;
+                                }
+                                if w.first_mate_panel.full_page && was_full_bottom {
+                                    w.first_mate_panel.full_scroll_bottom_next = true;
                                 }
                                 cx.notify();
                             })
@@ -948,15 +983,7 @@ impl Workspace {
         cx.notify();
     }
 
-    pub(super) fn toggle_first_mate_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.first_mate_panel.open {
-            self.close_first_mate_panel(window, cx);
-        } else {
-            self.open_first_mate_panel(None, window, cx);
-        }
-    }
-
-    fn refresh_first_mate_snapshot(&self, cx: &mut Context<Self>) {
+    pub(super) fn refresh_first_mate_snapshot(&self, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
             let (msgs, fm) = cx
                 .background_executor()
@@ -964,6 +991,7 @@ impl Workspace {
                 .await;
             let _ = this.update(cx, |w, cx| {
                 let was_bottom = w.first_mate_panel.is_near_bottom();
+                let was_full_bottom = w.first_mate_panel.is_full_near_bottom();
                 if !msgs.is_empty() || w.first_mate_panel.messages.is_empty() {
                     w.first_mate_panel.messages = msgs;
                 }
@@ -973,6 +1001,9 @@ impl Workspace {
                 w.sync_first_mate_placeholder(cx);
                 if was_bottom {
                     w.first_mate_panel.scroll_to_bottom_next = true;
+                }
+                if was_full_bottom {
+                    w.first_mate_panel.full_scroll_bottom_next = true;
                 }
                 cx.notify();
             });
@@ -991,10 +1022,11 @@ impl Workspace {
             return;
         };
         let pool = self.build_helm_menu_pool(trigger);
+        let limit = if self.first_mate_panel.full_page { 8 } else { 6 };
         let filtered: Vec<MenuEntry> = pool
             .into_iter()
             .filter(|item| query.is_empty() || item.name.to_ascii_lowercase().contains(&query))
-            .take(6)
+            .take(limit)
             .collect();
         self.first_mate_panel.menu_items = filtered;
         if self.first_mate_panel.menu_items.is_empty() {
@@ -1013,6 +1045,18 @@ impl Workspace {
                 .collect(),
             '@' => {
                 let mut out = Vec::new();
+                let doc_entries: Vec<MenuEntry> =
+                    super::first_mate_chat::list_markdown_files(&super::first_mate_chat::first_mate_dir())
+                        .into_iter()
+                        .map(|rel| MenuEntry {
+                            trigger: '@',
+                            name: rel,
+                            desc: "first-mate doc".into(),
+                        })
+                        .collect();
+                if self.first_mate_panel.full_page {
+                    out.extend(doc_entries.iter().cloned());
+                }
                 let mut seen_repos = HashSet::new();
                 for g in &self.fleet.groups {
                     if !g.path.is_empty() && seen_repos.insert(g.title.clone()) {
@@ -1042,6 +1086,9 @@ impl Workspace {
                             desc: format!("worktree · {}", item.repository),
                         });
                     }
+                }
+                if !self.first_mate_panel.full_page {
+                    out.extend(doc_entries);
                 }
                 out
             }
@@ -1099,7 +1146,7 @@ impl Workspace {
         true
     }
 
-    fn on_first_mate_panel_key_down(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn on_first_mate_panel_key_down(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         if self.first_mate_panel.composer.read(cx).has_marked_text() {
             return;
         }
@@ -1210,6 +1257,7 @@ impl Workspace {
         self.first_mate_panel.send_error = None;
         self.first_mate_panel.last_failed_draft = None;
         self.first_mate_panel.scroll_to_bottom_next = true;
+        self.first_mate_panel.full_scroll_bottom_next = true;
         self.first_mate_panel.composer.update(cx, |input, cx| input.set_text("", cx));
         cx.notify();
 
@@ -1221,6 +1269,7 @@ impl Workspace {
                 match res {
                     Ok(()) => {
                         w.first_mate_panel.scroll_to_bottom_next = true;
+                        w.first_mate_panel.full_scroll_bottom_next = true;
                         w.refresh_first_mate_snapshot(cx);
                     }
                     Err(err) => {
@@ -1262,7 +1311,7 @@ impl Workspace {
         self.refresh_first_mate_snapshot(cx);
     }
 
-    fn turn_on_first_mate(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn turn_on_first_mate(&mut self, cx: &mut Context<Self>) {
         notify::log("first_mate.turn_on", serde_json::json!({}));
         cx.spawn(async move |this, cx| {
             let res = cx.background_executor().spawn(async { core_client::turn_on_first_mate() }).await;
@@ -1282,7 +1331,7 @@ impl Workspace {
         .detach();
     }
 
-    fn stop_first_mate(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn stop_first_mate(&mut self, cx: &mut Context<Self>) {
         notify::log("first_mate.stop", serde_json::json!({}));
         cx.spawn(async move |this, cx| {
             let _ = cx.background_executor().spawn(async { core_client::interrupt_first_mate() }).await;
@@ -1315,6 +1364,7 @@ impl Workspace {
             self.first_mate_panel.menu_items.clear();
             notify::log("first_mate.close", serde_json::json!({"reason": "card_reveal"}));
         }
+        self.first_mate_panel.full_page = false;
         self.browser_maximized = false;
         if let Some(target_leaf) = leaf {
             if self.zoomed_leaf(&worktree_id).is_some_and(|z| z != target_leaf) {
@@ -1409,7 +1459,7 @@ impl Workspace {
         .detach();
     }
 
-    fn toggle_expanded(&mut self, id: String, cx: &mut Context<Self>) {
+    pub(super) fn toggle_expanded(&mut self, id: String, cx: &mut Context<Self>) {
         if !self.first_mate_panel.expanded.remove(&id) {
             self.first_mate_panel.expanded.insert(id);
         }
@@ -1423,7 +1473,7 @@ impl Workspace {
     /// the top-right, leaving the top-left slot open).
     pub(super) fn first_mate_header_pill(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let (_, colour) = self.first_mate_status();
-        let open = self.first_mate_panel.open;
+        let open = self.first_mate_panel.open || self.first_mate_panel.full_page;
         let pinned = self.first_mate_panel.pinned;
         let waiting_cards = self.cards.iter().filter(|c| c.needs_user()).count();
         let offer_cards = self.cards.iter().filter(|c| c.is_offer()).count();
@@ -1472,7 +1522,7 @@ impl Workspace {
             .bg(bg)
             .hover(|s| s.bg(tokens::alpha(tokens::accent(), 0.14)))
             .cursor_pointer()
-            .on_click(cx.listener(|w, _: &ClickEvent, window, cx| w.toggle_first_mate_panel(window, cx)))
+            .on_click(cx.listener(|w, _: &ClickEvent, window, cx| w.toggle_first_mate_chat(window, cx)))
             .flex()
             .flex_row()
             .items_center()
@@ -1549,7 +1599,7 @@ impl Workspace {
     /// left, actionable waiting card count pill and chevron/pin on the right.
     pub(super) fn first_mate_dock(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let (status, colour) = self.first_mate_status();
-        let open = self.first_mate_panel.open;
+        let open = self.first_mate_panel.open || self.first_mate_panel.full_page;
         let pinned = self.first_mate_panel.pinned;
         let waiting_cards = self.cards.iter().filter(|c| c.needs_user()).count();
         let offer_cards = self.cards.iter().filter(|c| c.is_offer()).count();
@@ -1599,7 +1649,7 @@ impl Workspace {
             .bg(bg)
             .hover(|s| s.bg(tokens::alpha(tokens::accent(), 0.10)))
             .cursor_pointer()
-            .on_click(cx.listener(|w, _: &ClickEvent, window, cx| w.toggle_first_mate_panel(window, cx)))
+            .on_click(cx.listener(|w, _: &ClickEvent, window, cx| w.toggle_first_mate_chat(window, cx)))
             .flex()
             .flex_row()
             .items_center()
@@ -1851,6 +1901,19 @@ impl Workspace {
             .when(!self.usage.is_empty(), |d| d.child(usage_row))
             .child(
                 div()
+                    .id("first-mate-expand")
+                    .size(px(22.))
+                    .rounded(px(6.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .hover(|s| s.bg(tokens::row_hover()))
+                    .on_click(cx.listener(|w, _: &ClickEvent, window, cx| w.open_first_mate_chat(window, cx)))
+                    .child(glyph("maximize-2", 11., tokens::ink_faint())),
+            )
+            .child(
+                div()
                     .id("first-mate-pin")
                     .size(px(22.))
                     .rounded(px(6.))
@@ -1962,7 +2025,7 @@ impl Workspace {
             .into_any_element()
     }
 
-    fn render_panel_warning(&self) -> Option<gpui::AnyElement> {
+    pub(super) fn render_panel_warning(&self) -> Option<gpui::AnyElement> {
         if self.first_mate.is_some() {
             return None;
         }
@@ -1986,7 +2049,7 @@ impl Workspace {
         )
     }
 
-    fn live_card_source_labels(&self) -> HashMap<String, String> {
+    pub(super) fn live_card_source_labels(&self) -> HashMap<String, String> {
         let mut out = HashMap::new();
         for card in &self.cards {
             if card.pane_session_key == FIRST_MATE_SESSION || card.is_first_mates() {
@@ -2490,7 +2553,7 @@ impl Workspace {
         }
     }
 
-    fn render_waiting_card(
+    pub(super) fn render_waiting_card(
         &self,
         card: &Card,
         source_label: &str,
@@ -2781,7 +2844,7 @@ impl Workspace {
             .into_any_element()
     }
 
-    fn render_panel_composer(
+    pub(super) fn render_panel_composer(
         &self,
         lang: Lang,
         _surface_bg: Rgba,
@@ -3026,7 +3089,7 @@ impl Workspace {
     }
 }
 
-fn action_pill(
+pub(super) fn action_pill(
     id: &'static str,
     icon_name: &'static str,
     label: &str,

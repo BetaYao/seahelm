@@ -1101,13 +1101,14 @@ class TabCoordinator {
         case .success(let p): plan = p
         }
         let destination = plan.destination
+        let originPaneKey = StationRegistry.shared.station(forId: stationId)?.paneSessionKey
         let yolo = config.agentYolo ? plan.ref.forkAgentType.yoloFlag.map { [$0] } ?? [] : []
-        // Claude names the fork (`--name`); Cursor Agent takes no name.
-        let name = plan.ref.forkCopiesChat
-            ? []
-            : ["--name", PaneFork.sessionName(branch: destination.branch, worktreePath: destination.path)]
+        // Only Claude Code takes `--name`; Grok, Cursor, and Antigravity reject it.
+        let name = plan.ref.forkSupportsName
+            ? ["--name", PaneFork.sessionName(branch: destination.branch, worktreePath: destination.path)]
+            : []
         let promptFile = continueTask
-            ? PaneFork.writePromptFile(PaneFork.continuePrompt(destination: destination.path))
+            ? PaneFork.writePromptFile(PaneFork.continuePrompt(destination: destination.path, agent: plan.ref.agent))
             : nil
         let forkLine = { (ref: AgentSessionRef) in ref.forkCommandLine(extraArgs: name + yolo, promptFile: promptFile) }
         guard forkLine(plan.ref) != nil else {
@@ -1120,11 +1121,11 @@ class TabCoordinator {
         let backend = runtimeBackend
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             Thread.sleep(forTimeInterval: PaneFork.interruptSettleDelay)
-            // Cursor's chat is copied into the destination once the Esc has
-            // settled, and the fork resumes the copy.
+            // Cursor copies its chat into the destination; Antigravity issues
+            // native `/fork` in the origin pane once Esc has settled.
             var ref = plan.ref
             if ref.forkCopiesChat {
-                switch Self.copyChat(ref, into: destination.path) {
+                switch Self.copyChat(ref, into: destination.path, originPane: originPaneKey) {
                 case .success(let copy): ref = copy
                 case .failure(let error):
                     if let promptFile { try? FileManager.default.removeItem(atPath: promptFile) }
@@ -1159,11 +1160,13 @@ class TabCoordinator {
         }
     }
 
-    /// A Cursor chat copied into `directory` by seahelm-core
-    /// (`agent.fork_chat`), as the reference a fork resumes. Off the main thread.
-    private static func copyChat(_ ref: AgentSessionRef, into directory: String) -> Result<AgentSessionRef, PaneForkError> {
-        let params: [String: Any] = ["agent": ref.agent, "session_id": ref.sessionId, "worktree_path": directory]
-        switch CoreSocketClient.call("agent.fork_chat", params, timeout: 15) {
+    /// Prepare a forked session via seahelm-core (`agent.fork_chat`): copies
+    /// Cursor's chat store, or drives Antigravity's native `/fork` in `originPane`.
+    private static func copyChat(_ ref: AgentSessionRef, into directory: String,
+                                 originPane: String? = nil) -> Result<AgentSessionRef, PaneForkError> {
+        var params: [String: Any] = ["agent": ref.agent, "session_id": ref.sessionId, "worktree_path": directory]
+        if let originPane, !originPane.isEmpty { params["pane_id"] = originPane }
+        switch CoreSocketClient.call("agent.fork_chat", params, timeout: 20) {
         case .success(let result):
             guard let id = result["session_id"] as? String,
                   let copy = AgentSessionRef(agent: ref.agent, kind: ref.kind, sessionId: id) else {

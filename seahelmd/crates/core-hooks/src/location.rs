@@ -31,8 +31,16 @@ pub enum Signal {
 /// Tools whose input names a file the agent is changing, and the key that
 /// holds it. Reads are left out: looking at another worktree is a visit,
 /// not working there.
-const FILE_TOOLS: [(&str, &str); 4] =
-    [("Edit", "file_path"), ("MultiEdit", "file_path"), ("Write", "file_path"), ("NotebookEdit", "notebook_path")];
+const FILE_TOOLS: [(&str, &[&str]); 8] = [
+    ("Edit", &["file_path"]),
+    ("MultiEdit", &["file_path"]),
+    ("Write", &["file_path"]),
+    ("NotebookEdit", &["notebook_path"]),
+    ("edit_file", &["file_path", "path", "target_file"]),
+    ("write_file", &["file_path", "path", "target_file"]),
+    ("create_file", &["file_path", "path", "target_file"]),
+    ("str_replace_file", &["file_path", "path", "target_file"]),
+];
 
 fn tool_call(event: WebhookEventType, data: &Map) -> Option<(&str, &Map)> {
     if event != WebhookEventType::ToolUseStart {
@@ -40,9 +48,19 @@ fn tool_call(event: WebhookEventType, data: &Map) -> Option<(&str, &Map)> {
     }
     let tool = data.get("tool_name")?.as_str()?;
     let input = data.get("tool_input")?.as_object()?;
-    // Cursor Agent's shell tool is `Shell` (its `preToolUse`), with the
-    // command where Claude Code's Bash keeps it.
-    Some((if tool == "Shell" { "Bash" } else { tool }, input))
+    // Cursor Agent's shell tool is `Shell`, Grok's is `run_terminal_command`.
+    let normalized = match tool {
+        "Shell" | "shell" | "run_terminal_command" => "Bash",
+        other => other,
+    };
+    Some((normalized, input))
+}
+
+fn shell_command(input: &Map) -> Option<&str> {
+    input
+        .get("command")
+        .or_else(|| input.get("cmd"))
+        .and_then(Value::as_str)
 }
 
 /// None when the event says nothing about place: not a tool start, or a
@@ -51,12 +69,15 @@ fn tool_call(event: WebhookEventType, data: &Map) -> Option<(&str, &Map)> {
 pub fn signal(event: WebhookEventType, data: &Map, cwd: &str, home: &str) -> Option<Signal> {
     let (tool, input) = tool_call(event, data)?;
     if tool == "Bash" {
-        if let Some(command) = input.get("command").and_then(Value::as_str) {
+        if let Some(command) = shell_command(input) {
             return Some(leading_cd(command, cwd, home).map(Signal::Directory).unwrap_or(Signal::Cwd));
         }
     }
-    let key = FILE_TOOLS.iter().find(|(t, _)| *t == tool).map(|(_, k)| *k)?;
-    let path = input.get(key)?.as_str().filter(|p| paths::is_absolute(p))?;
+    let keys = FILE_TOOLS.iter().find(|(t, _)| *t == tool).map(|(_, k)| *k)?;
+    let path = keys
+        .iter()
+        .find_map(|key| input.get(*key).and_then(Value::as_str))
+        .filter(|p| paths::is_absolute(p))?;
     Some(Signal::Directory(paths::parent(path)))
 }
 
@@ -91,7 +112,7 @@ pub fn created_worktree(event: WebhookEventType, data: &Map, cwd: &str, home: &s
     if tool != "Bash" {
         return None;
     }
-    git_worktree_target(input.get("command")?.as_str()?, "add", cwd, home)
+    git_worktree_target(shell_command(input)?, "add", cwd, home)
 }
 
 /// The worktree a tool call removes: `git worktree remove [-f] <path>`
@@ -103,7 +124,7 @@ pub fn removed_worktree(event: WebhookEventType, data: &Map, cwd: &str, home: &s
     if tool != "Bash" {
         return None;
     }
-    git_worktree_target(input.get("command")?.as_str()?, "remove", cwd, home)
+    git_worktree_target(shell_command(input)?, "remove", cwd, home)
 }
 
 /// The path argument of the first `git [-C dir] worktree <verb> [options] <path>`
@@ -274,6 +295,25 @@ mod tests {
         assert_eq!(removed("git -C /r/other worktree remove -f wt").as_deref(), Some("/r/other/wt"));
         assert_eq!(removed("git worktree add ../repo-x"), None);
         assert_eq!(removed("git worktree list"), None);
+    }
+
+    #[test]
+    fn test_grok_shell_and_file_tools_are_recognized() {
+        let grok_shell = |c: &str| data(json!({"tool_name": "run_terminal_command", "tool_input": {"command": c}}));
+        assert_eq!(
+            created_worktree(WebhookEventType::ToolUseStart, &grok_shell("git worktree add ../repo-grok -b feat/g"), "/r/repo", HOME).as_deref(),
+            Some("/r/repo-grok")
+        );
+        assert_eq!(
+            removed_worktree(WebhookEventType::ToolUseStart, &grok_shell("git worktree remove ../repo-grok"), "/r/repo", HOME).as_deref(),
+            Some("/r/repo-grok")
+        );
+        assert_eq!(
+            signal(WebhookEventType::ToolUseStart, &grok_shell("cd /r/wt && cargo test"), "/r/repo", HOME),
+            Some(Signal::Directory("/r/wt".into()))
+        );
+        let grok_edit = data(json!({"tool_name": "edit_file", "tool_input": {"path": "/r/wt/src/lib.rs"}}));
+        assert_eq!(signal(WebhookEventType::ToolUseStart, &grok_edit, "/r/repo", HOME), Some(Signal::Directory("/r/wt/src".into())));
     }
 
     #[test]

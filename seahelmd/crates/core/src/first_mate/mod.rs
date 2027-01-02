@@ -157,8 +157,8 @@ pub enum Msg {
     /// A card First Mate raised was answered (None: dismissed), and where
     /// (`_meta.via`), when the client said.
     Answered { payload: String, option: Option<String>, via: Option<String> },
-    /// A failed create releases its routing reservation.
-    CreateFailed,
+    /// A failed create releases its routing reservation for that repo.
+    CreateFailed { repo: String },
     /// A gated call went through.
     DidRun { method: String, result: Value },
     /// An approved or picked call finished.
@@ -328,8 +328,8 @@ struct FirstMate {
     active_rules: Vec<(Rule, Config)>,
     user_spoke: bool,
     route_text: String,
-    route_used: bool,
-    route_pending: bool,
+    route_used_repos: HashSet<String>,
+    route_pending_repos: HashSet<String>,
     memory: memory::Store,
     alias_pending: HashMap<String, (String, String, String)>,
     #[cfg(test)]
@@ -444,8 +444,8 @@ impl FirstMate {
             active_rules: Vec::new(),
             user_spoke: false,
             route_text: String::new(),
-            route_used: false,
-            route_pending: false,
+            route_used_repos: HashSet::new(),
+            route_pending_repos: HashSet::new(),
             memory: core.memory_store(),
             alias_pending: HashMap::new(),
             #[cfg(test)]
@@ -546,8 +546,15 @@ impl FirstMate {
                 self.deliver_if_ready(now);
             }
             Msg::Answered { payload, option, via } => self.answered(&payload, option.as_deref(), via, now),
-            Msg::CreateFailed => self.route_pending = false,
-            Msg::DidRun { method, result } => self.did_run(&method, &result),
+            Msg::CreateFailed { repo } => {
+                let main = routing::main_repo(&repo);
+                if main.is_empty() {
+                    self.route_pending_repos.clear();
+                } else {
+                    self.route_pending_repos.retain(|r| !same_path(r, &main));
+                }
+            }
+            Msg::DidRun { method, result } => self.did_run(&method, &result, None),
             Msg::Ran { action, what, level, params, result } => {
                 if let Some(task) = params.get("_task").and_then(|v| serde_json::from_value(v.clone()).ok()) {
                     self.task_finished(&task, result.is_ok(), now);
@@ -555,7 +562,7 @@ impl FirstMate {
                 let outcome = match &result {
                     Ok(r) => {
                         if let Some(m) = r.get("_method").and_then(Value::as_str) {
-                            self.did_run(m, r);
+                            self.did_run(m, r, params.get("repo_path").and_then(Value::as_str));
                         }
                         compact(r)
                     }
@@ -944,8 +951,8 @@ impl FirstMate {
         self.user_spoke = true;
         self.route_text = t.into();
         self.core.set_user_turn(Some(t.to_string()));
-        self.route_used = false;
-        self.route_pending = false;
+        self.route_used_repos.clear();
+        self.route_pending_repos.clear();
         self.tell(&format!("{}\n\n[seahelm projects] {}", t, self.project_list()));
         self.log(Entry::new(now, "message", t));
         true
@@ -1059,11 +1066,22 @@ impl FirstMate {
         None
     }
 
-    fn did_run(&mut self, method: &str, result: &Value) {
+    fn did_run(&mut self, method: &str, result: &Value, repo_hint: Option<&str>) {
         if method == "worktree.create" {
-            self.route_pending = false;
+            let repo = repo_hint
+                .or_else(|| result.get("repo_path").and_then(Value::as_str))
+                .map(routing::main_repo)
+                .filter(|r| !r.is_empty());
+            if let Some(ref r) = repo {
+                self.route_pending_repos.retain(|p| !same_path(p, r));
+            } else {
+                self.route_pending_repos.clear();
+            }
             if let Some(p) = result.get("worktree_path").and_then(Value::as_str) {
-                self.route_used = true;
+                let used = repo.unwrap_or_else(|| routing::main_repo(p));
+                if !used.is_empty() {
+                    self.route_used_repos.insert(used);
+                }
                 self.started.insert(p.to_string());
                 self.core.first_mate_line(lang::route_started(p).get(self.config.language));
             }

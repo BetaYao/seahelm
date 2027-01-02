@@ -1094,7 +1094,7 @@ mod tests {
         f.standing_research = true;
         // Standing jobs do not consume or depend on the user's per-turn route mandate.
         f.user_spoke = true;
-        f.route_used = true;
+        f.route_used_repos.insert("/scratch/some-repo".into());
         assert_eq!(f.gate(Action::StartAgent, "worktree.create", &json!({}), 100.0), super::super::Gate::Allow);
         f.config.defaults.insert(Action::StartAgent, Level::Deny);
         assert!(matches!(f.gate(Action::StartAgent, "worktree.create", &json!({}), 100.0), super::super::Gate::Deny(_)));

@@ -602,7 +602,7 @@ final class TerminalHeaderView: NSView {
         applyForkedBadgeVisibility()
         if firstMateMode {
             titleLabel.attributedStringValue = Self.firstMateTitle
-            titleLabel.toolTip = "First Mate — ⌘J or ⌃⌃ to go back"
+            titleLabel.toolTip = "First Mate — ⌘J to go back"
             return
         }
         let text = paneTitle

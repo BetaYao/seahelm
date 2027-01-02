@@ -471,7 +471,7 @@ impl Core {
         let caller = fm_policy::caller(&p);
         let params = matches!(method, "worktree.create" | "worktree.delete").then(|| p.clone());
         let reply = self.clone().dispatch(method, p, now);
-        if let (Some(params), Reply::Value(Ok(r))) = (params, &reply) {
+        if let (Some(p_ref), Reply::Value(Ok(r))) = (&params, &reply) {
             use first_mate::observations::By;
             let (by, pane) = match caller {
                 _ if gated => (By::FirstMate, None),
@@ -481,14 +481,21 @@ impl Core {
                 Some(c) => (By::User, Some(c)),
                 None => (By::User, None),
             };
-            self.note_performed(method, &params, r, by, gated.then_some("auto"), None, pane.as_deref());
+            self.note_performed(method, p_ref, r, by, gated.then_some("auto"), None, pane.as_deref());
         }
         if gated && method == "worktree.create" && matches!(&reply, Reply::Value(Err(_))) {
-            if let Some(fm) = self.first_mate.get() { fm.send(first_mate::Msg::CreateFailed); }
+            let repo = params.as_ref().and_then(|p| p.get("repo_path")).and_then(Value::as_str).unwrap_or_default().to_string();
+            if let Some(fm) = self.first_mate.get() { fm.send(first_mate::Msg::CreateFailed { repo }); }
         }
         if gated {
             if let (Some(fm), Reply::Value(Ok(r))) = (self.first_mate.get(), &reply) {
-                fm.send(first_mate::Msg::DidRun { method: method.into(), result: r.clone() });
+                let mut res = r.clone();
+                if method == "worktree.create" && res.get("repo_path").is_none() {
+                    if let Some(rp) = params.as_ref().and_then(|p| p.get("repo_path")).cloned() {
+                        res["repo_path"] = rp;
+                    }
+                }
+                fm.send(first_mate::Msg::DidRun { method: method.into(), result: res });
             }
         }
         reply
@@ -784,22 +791,34 @@ impl Core {
                 Ok(json!({"forgot": forgot}))
             }
             // A fork's conversation for an agent that cannot copy its own
-            // (Cursor: `session_ref::fork_copies_chat`): the chat copied into
-            // the destination, the copy's id back for `agent --resume`.
+            // via CLI flags (Cursor copies its chat store; Antigravity runs
+            // native `/fork` in the origin pane so `id` is detached for the
+            // destination worktree).
             "agent.fork_chat" => {
                 let (agent, id, dir) = (str_param(&p, "agent"), str_param(&p, "session_id"), str_param(&p, "worktree_path"));
                 let (Some(agent), Some(id), Some(dir)) = (agent, id, dir) else {
                     return Reply::Value(Err(RpcError::invalid_params("agent, session_id and worktree_path required")));
                 };
-                if agent != "cursor" {
-                    return Reply::Value(Err(RpcError::invalid_params(format!("{agent} copies its own sessions"))));
-                }
-                // As Cursor will see it: getcwd, symlinks resolved.
+                // As the agent will see it: getcwd, symlinks resolved.
                 let cwd = std::fs::canonicalize(&dir).map(|d| d.to_string_lossy().into_owned()).unwrap_or(dir);
-                let root = hooks::titles::cursor_chats_root(&hooks::home_dir());
-                hooks::cursor_store::fork_chat(&root, &id, &cwd)
-                    .map(|session_id| json!({"session_id": session_id}))
-                    .map_err(RpcError::internal)
+                match agent.as_str() {
+                    "cursor" => {
+                        let root = hooks::titles::cursor_chats_root(&hooks::home_dir());
+                        hooks::cursor_store::fork_chat(&root, &id, &cwd)
+                            .map(|session_id| json!({"session_id": session_id}))
+                            .map_err(RpcError::internal)
+                    }
+                    "antigravity" => {
+                        let Some(pane_hint) = str_param(&p, "pane_id").or_else(|| str_param(&p, "pane_session_key")) else {
+                            return Reply::Value(Err(RpcError::invalid_params("pane_id required to fork an Antigravity session")));
+                        };
+                        let pane = self.resolve_pane(&pane_hint).unwrap_or(pane_hint);
+                        fork_antigravity_pane(&self, &pane, &id, &cwd)
+                            .map(|session_id| json!({"session_id": session_id}))
+                            .map_err(RpcError::internal)
+                    }
+                    _ => Err(RpcError::invalid_params(format!("{agent} copies its own sessions"))),
+                }
             }
             // The slash commands the pane's agent takes, for a composer to
             // complete (agent_commands.rs). Read-only: sending one is
@@ -2724,7 +2743,11 @@ impl State {
         if hooks::sink::drops_suggest(&event, self.registry.is_background_busy(&event.cwd)) {
             return;
         }
+        let is_first_mate = event.pane_id.as_deref() == Some(fm_policy::SESSION);
         for ev in hooks::sink::expand(event) {
+            if is_first_mate && ev.event == hooks::event::WebhookEventType::Suggest {
+                continue;
+            }
             // Late prose for a suggestion whose summary is tool chrome.
             if ev.event == hooks::event::WebhookEventType::AssistantResponse {
                 if let (Some(text), Some(pane)) =
@@ -3038,6 +3061,75 @@ fn confirm_question_review(pane: String) {
     });
 }
 
+/// Fork a live Antigravity CLI session by issuing its native `/fork` slash
+/// command inside the origin pane's TUI. `/fork` switches the origin TUI onto
+/// a brand-new clone of the conversation and prints
+/// `Forked conversation. ... /resume <origin_id>`, leaving `<origin_id>`
+/// detached and intact for the destination worktree pane to resume.
+fn fork_antigravity_pane(core: &Core, pane: &str, origin_id: &str, destination: &str) -> Result<String, String> {
+    // Pre-trust the destination worktree so the forked `agy` starts straight
+    // into the conversation instead of pausing on the trust prompt.
+    crate::antigravity_trust::trust(std::path::Path::new(destination));
+
+    // Wait for the Esc-interrupted turn to settle before sending `/fork`.
+    let idle_deadline = Instant::now() + Duration::from_secs(8);
+    while core.pane_status(pane) == Some(AgentStatus::Running) && Instant::now() < idle_deadline {
+        std::thread::sleep(Duration::from_millis(150));
+    }
+
+    let before = seahelmd_screen_text(pane).unwrap_or_default();
+    let send = |bytes: &[u8]| {
+        seahelmd::client::request(pane, &seahelmd::proto::Msg::Send(bytes.to_vec()))
+            .map(|_| ())
+            .map_err(|e| format!("send to {pane}: {e}"))
+    };
+    // Clear any half-typed composer text, then submit `/fork`.
+    send(b"\x15")?;
+    std::thread::sleep(Duration::from_millis(60));
+    send(b"/fork")?;
+    std::thread::sleep(Duration::from_millis(150));
+    send(b"\r")?;
+
+    let confirm_deadline = Instant::now() + Duration::from_secs(8);
+    while Instant::now() < confirm_deadline {
+        std::thread::sleep(Duration::from_millis(150));
+        if let Some(after) = seahelmd_screen_text(pane) {
+            if antigravity_fork_confirmed(&before, &after, origin_id) {
+                return Ok(origin_id.to_string());
+            }
+        }
+    }
+    Err("Antigravity /fork did not confirm within 8s".into())
+}
+
+fn seahelmd_screen_text(session: &str) -> Option<String> {
+    let history = match seahelmd::client::request(session, &seahelmd::proto::Msg::History) {
+        Ok(seahelmd::proto::Msg::Text(t)) => t,
+        _ => String::new(),
+    };
+    let viewport = match seahelmd::client::request(session, &seahelmd::proto::Msg::Snapshot) {
+        Ok(seahelmd::proto::Msg::Text(t)) => serde_json::from_str::<Value>(&t)
+            .ok()
+            .and_then(|v| v.get("viewport").and_then(Value::as_str).map(str::to_string))
+            .unwrap_or_default(),
+        _ => String::new(),
+    };
+    let combined = format!("{history}\n{viewport}");
+    (!combined.trim().is_empty()).then_some(combined)
+}
+
+/// True once the Antigravity TUI prints a new `Forked conversation.` line
+/// or references `/resume <origin_id>` that was not already on screen.
+fn antigravity_fork_confirmed(before: &str, after: &str, origin_id: &str) -> bool {
+    let before_count = before.matches("Forked conversation.").count();
+    let after_count = after.matches("Forked conversation.").count();
+    if after_count > before_count {
+        return true;
+    }
+    let marker = format!("/resume {origin_id}");
+    !before.contains(&marker) && after.contains(&marker)
+}
+
 /// What a hook's bridge should print back to its agent: the suggestion
 /// guidance at a session start, for an agent running in a seahelm pane
 /// (hooks are installed for every session of the agent, seahelm's or not)
@@ -3051,7 +3143,10 @@ fn hook_stdout(method: &str, p: &Value) -> Option<String> {
     if event != "SessionStart" && event != "sessionStart" {
         return None;
     }
-    str_param(p, "seahelm_pane_id").filter(|s| !s.is_empty())?;
+    let pane = str_param(p, "seahelm_pane_id").filter(|s| !s.is_empty())?;
+    if pane == fm_policy::SESSION {
+        return None;
+    }
     hooks::suggest::session_start_output(p.get("seahelm_source").and_then(Value::as_str)?)
 }
 
@@ -3225,6 +3320,47 @@ mod hook_stdout_tests {
         assert_eq!(hook_stdout("hook", &json!({"hook_event_name": "SessionStart", "seahelm_pane_id": "p", "seahelm_source": "opencode"})), None);
         assert_eq!(hook_stdout("hook", &json!({"hook_event_name": "SessionStart", "seahelm_pane_id": "p"})), None);
         assert_eq!(hook_stdout("suggest", &json!({"hook_event_name": "SessionStart", "seahelm_pane_id": "p", "seahelm_source": "claude-code"})), None);
+        // First Mate has its own instructions and does not use `::seahelm-suggest::`.
+        assert_eq!(
+            hook_stdout("hook", &json!({"hook_event_name": "SessionStart", "seahelm_pane_id": fm_policy::SESSION, "seahelm_source": "claude-code"})),
+            None
+        );
+        assert_eq!(
+            hook_stdout("hook", &json!({"hookEventName": "SessionStart", "seahelm_pane_id": fm_policy::SESSION, "seahelm_source": "antigravity"})),
+            None
+        );
+    }
+
+    #[test]
+    fn first_mate_never_raises_suggestion_cards() {
+        let tmp = tempfile::tempdir().unwrap();
+        let core = Core::for_test(tmp.path());
+        core.ensure_first_mate_pane(&tmp.path().to_string_lossy());
+        let stop = json!({
+            "hook_event_name": "Stop",
+            "seahelm_pane_id": fm_policy::SESSION,
+            "seahelm_source": "claude-code",
+            "session_id": "fm-1",
+            "cwd": tmp.path(),
+            "last_assistant_message": "All done.\n::seahelm-suggest:: run tests | open PR"
+        });
+        let _ = core.clone().dispatch("hook", stop, 10.0);
+        let Reply::Value(Ok(res)) = core.clone().dispatch("cards.list", json!({}), 11.0) else { panic!() };
+        let cards = res["cards"].as_array().unwrap();
+        assert!(cards.is_empty(), "First Mate must not emit suggestion cards: {cards:?}");
+    }
+
+    #[test]
+    fn antigravity_fork_confirmation_detects_new_fork_output() {
+        let origin = "6808e78c-b744-4db1-9835-2a2e567f7eae";
+        let before = "> OMEGA\n  OMEGA\n";
+        let after = "> OMEGA\n  OMEGA\n> /fork\n  ⎿  Forked conversation.\n     To go back, use: /resume 6808e78c-b744-4db1-9835-2a2e567f7eae\n";
+        assert!(!antigravity_fork_confirmed(before, before, origin));
+        assert!(antigravity_fork_confirmed(before, after, origin));
+        // A second fork in the same pane still confirms when the count grows.
+        let after_second = format!("{after}> /fork\n  ⎿  Forked conversation.\n     To go back, use: /resume other-id\n");
+        assert!(!antigravity_fork_confirmed(after, after, origin));
+        assert!(antigravity_fork_confirmed(after, &after_second, "other-id"));
     }
 }
 
